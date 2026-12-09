@@ -12,7 +12,7 @@ import { digest, evidenceKeyId, openSignedEnvelope, seal, target as targetEnroll
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { IssuerActions, issuerApproval } from '../../src/trust-issuer-actions.mjs';
-import { CertificateRenewals } from '../../src/trust-certificate-renewals.mjs';
+import { CertificateRenewals, renewalRoutingDigest } from '../../src/trust-certificate-renewals.mjs';
 import { digiCrlEvidence } from '../../src/trust-digicert-actions.mjs';
 import { IssuerLifecycle } from '../../src/trust-issuers.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
@@ -347,24 +347,84 @@ extendedKeyUsage = serverAuth
   assert.equal(restarted.view(target).jobs.length, 1);
   renewals.tick([target], Date.now() + 70_000);
   assert.equal(renewalNotices().length, 1);
-  const [urgentNotice] = renewalNotices();
+  const [originalNotice] = renewalNotices();
+  const { routingSha256, ...legacyEvent } = originalNotice;
+  assert.equal(routingSha256, renewalRoutingDigest(originalNotice.findings));
+  const urgentNotice = { ...legacyEvent,
+    id: hash({ scope: scope.selected.targetSha256, job: job.id, workflow: workflow.id, kind: originalNotice.kind }),
+    findings: originalNotice.findings.map(({ path: unusedPath, ...finding }) => finding) };
+  db.prepare('UPDATE trust_notifications SET id=?,document=? WHERE id=?').run(urgentNotice.id, JSON.stringify(urgentNotice), originalNotice.id);
+  new CertificateRenewals(trust, lifecycle, actions, setup, () => true).tick([target], Date.now() + 70_001);
+  assert.equal(renewalNotices().length, 1, 'An archived notice for the same owners must retain its ID');
   assert.equal(urgentNotice.kind, 'certificate-renewal-urgent');
   assert.equal(urgentNotice.workflow, workflow.id);
   assert.deepEqual(urgentNotice.recipients, [group.id]);
   assert.equal(urgentNotice.findings[0].status, 'awaiting-csr');
   assert.match(urgentNotice.findings[0].detail, /Attach the destination CSR/);
   const delivered = [];
+  const incidentDeliveries = [];
+  const incidentNoticeId = hash('incident-independent-of-renewal');
+  const nextGroup = { id: 'different-team', name: 'Different support' };
+  const nextCheckout = { ...to, ci: { ...to.ci, support: nextGroup } };
+  const discoverCheckout = next => trust.discover(target, {
+    workflows: [{ id: 'checkout', name: 'Checkout', entry: next, edges: [{ ...edge, to: next }] }], unmatched: [],
+  });
+  const originalOwnerHealth = trust.healthReport(target, workflow.id);
   const routes = { routes: [
     { id: 'payments', type: 'webhook', group: group.id, url: 'https://notifications.fixture.invalid/payments' },
     { id: 'unrelated', type: 'webhook', group: 'different-team', url: 'https://notifications.fixture.invalid/other' },
   ] };
   const notifyFixture = async (url, request) => {
-    if (JSON.parse(request.body).renewalJob === job.id) delivered.push(url.pathname);
-    return new Response(null, { status: 200 });
+    const event = JSON.parse(request.body);
+    const status = event.id === urgentNotice.id ? 503 : 204;
+    if (event.renewalJob === job.id) delivered.push({ event, path: url.pathname, deliveryId: request.headers['idempotency-key'], status });
+    if (event.id === incidentNoticeId) incidentDeliveries.push(url.pathname);
+    return new Response(null, { status });
   };
-  // The delivery queue drains one event per workflow in each pass.
-  for (let attempt = 0; attempt < 3; attempt++) await trust.deliver(target, routes, notifyFixture, Date.now() + 70_000);
-  assert.deepEqual(delivered, ['/payments']);
+  const firstAttemptAt = Date.now() + 70_100;
+  await trust.deliver(target, routes, notifyFixture, firstAttemptAt);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].path, '/payments');
+  assert.equal(delivered[0].status, 503);
+  const incidentAt = firstAttemptAt + 1;
+  db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
+    .run(incidentNoticeId, scope.selected.targetSha256, incidentAt, JSON.stringify({
+      id: incidentNoticeId, kind: 'trust-incident-opened', target, workflow: workflow.id, name: 'Checkout',
+      at: new Date(incidentAt).toISOString(), recipients: [group.id], findings: [],
+    }));
+  await trust.deliver(target, routes, notifyFixture, incidentAt);
+  assert.deepEqual(incidentDeliveries, ['/payments'], 'A pending renewal retry must not delay an incident for the same workflow');
+
+  discoverCheckout(nextCheckout);
+  const currentOwnerHealth = trust.healthReport(target, workflow.id);
+  const retryAt = firstAttemptAt + 31_000;
+  await trust.deliver(target, routes, notifyFixture, retryAt);
+  assert.equal(delivered.length, 1, 'The old support group must not receive a retry after reassignment');
+  const queued = id => db.prepare('SELECT attempts,sent_at,document FROM trust_notifications WHERE id=?').get(id);
+  const held = queued(urgentNotice.id);
+  assert.equal(held.attempts, 1);
+  assert.equal(held.sent_at, null);
+  const originalHold = JSON.parse(held.document).deliveryHold;
+  assert.equal(originalHold.reason, 'ownership-changed');
+
+  const reassignedScheduler = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
+  reassignedScheduler.tick([target], retryAt);
+  const redirected = renewalNotices().find(item => item.recipients.includes(nextGroup.id));
+  assert.equal(redirected.kind, urgentNotice.kind);
+  assert.deepEqual(redirected.recipients, [nextGroup.id]);
+  assert.notEqual(redirected.id, urgentNotice.id);
+  await trust.deliver(target, routes, notifyFixture, retryAt);
+  assert.equal(delivered.length, 2);
+  assert.equal(delivered[1].path, '/other');
+  assert.equal(delivered[1].event.id, redirected.id);
+  assert.equal(delivered[1].status, 204);
+  assert.ok(queued(redirected.id).sent_at);
+  reassignedScheduler.tick([target], retryAt + 31_000);
+  await trust.deliver(target, routes, notifyFixture, retryAt + 31_000);
+  assert.equal(delivered.length, 2, 'A restart or later tick must not send another alert to the same routing');
+
+  // Restore the enrolled owners before the issuer approval and replacement checks.
+  discoverCheckout(to);
   assert.equal(signCalls, 0);
   await assert.rejects(restarted.propose(target, { ...operator, id: 'another-operator' }, job.id, { csr: renew.csr }), /enrolled owner/);
   db.exec("CREATE TEMP TRIGGER fail_renewal_link BEFORE UPDATE ON trust_certificate_renewal_jobs " +
@@ -392,8 +452,7 @@ extendedKeyUsage = serverAuth
   const approval = execFileSync(process.execPath, ['src/trust-issuer-approve.mjs',
     write('renewal-proposal.json', JSON.stringify(requested.proposal)), write('reviewer.pem', reviewer.privateKey)], { encoding: 'utf8' });
   actions.approve(target, requested.proposal.id, approver, JSON.parse(approval));
-  const moved = { ...to, ci: { ...to.ci, support: { id: 'different-team', name: 'Different support' } } };
-  trust.discover(target, { workflows: [{ id: 'checkout', name: 'Checkout', entry: moved, edges: [{ ...edge, to: moved }] }], unmatched: [] });
+  discoverCheckout(nextCheckout);
   await assert.rejects(actions.execute(target, requested.proposal.id, operator), /impacted workflow scope changed/i);
   assert.equal(signCalls, 0);
   trust.discover(target, { workflows: [{ id: 'checkout', name: 'Checkout', entry: to, edges: [edge] }], unmatched: [] });
@@ -454,6 +513,10 @@ extendedKeyUsage = serverAuth
   assert.deepEqual(expiredNotice.recipients, [group.id]);
   assert.equal(expiredNotice.findings[0].status, 'issued-awaiting-client');
   assert.match(expiredNotice.findings[0].detail, /required client and business checks/);
+  assert.equal(renewals.deliveryHold(target, urgentNotice, pastExpiry), 'escalation-changed');
+  discoverCheckout(nextCheckout);
+  assert.equal(renewals.deliveryHold(target, expiredNotice, pastExpiry), 'ownership-changed');
+  discoverCheckout(to);
   successorResponse = 'checkout passed';
   const serving = await probe(servers[1], { crlFile: path('issuer.crl.pem'),
     retiredChallenge: { url: 'https://localhost:' + servers[0].address().port + '/', identitySha256: priorFingerprint } });
@@ -556,7 +619,9 @@ extendedKeyUsage = serverAuth
     timing.issuerToScheduleAdvancementMs >= timing.issuerToLatestRequiredEvidenceMs);
   const restartedAfterCompletion = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
   restartedAfterCompletion.tick([target], pastExpiry + 35_000);
-  assert.equal(renewalNotices().filter(item => item.renewalJob === job.id).length, 3);
+  assert.equal(renewalNotices().filter(item => item.renewalJob === job.id).length, 4);
+  assert.equal(queued(expiredNotice.id).sent_at, null);
+  assert.equal(JSON.parse(queued(expiredNotice.id).document).supersededBy, hash(completion));
   assert.equal(renewals.canSendAdvanceReminder(target, advanceReminder, Date.now()), false);
   const afterProbeExpiry = Date.parse(verifiedCompletion.completedAt) + 5 * 60_000;
   assert.equal(actions.report(target, requested.proposal.id, afterProbeExpiry).client, 'unverified');
@@ -599,13 +664,21 @@ extendedKeyUsage = serverAuth
     priorSchedule: { ...completedPayload.priorSchedule, maximumReplacementLifetimeHours: 12 },
     nextSchedule: { ...overLimitSchedule, revision: hash({ value: overLimitSchedule, prior: reviewedPolicy.revision }) },
   }, coordinator.privateKey), 'certificate-renewal-completion', scope), /Signed replacement exceeds the enrolled replacement lifetime limit/);
-  if (process.env.TRUSTSPAN_SHORT_RENEWAL_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_SHORT_RENEWAL_EVIDENCE, JSON.stringify({
-    schemaVersion: 1, scenario: 'short-certificate-renewal', evidenceClass: 'fixture',
-    sourceRevision: process.env.GITHUB_SHA ?? execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
-    verification, manifest: { workflow: workflow.id, version: workflow.version, path: edge.id, policy, target },
-    providerOnly: priorDeploy.evidence, applicationFailed: blockedByApplication.evidence, completion,
-    progress: { application: failedProgress, lifetime: limitedProgress, ready: readyProgress },
-  }, null, 2) + '\n');
+  if (process.env.TRUSTSPAN_SHORT_RENEWAL_EVIDENCE) {
+    const sourceRevision = process.env.GITHUB_SHA ?? execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    const receipt = seal({ schemaVersion: 1, kind: 'certificate-renewal-routing-fixture', evidenceClass: 'fixture',
+      sourceRevision, jobId: job.id, targetSha256: scope.selected.targetSha256,
+      beforeSha256: hash(originalOwnerHealth), afterSha256: hash(currentOwnerHealth),
+      rejected: delivered[0], hold: originalHold, accepted: delivered[1],
+    }, coordinator.privateKey);
+    writeFileSync(process.env.TRUSTSPAN_SHORT_RENEWAL_EVIDENCE, JSON.stringify({
+      schemaVersion: 1, scenario: 'short-certificate-renewal', evidenceClass: 'fixture', sourceRevision,
+      verification, manifest: { workflow: workflow.id, version: workflow.version, path: edge.id, policy, target },
+      providerOnly: priorDeploy.evidence, applicationFailed: blockedByApplication.evidence, completion,
+      progress: { application: failedProgress, lifetime: limitedProgress, ready: readyProgress },
+      routing: { before: originalOwnerHealth, after: currentOwnerHealth, receipt },
+    }, null, 2) + '\n');
+  }
   assert.doesNotMatch(JSON.stringify([renewed, revoked]), /fixture-actions|fixture-inventory|PRIVATE KEY|BEGIN CERTIFICATE REQUEST/);
   if (process.env.TRUSTSPAN_ISSUER_ACTION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ISSUER_ACTION_EVIDENCE, JSON.stringify({
     scope: 'Local Vault response fixture, disposable CA, real HTTPS and CRL validation',

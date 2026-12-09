@@ -8,6 +8,33 @@ const hour = 3_600_000;
 const terminalWithoutIssuance = ['cancelled', 'provider-rejected'];
 const iso = time => new Date(time).toISOString();
 export const renewalAdvanceReminder = 'certificate-renewal-advance-due';
+export const renewalNotificationKinds = [renewalAdvanceReminder, 'certificate-renewal-urgent', 'certificate-renewal-expired'];
+
+function renewalFindings(paths) {
+  const workflows = new Map();
+  for (const path of paths) {
+    if (!path.owner?.id) continue;
+    if (!workflows.has(path.workflow)) workflows.set(path.workflow, []);
+    workflows.get(path.workflow).push({ ...path.connection, path: path.path, vantage: path.vantage ?? null, supportGroup: path.owner });
+  }
+  return workflows;
+}
+
+function routingDigest(findings, legacy) {
+  return hash(findings.map(({ path, from, to, vantage, supportGroup }) =>
+    JSON.stringify([legacy ? [from, to] : path, vantage ?? null, supportGroup.id])).sort());
+}
+
+export function renewalRoutingDigest(findings) {
+  return routingDigest(findings, false);
+}
+
+function matchesRenewalRouting(event, findings) {
+  const recipients = [...new Set(findings.map(finding => finding.supportGroup.id))].sort();
+  if (!recipients.length || hash(event.recipients) !== hash(recipients)) return false;
+  if (event.routingSha256) return event.routingSha256 === renewalRoutingDigest(findings);
+  return routingDigest(event.findings, true) === routingDigest(findings, true);
+}
 const nextSteps = {
   'awaiting-csr': 'Attach the destination CSR and request approval.',
   'issuer-review-required': 'Refresh the issuer inventory and check the enrolled permissions.',
@@ -149,8 +176,9 @@ export class CertificateRenewals {
         this.db.prepare('UPDATE trust_certificate_renewal_jobs SET document=? WHERE scope=? AND id=?')
           .run(JSON.stringify({ ...job, completion: { at, evidence } }), scope, job.id);
         this.db.prepare("UPDATE trust_notifications SET document=json_set(document,'$.supersededBy',?) " +
-          "WHERE scope=? AND sent_at IS NULL AND json_extract(document,'$.renewalJob')=? AND json_extract(document,'$.kind')=?")
-          .run(hash(evidence), scope, job.id, renewalAdvanceReminder);
+          "WHERE scope=? AND sent_at IS NULL AND json_extract(document,'$.renewalJob')=? " +
+          "AND json_extract(document,'$.kind') IN (?,?,?) AND json_extract(document,'$.supersededBy') IS NULL")
+          .run(hash(evidence), scope, job.id, ...renewalNotificationKinds);
       }
       this.db.prepare('INSERT INTO trust_certificate_renewal_policies VALUES (?,?,?,?,?) ' +
         'ON CONFLICT(scope,lineage) DO UPDATE SET fingerprint=excluded.fingerprint,document=excluded.document')
@@ -177,8 +205,7 @@ export class CertificateRenewals {
     this.trust.transaction(() => {
       for (const [scope, target] of scopes) {
         const rows = this.db.prepare('SELECT document FROM trust_certificate_renewal_policies WHERE scope=?').all(scope);
-        let topology;
-        let workflows;
+        const readPaths = this.#escalationPaths(target, now);
         for (const row of rows) {
           const policy = JSON.parse(row.document);
           this.#queue(scope, policy, now);
@@ -186,10 +213,7 @@ export class CertificateRenewals {
           const job = this.#job(scope, hash({ scope, lineage: policy.lineage, expiresAt: policy.expiresAt }));
           const progress = this.#progress(target, job, policy, now);
           if (!progress.escalation) continue;
-          const paths = progress.action?.proposal.impact.length ?
-            this.#reviewedPaths(progress.action, workflows ??= this.trust.view(target, now).workflows) :
-            (topology ??= this.issuers.readTopology(target)).certificates.find(item => item.sha256 === job.fingerprint)?.paths ?? [];
-          this.#queueEscalation(target, scope, job, progress, paths, now);
+          this.#queueEscalation(target, scope, job, progress, readPaths(job, progress.action), now);
         }
       }
     });
@@ -216,13 +240,21 @@ export class CertificateRenewals {
     return { action, current, escalation, status };
   }
 
+  #escalationPaths(target, now) {
+    let workflows;
+    let topology;
+    return (job, action) => action?.proposal.impact.length ?
+      this.#reviewedPaths(action, workflows ??= this.trust.view(target, now).workflows) :
+      (topology ??= this.issuers.readTopology(target)).certificates.find(item => item.sha256 === job.fingerprint)?.paths ?? [];
+  }
+
   #reviewedPaths(action, workflows) {
     // The reviewed paths still identify the workflow after its endpoint stops serving the predecessor.
     return action.proposal.impact.flatMap(match => {
       const workflow = workflows.find(item => item.id === match.workflow && item.version === match.version);
       const path = workflow?.health.paths.find(item => item.path.id === match.path);
       if (!path || !pathChecks(path).some(check => (check.vantage ?? null) === match.vantage)) return [];
-      return [{ workflow: match.workflow, vantage: match.vantage, owner: path.owner,
+      return [{ workflow: match.workflow, path: match.path, vantage: match.vantage, owner: path.owner,
         connection: { from: path.path.from.name, to: path.path.to.name } }];
     });
   }
@@ -232,34 +264,41 @@ export class CertificateRenewals {
     const advance = kind === renewalAdvanceReminder;
     const detail = job.lineage + (advance ? ' · Predecessor expires ' : ' · Expires ') + job.expiresAt + ' · ' +
       (nextSteps[status] ?? 'Check issuer request status and reconcile the provider result.');
-    const byWorkflow = new Map();
-    for (const path of paths) {
-      if (!path.owner?.id) continue;
-      if (!byWorkflow.has(path.workflow)) byWorkflow.set(path.workflow, []);
-      byWorkflow.get(path.workflow).push({ ...path.connection, vantage: path.vantage, supportGroup: path.owner, status, detail });
-    }
+    const legacyNotification = this.db.prepare('SELECT document FROM trust_notifications WHERE scope=? AND id=?');
     const insert = this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
-    for (const [workflow, findings] of byWorkflow) {
-      const recipients = [...new Set(findings.map(path => path.supportGroup.id))].sort();
-      const id = hash({ scope, job: job.id, workflow, kind, ...(advance && { recipients }) });
-      const event = { id, kind, target, workflow, name: workflow, at: iso(now), recipients, findings,
-        renewalJob: job.id, lineage: job.lineage, expiresAt: job.expiresAt, fingerprint: job.fingerprint,
-        issuer: job.provider, actionId: action?.proposal.id ?? null,
+    for (const [workflow, findings] of renewalFindings(paths)) {
+      const recipients = [...new Set(findings.map(finding => finding.supportGroup.id))].sort();
+      const identity = { scope, job: job.id, workflow, kind };
+      const legacyId = hash({ ...identity, ...(advance && { recipients }) });
+      const legacy = legacyNotification.get(scope, legacyId);
+      if (legacy && matchesRenewalRouting(JSON.parse(legacy.document), findings)) continue;
+      const routingSha256 = renewalRoutingDigest(findings);
+      const id = hash({ ...identity, recipients, routingSha256 });
+      const event = { id, kind, target, workflow, name: workflow, at: iso(now), recipients, routingSha256,
+        findings: findings.map(finding => ({ ...finding, status, detail })), renewalJob: job.id, lineage: job.lineage,
+        expiresAt: job.expiresAt, fingerprint: job.fingerprint, issuer: job.provider, actionId: action?.proposal.id ?? null,
         ...(advance && { replacementFingerprint: action.providerResult.fingerprint }) };
       insert.run(id, scope, now, JSON.stringify(event));
     }
   }
 
-  canSendAdvanceReminder(target, event, now) {
+  deliveryHold(target, event, now) {
     const scope = this.setup.scope(target);
     const job = this.#job(scope, event.renewalJob);
-    if (!job || job.completion) return false;
+    if (!job || job.completion) return 'schedule-inactive';
     const policy = this.#policy(scope, job.lineage);
     const progress = this.#progress(target, job, policy, now);
-    if (progress.escalation !== 'advance-due' || progress.action.providerResult.fingerprint !== event.replacementFingerprint) return false;
-    const paths = this.#reviewedPaths(progress.action, this.trust.view(target, now).workflows);
-    const recipients = [...new Set(paths.filter(path => path.workflow === event.workflow && path.owner?.id).map(path => path.owner.id))].sort();
-    return hash(event.recipients) === hash(recipients);
+    if (!progress.escalation || event.kind !== 'certificate-renewal-' + progress.escalation) return 'escalation-changed';
+    if (event.kind === renewalAdvanceReminder && progress.action.providerResult.fingerprint !== event.replacementFingerprint) {
+      return 'replacement-changed';
+    }
+    const paths = this.#escalationPaths(target, now)(job, progress.action);
+    const findings = renewalFindings(paths).get(event.workflow) ?? [];
+    return matchesRenewalRouting(event, findings) ? null : 'ownership-changed';
+  }
+
+  canSendAdvanceReminder(target, event, now) {
+    return event.kind === renewalAdvanceReminder && this.deliveryHold(target, event, now) === null;
   }
 
   view(target, now = Date.now()) {

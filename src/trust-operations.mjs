@@ -19,7 +19,10 @@ import { assignedTeamAcceptance, assignmentNotice, incidentResponseRequest, inci
 import { incidentWindowKind, incidentWindowLimit, validateIncidentWindow } from './trust-incident-window.mjs';
 import { incidentCoverageDeadline, incidentFindingCutoff, incidentPairKey } from './trust-incident-scope.mjs';
 import { riskDeliveryHold } from './trust-risk.mjs';
-import { renewalAdvanceReminder } from './trust-certificate-renewals.mjs';
+import { renewalNotificationKinds } from './trust-certificate-renewals.mjs';
+
+const independentNotices = ['trust-risk-recommendation', 'trust-runtime-compromise-reported', ...renewalNotificationKinds]
+  .map(kind => "'" + kind + "'").join(',');
 
 const date = time => new Date(time).toISOString();
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -94,10 +97,10 @@ export class TrustOperations {
     this.#dueNotifications = db.prepare('SELECT event.id,event.scope,event.attempts,event.document FROM trust_notifications event' +
       ' WHERE event.scope=? AND event.sent_at IS NULL AND event.next_attempt<=?' +
       " AND json_extract(event.document,'$.supersededBy') IS NULL" +
-      " AND (json_extract(event.document,'$.kind') IN ('trust-risk-recommendation','trust-runtime-compromise-reported','certificate-renewal-advance-due') OR NOT EXISTS (" +
+      ` AND (json_extract(event.document,'$.kind') IN (${independentNotices}) OR NOT EXISTS (` +
       'SELECT 1 FROM trust_notifications prior WHERE prior.scope=event.scope AND prior.sent_at IS NULL' +
       " AND json_extract(prior.document,'$.supersededBy') IS NULL" +
-      " AND coalesce(json_extract(prior.document,'$.kind'),'') NOT IN ('trust-risk-recommendation','trust-runtime-compromise-reported','certificate-renewal-advance-due')" +
+      ` AND coalesce(json_extract(prior.document,'$.kind'),'') NOT IN (${independentNotices})` +
       " AND prior.rowid<event.rowid AND json_extract(prior.document,'$.workflow')=json_extract(event.document,'$.workflow')))" +
       ' ORDER BY event.rowid LIMIT ?');
   }
@@ -1076,7 +1079,7 @@ export class TrustOperations {
     const drain = async () => {
       while (next < ready.length) await this.#deliverNotification(target, config, fetcher, attemptedAt, ready[next++], clock);
     };
-    // Preserve incident order per workflow. Advisory, source compromise and schedule handoff notices are independent.
+    // Preserve incident order per workflow while allowing other alerts to retry independently.
     const results = await Promise.allSettled([drain(), drain()]);
     const failed = results.find(result => result.status === 'rejected');
     if (failed) throw failed.reason;
@@ -1088,10 +1091,15 @@ export class TrustOperations {
     let dispatchProof;
     let dispatchSha256;
     let attemptedAt = now;
-    if (event.kind === renewalAdvanceReminder && !this.certificateRenewals?.canSendAdvanceReminder(target, event, clock())) {
-      db.prepare('UPDATE trust_notifications SET next_attempt=? WHERE id=? AND next_attempt<=? AND sent_at IS NULL')
-        .run(clock() + 30_000, item.id, now);
-      return;
+    if (renewalNotificationKinds.includes(event.kind)) {
+      const checkedAt = clock();
+      const reason = this.certificateRenewals ? this.certificateRenewals.deliveryHold(target, event, checkedAt) : 'schedule-unavailable';
+      if (reason) {
+        db.prepare(`UPDATE trust_notifications SET next_attempt=?,document=json_set(document,'$.deliveryHold',json(?))
+          WHERE id=? AND next_attempt<=? AND sent_at IS NULL AND json_extract(document,'$.supersededBy') IS NULL`)
+          .run(checkedAt + 30_000, JSON.stringify({ at: date(checkedAt), reason }), item.id, now);
+        return;
+      }
     }
     if (event.kind === 'trust-risk-recommendation') {
       const checkedAt = clock();

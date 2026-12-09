@@ -6,7 +6,7 @@ import { digest, evidenceKeyId, openSignedEnvelope } from '../../src/operator-ev
 import { verificationScope } from '../../src/release-journal.mjs';
 import { gitCommit, hash, requireShape } from '../../src/release-state.mjs';
 import { issuerImpactCheck } from '../../src/trust-issuer-actions.mjs';
-import { renewalAdvanceReminder } from '../../src/trust-certificate-renewals.mjs';
+import { renewalAdvanceReminder, renewalRoutingDigest } from '../../src/trust-certificate-renewals.mjs';
 import { pathChecks } from '../../src/trust-vantages.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
@@ -243,8 +243,15 @@ export function verifyStagingVaultRenewal(packet, revision) {
     assert.deepEqual(event.recipients, [...new Set(recovered.matches.map(item => item.match.owner))].sort());
     assert.deepEqual(event.findings.map(item => item.vantage).sort(), observers);
     assert.ok(event.findings.every(item => item.status === 'client-verified' && event.recipients.includes(item.supportGroup.id)));
+    if (event.routingSha256) {
+      for (const finding of event.findings) {
+        const entry = recovered.matches.find(item => item.match.path === finding.path && item.match.vantage === finding.vantage);
+        assert.equal(entry?.match.owner, finding.supportGroup.id, 'Reminder routing differs from the verified client ownership');
+      }
+      assert.equal(event.routingSha256, renewalRoutingDigest(event.findings));
+    }
     assert.equal(event.id, hash({ scope: scope.selected.targetSha256, job: verified.jobId, workflow: health.workflow,
-      kind: renewalAdvanceReminder, recipients: event.recipients }));
+      kind: renewalAdvanceReminder, recipients: event.recipients, ...(event.routingSha256 && { routingSha256: event.routingSha256 }) }));
   }
   const { timing } = verified;
   assert.equal(timing.requiredClientChecks, observers.length);
