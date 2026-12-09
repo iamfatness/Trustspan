@@ -3645,14 +3645,18 @@ try {
     verificationScope(verification));
   assert.deepEqual(verifierOutcomes.verifierOutcomes, { 'missing-decision': 1, 'source-unavailable': 1 });
   assert.equal(verifierOutcomes.verifierReceiptsVerified, 1);
-  const legacyFixture = new DatabaseSync(join(dir, 'test.sqlite'));
-  try {
-    const migrated = legacyFixture.prepare('UPDATE trust_checks SET received_at=NULL WHERE scope=? AND workflow=? AND version=? AND document=?')
-      .run(selected.targetSha256, 'checkout', federationSetup.version, JSON.stringify(timedProbe));
-    assert.equal(migrated.changes, 1);
-  } finally {
-    legacyFixture.close();
-  }
+  const clearFixtureProbeReceipt = probe => {
+    const fixture = new DatabaseSync(join(dir, 'test.sqlite'));
+    try {
+      fixture.exec('PRAGMA busy_timeout=5000');
+      const migrated = fixture.prepare('UPDATE trust_checks SET received_at=NULL WHERE scope=? AND workflow=? AND version=? AND document=?')
+        .run(selected.targetSha256, 'checkout', federationSetup.version, JSON.stringify(probe));
+      assert.equal(migrated.changes, 1);
+    } finally {
+      fixture.close();
+    }
+  };
+  clearFixtureProbeReceipt(timedProbe);
   await page.getByRole('button', { name: 'Measure transition' }).click();
   await page.getByText('1 probe has an unknown receipt time', { exact: true }).waitFor();
   const legacyDownload = page.waitForEvent('download');
@@ -3664,14 +3668,7 @@ try {
   assert.equal(legacyTransition.totals.attempts, 1);
   assert.deepEqual(legacyTransition.verifierOutcomes, { 'missing-decision': 1 });
 
-  const legacyImpactFixture = new DatabaseSync(join(dir, 'test.sqlite'));
-  try {
-    const migrated = legacyImpactFixture.prepare('UPDATE trust_checks SET received_at=NULL WHERE scope=? AND workflow=? AND version=? AND document=?')
-      .run(selected.targetSha256, 'checkout', federationSetup.version, JSON.stringify(missingVerifierProbe));
-    assert.equal(migrated.changes, 1);
-  } finally {
-    legacyImpactFixture.close();
-  }
+  clearFixtureProbeReceipt(missingVerifierProbe);
   await settingsView.selectOption('graph');
   await page.getByText(/Probe receipt time is Unknown/u).first().waitFor({ state: 'attached' });
   const certificate = hash({ kind: 'certificate', ref: hash('test federation gateway') });
