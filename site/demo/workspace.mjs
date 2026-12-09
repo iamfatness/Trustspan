@@ -252,28 +252,36 @@ function renderCacheCheckpoint(fixture, checkpoint) {
 
 const partnerReviewLoad = byId('partner-review-load');
 partnerReviewLoad.addEventListener('click', async () => {
+  if (partnerReviewLoad.getAttribute('aria-disabled') === 'true') return;
   const status = byId('partner-review-status');
   const facts = byId('partner-review-facts');
-  partnerReviewLoad.disabled = true;
+  partnerReviewLoad.setAttribute('aria-disabled', 'true');
   status.textContent = 'Checking the fixture review signature and file digests…';
   try {
     const review = await verifyPartnerFixture(await fetchEvidence('/evidence/partner-order-review.json'));
-    const { approvedRouting, cbomCoverage, controlCoverage, dependencyQueries, incidentMetrics, internalObserverGap,
-      noticeSequence, orderAcknowledgedAt, pendingOrder, pendingTraceCoverage, recoveryVerifiedAt } = review;
+    const { approvedRouting, cbomCoverage, certificateImpact, controlCoverage, coordinatorBuild, dependencyQueries, incidentMetrics,
+      internalObserverGap, noticeSequence, orderAcknowledgedAt, pendingOrder, pendingTraceCoverage, recoveryVerifiedAt, routingPreflight } = review;
     const openingGroup = incidentMetrics.openingNoticeOwners[0].group.name;
     const discovery = dependencyQueries.pending.discovery;
+    const time = value => value.replace('T', ' ').replace(/Z$/, ' UTC');
+    const certificateRoles = { 'tls-server-certificate': 'TLS server certificate', 'trust-anchor': 'TLS trust anchor' };
+    const certificateGaps = certificateImpact.tlsCertificateCoverageGaps.map(gap =>
+      certificateRoles[gap.certificateRole] + ' coverage Unknown at ' + gap.vantage + ' · ' + gap.owner.name);
     factList(facts, [
       ['Evidence class', 'Fixture · synthetic partner and connector data'],
+      ['Coordinator build', coordinatorBuild.version + ' · ' + coordinatorBuild.sourceRevision.slice(0, 7)],
+      ['Routing before the failure', 'Primary, backup, and handoff matched · ' + time(routingPreflight.at)],
       ['Opening route', openingGroup + ' · ' + approvedRouting.opening.primary.status],
       ['Accountable team after handoff', approvedRouting.handoff.group.name + ' · accepted the handoff'],
       ['While the order was open', 'HTTPS restored and verifier accepted the credential · order acknowledgment ' + pendingOrder.acknowledgment],
-      ['Pending connector discovery', 'Signed refresh verified at ' + discovery.snapshotAt],
-      ['Pending trace coverage', pendingTraceCoverage.status + ' · ' + pendingTraceCoverage.reason + ' traces'],
-      ['Business outcome', 'Application acknowledged the same order at ' + orderAcknowledgedAt + ' · recovery verified at ' + recoveryVerifiedAt],
+      ['Pending connector discovery', 'Signed refresh verified at ' + time(discovery.snapshotAt)],
+      ['Pending trace coverage', pendingTraceCoverage.status === 'unknown' ? 'Unknown · ' + pendingTraceCoverage.reason + ' traces' : pendingTraceCoverage.status],
+      ['Business outcome', 'Application acknowledged the same order at ' + time(orderAcknowledgedAt) + ' · recovery verified at ' + time(recoveryVerifiedAt)],
       ['Recovery delivery', approvedRouting.handoff.group.name + ' · ' + approvedRouting.handoffRecovery.status],
       ['Signed notice sequence', 'Opening ' + noticeSequence.opening + ' · handoff through ' + noticeSequence.pendingThrough + ' · recovery ' + noticeSequence.recovery],
       ['Control partner', controlCoverage.applicationOutcomeVerified ? 'Application acknowledgment verified' : 'Unknown'],
       ['Internal path after recovery', 'Unknown observation · ' + internalObserverGap.status + ' · ' + dependencyQueries.recovery.paths.internal.confidence + ' dependency'],
+      ['Certificate impact after recovery', certificateGaps.join(', ')],
       ['Workflow CBOM', cbomCoverage.observedPairs + ' observed path/observer pairs · ' + cbomCoverage.unknownPairs +
         ' Unknown · ' + cbomCoverage.unknownTrustAnchorPairs + ' with Unknown trust anchor'],
     ]);
@@ -283,7 +291,7 @@ partnerReviewLoad.addEventListener('click', async () => {
   } catch {
     facts.hidden = true;
     status.textContent = 'Unable to verify the signed fixture in this browser. Retry or download it for offline replay.';
-    partnerReviewLoad.disabled = false;
+    partnerReviewLoad.removeAttribute('aria-disabled');
   }
 });
 

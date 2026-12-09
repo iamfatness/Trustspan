@@ -110,9 +110,10 @@ for (const filename of readdirSync(evidenceDirectory).filter(name => name.endsWi
 }
 assert.match(html, /href="\/evidence\/partner-order-review\.json" download/);
 const partnerReview = await get('/evidence/partner-order-review.json').json();
-const fixtureSource = '7edbefec94e63810a5cfa7e0bf2cd151456b62fa';
+const fixtureSource = '24172e11ae3bbccc0f4d225ea8cc4bcefae01e84';
 const replay = verifyPilotReviewReceipt(partnerReview.receipt, partnerReview.bundle, verificationScope(partnerReview.verification),
-  partnerReview.reviewerPublicKey, { requireNoticeSequence: true, requireDiscoveryCheckpoints: true, sourceCommit: fixtureSource });
+  partnerReview.reviewerPublicKey, { requireNoticeSequence: true, requireDiscoveryCheckpoints: true, requireReviewedPaths: true,
+    sourceCommit: fixtureSource });
 assert.deepEqual(await verifyPartnerFixture(partnerReview), replay.review);
 assert.equal(replay.evidenceClass, 'fixture');
 assert.equal(replay.review.pendingOrder.acknowledgment, 'missing');
@@ -124,6 +125,15 @@ for (const discovery of [pilotPending.discovery, pilotRecovery.discovery, replay
   assert.equal(discovery.configurationSha256, pilotBaseline.discovery.configurationSha256);
 }
 assert.equal(replay.review.approvedRouting.handoffRecovery.status, 'confirmed');
+assert.equal(replay.review.routingPreflight.status, 'matched');
+assert.deepEqual(replay.review.routingPreflight.checks.map(item => item.role), ['primary', 'backup', 'handoff']);
+assert.ok(replay.review.routingPreflight.at <= replay.review.openingFailure.observedAt);
+assert.equal(replay.review.evidenceSha256.baselineRouting, replay.review.routingPreflight.receiptSha256);
+assert.deepEqual(replay.review.certificateImpact.tlsCertificateRoles, ['tls-server-certificate']);
+const [internalCertificateGap] = replay.review.certificateImpact.tlsCertificateCoverageGaps;
+assert.equal(internalCertificateGap.vantage, 'internal-order-observer');
+assert.equal(internalCertificateGap.owner.name, 'order operations');
+assert.equal(internalCertificateGap.certificateRole, 'tls-server-certificate');
 assert.deepEqual(replay.review.noticeSequence, { opening: 1, pendingThrough: 2, recovery: 3 });
 assert.equal(replay.review.controlCoverage.applicationOutcomeVerified, true);
 assert.equal(replay.review.internalObserverGap.status, 'stale');

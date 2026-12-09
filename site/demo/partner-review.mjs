@@ -1,4 +1,5 @@
-const fixtureReviewer = 'd629c397a0aa078d7e8ed678cfa741c20dc1ab0da4111e3b35c30dcee53a4c3e';
+const fixtureReviewer = '5c28c83fd78e961293964959fd4fb608933f7bc980a55bdb06854a4fa176037f';
+const fixtureSource = '24172e11ae3bbccc0f4d225ea8cc4bcefae01e84';
 const kind = 'trust-pilot-review-receipt';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -40,7 +41,10 @@ export async function verifyPartnerFixture({ bundle, verification, receipt, revi
     [bundle, verification, review].map(value => sha256(encoder.encode(canonical(value)))),
   );
   if (payload.kind !== kind || payload.schemaVersion !== 1 || !payload.requirements.requireNoticeSequence ||
-      !payload.requirements.requireDiscoveryCheckpoints ||
+      !payload.requirements.requireDiscoveryCheckpoints || !payload.requirements.requireReviewedPaths ||
+      payload.requirements.sourceCommit !== fixtureSource || review.coordinatorBuild?.sourceRevision !== fixtureSource ||
+      !review.completeBundleVerified || review.routingPreflight?.status !== 'matched' ||
+      review.routingPreflight.checks?.map(check => check.status === 'matched' && check.role).join(',') !== 'primary,backup,handoff' ||
       payload.evidenceClass !== 'fixture' || review.evidenceClass !== 'fixture' || review.workflow !== 'partner-orders' ||
       payload.bundleSha256 !== bundleSha256 || payload.verificationSha256 !== verificationSha256 || payload.reviewSha256 !== reviewSha256) {
     throw new Error('Fixture files differ from the signed review');
