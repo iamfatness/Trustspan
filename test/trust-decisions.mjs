@@ -3,8 +3,8 @@ import { generateKeyPairSync } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { evidenceKeyId, openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
 import { hash } from '../src/release-state.mjs';
-import { cbomReference, inventoryCbom, signCbom } from '../src/trust-cbom.mjs';
-import { verifyCbomCoverage } from '../src/trust-cbom-coverage.mjs';
+import { cbomReference, delegatedIdentityProperty, inventoryCbom, signCbom } from '../src/trust-cbom.mjs';
+import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from '../src/trust-cbom-coverage.mjs';
 import { signDecision } from '../src/trust-decisions.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
@@ -256,12 +256,36 @@ assert.notEqual(pinnedWorkflow.version, webhookWorkflow.version);
 const pinned = { ...binding, version: pinnedWorkflow.version };
 const scopedHealth = offset => verifyTrustExport(trust.healthReport(target, workflow.id, now + offset), 'workflow-health', scope,
   new Map(), now + offset);
+const scopedCbom = offset => {
+  const captureAt = now + offset;
+  const health = trust.healthReport(target, workflow.id, captureAt);
+  const { bom } = inventoryCbom(trust, null, target, captureAt, undefined, [], false, { workflowId: workflow.id });
+  const inventory = signCbom(bom, scope, undefined, undefined, { workflowHealthSha256: hash(health) });
+  return { schemaVersion: 1, kind: 'workflow-cbom-evidence', inventory, health };
+};
+const inventoryAt = offset => verifyWorkflowCbomEvidence(scopedCbom(offset), scope, now + offset).pairs[0];
+const expectedActor = cbomReference(scope.selected.targetSha256, 'delegated-agent', pinnedRule.actorSha256);
+const expectedPrincipal = cbomReference(scope.selected.targetSha256, 'represented-principal', pinnedRule.principalSha256);
+assert.deepEqual(inventoryAt(121006).delegatedIdentity,
+  { actorRef: expectedActor, principalRef: expectedPrincipal, source: rule.source, coverage: 'unknown' });
 for (const [field, label, offset] of [['actorSha256', 'Acting agent', 121007], ['principalSha256', 'Represented principal', 121010]]) {
   check(field, offset, 'live', offset, pinned);
   publish(field, offset + 1, { [field]: hash('Unexpected ' + label) }, verifier.privateKey, pinned);
   assert.equal(scopedHealth(offset + 1).status, 'policy-violation');
   assert.match(health(offset + 1).health.paths[0].detail, new RegExp(label + ' differs from enrollment'));
+  const { delegatedIdentity, verifiers } = inventoryAt(offset + 1);
+  assert.equal(delegatedIdentity.coverage, 'unknown');
+  assert.equal(delegatedIdentity.presented.status, 'policy-violation');
+  assert.equal(verifiers[0].runtimeUse, false);
+  const ref = field === 'actorSha256' ? 'actorRef' : 'principalRef';
+  assert.notEqual(delegatedIdentity.presented[ref], delegatedIdentity[ref]);
 }
+const mismatchedInventory = scopedCbom(121011);
+const claimed = openSignedEnvelope(mismatchedInventory.inventory, 'trust-cbom', [coordinator.publicKey]).payload;
+const identityProperty = claimed.bom.services[0].properties.find(item => item.name === delegatedIdentityProperty);
+identityProperty.value = JSON.stringify({ ...JSON.parse(identityProperty.value), coverage: 'observed' });
+assert.throws(() => verifyWorkflowCbomEvidence({ ...mismatchedInventory, inventory: seal(claimed, coordinator.privateKey) }, scope, now + 121011),
+  /CBOM delegated identity differs from the signed enrollment or receipt/);
 check('wrong-retirement-principal', 121013, 'live', 121013, pinned);
 publish('wrong-retirement-principal', 121014, {}, verifier.privateKey, pinned);
 publish('wrong-retirement-principal', 121015, { ...rejection, principalSha256: hash('other customer') }, verifier.privateKey, pinned);
@@ -273,5 +297,11 @@ publish('scoped-recovery', 121017, {}, verifier.privateKey, pinned);
 publish('scoped-recovery', 121018, rejection, verifier.privateKey, pinned);
 const scopedRecovery = trust.exportIncident(target, workflow.id, scopedIncident.id, now + 121018);
 assert.equal(verifyTrustExport(scopedRecovery, 'trust-incident', scope, new Map(), now + 121018).recoveryVerified, true);
+const recoveredIdentity = inventoryAt(121018).delegatedIdentity;
+assert.equal(recoveredIdentity.coverage, 'observed');
+assert.equal(recoveredIdentity.presented.actorRef, expectedActor);
+assert.equal(recoveredIdentity.presented.principalRef, expectedPrincipal);
+assert.deepEqual(inventoryAt(181016).delegatedIdentity,
+  { actorRef: expectedActor, principalRef: expectedPrincipal, source: rule.source, coverage: 'unknown' });
 db.close();
 console.log('Verified signed decisions, delegated identity scope, current shared causes across upgrade, rollout holds, recovery, and verifier staleness.');
