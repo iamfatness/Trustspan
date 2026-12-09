@@ -132,6 +132,9 @@ function verifyCheckpoint(stage, prior, { enrollment, authorization, preflights 
     targetSha256: reviewed.enrollment.targetSha256, workflow: initial.workflow, workflowRevision: initial.version,
     policy: initial.policy, monitoringSince: initial.since, enrollmentSha256: reviewed.enrollmentSha256,
     checkpointSha256: hash(prior), baseline: { at: initial.at, dependencies: baselineDependencies },
+    approval: { at: reviewed.approvedAt, signer: reviewed.approver, workflowOwner: reviewed.workflowOwner,
+      authorizationSha256: reviewed.authorizationSha256,
+      ...(reviewed.replacesBaselineSha256 && { replacesBaselineSha256: reviewed.replacesBaselineSha256 }) },
     ...(reviewed.coordinatorBuild && { coordinatorBuild: reviewed.coordinatorBuild }),
     ...(reviewed.requireCurrentOwnership && { currentOwnershipVerified: true }),
     ...(waiting && { pending: { at: waiting.at, incident: waiting.incident.id, applicationOutcome: 'missing',
@@ -139,6 +142,51 @@ function verifyCheckpoint(stage, prior, { enrollment, authorization, preflights 
       response: pendingIncident.response, traceCoverage: pendingDependencies.traceCoverage,
       ...(pendingDependencies.dependencies.pathReview && { pathReview: pendingDependencies.dependencies.pathReview }) } }),
   };
+}
+
+function reviewedPaths(capture, coordinator) {
+  const { payload: { graph } } = openSignedEnvelope(capture.baselineGraph, 'trust-graph-impact', [coordinator]);
+  const { reviewed, required } = graph.workflowPathReview;
+  const requiredSet = new Set(required);
+  const paths = new Map(reviewed.map(path => [path, { role: requiredSet.has(path) ? 'required' : 'optional' }]));
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  for (const edge of graph.edges) {
+    if (edge.relation !== 'calls') continue;
+    const from = nodes.get(edge.from);
+    const to = nodes.get(edge.to);
+    if (from?.kind !== 'service' || to?.kind !== 'service') continue;
+    const path = paths.get(hash({ from: from.ref, to: to.ref }));
+    if (path) Object.assign(path, { from: from.ref, to: to.ref });
+  }
+  return paths;
+}
+
+export function verifyPilotReapproval(previous, replacement, scope, requireLive = false) {
+  const first = verifyCheckpoint('baseline', previous.capture, previous.input, scope, requireLive);
+  const next = verifyCheckpoint('baseline', replacement.capture, replacement.input, scope, requireLive);
+  assert.ok(first.workflow === next.workflow && first.targetSha256 === next.targetSha256 && first.evidenceClass === next.evidenceClass,
+    'Scope reapproval requires the same target, workflow, and evidence class');
+  assert.equal(next.approval.replacesBaselineSha256, first.checkpointSha256,
+    'The replacement approval does not name the supplied previous baseline checkpoint');
+  assert.ok(first.baseline.dependencies.at < next.approval.at && first.baseline.dependencies.at < next.monitoringSince &&
+    first.workflowRevision !== next.workflowRevision, 'Scope reapproval requires a later approval and a new workflow monitoring revision');
+  for (const checkpoint of [first, next]) {
+    assert.equal(checkpoint.baseline.dependencies.pathReview?.status, 'reviewed',
+      'Scope reapproval requires signed and reviewed paths on both baseline checkpoints');
+  }
+  const before = reviewedPaths(previous.capture, scope.coordinator);
+  const after = reviewedPaths(replacement.capture, scope.coordinator);
+  const changes = [];
+  for (const path of [...new Set([...before.keys(), ...after.keys()])].sort()) {
+    const previousRole = before.get(path)?.role ?? null;
+    const replacementRole = after.get(path)?.role ?? null;
+    if (previousRole === replacementRole) continue;
+    const { from, to } = after.get(path)?.from ? after.get(path) : before.get(path) ?? {};
+    changes.push({ path, previousRole, replacementRole, ...(from && { from, to }) });
+  }
+  assert.ok(changes.length, 'The signed workflow path scopes are identical');
+  return { schemaVersion: 1, kind: 'trust-pilot-scope-reapproval', evidenceClass: first.evidenceClass,
+    targetSha256: first.targetSha256, workflow: first.workflow, previous: first, replacement: next, changes };
 }
 
 export async function capturePilot(mode, { origin, token, enrollment: approval, authorization, preflights }, scope,
@@ -258,34 +306,52 @@ function publishCapture(destination, content) {
   }
 }
 
+function readPilotConfig(filename, offline) {
+  const configPath = resolve(filename);
+  const config = readJSON(configPath);
+  const connectionFields = ['origin', 'tokenEnv'];
+  requireShape(config, ['schemaVersion', 'verification', 'enrollment', 'authorization', 'dynatrace', 'serviceNow',
+    ...connectionFields.filter(field => !offline || Object.hasOwn(config, field))]);
+  assert.equal(config.schemaVersion, 1, 'Unsupported pilot capture configuration version');
+  if (!offline) assert.match(config.tokenEnv, /^[A-Z_][A-Z0-9_]*$/, 'Use an environment variable for the scoped reviewer token');
+  const local = file => resolve(dirname(configPath), file);
+  const scope = verificationScope(readJSON(local(config.verification)));
+  const input = { enrollment: readJSON(local(config.enrollment)), authorization: readFileSync(local(config.authorization)),
+    preflights: { dynatrace: readJSON(local(config.dynatrace)), serviceNow: readJSON(local(config.serviceNow)) } };
+  return { config, scope, input };
+}
+
+const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const { positionals: [mode, filename, checkpoint, ...extra], values } = parseArgs({ allowPositionals: true,
       options: { 'require-live-evidence': { type: 'boolean' }, output: { type: 'string' } } });
     const offlineStage = ['verify-baseline', 'verify-pending'].includes(mode) ? mode.slice(7) : undefined;
-    assert.ok((modes.includes(mode) || offlineStage) && filename && Boolean(checkpoint) === (mode !== 'baseline') && !extra.length,
+    const reapproval = mode === 'verify-reapproval';
+    assert.ok((modes.includes(mode) || offlineStage || reapproval) && filename &&
+      Boolean(checkpoint) === (mode !== 'baseline') && extra.length === (reapproval ? 2 : 0),
       'Usage: node src/trust-pilot-capture.mjs baseline|pending|complete capture-config.json [prior-capture.json] ' +
       '[--require-live-evidence] [--output new-capture.json]\n' +
       '       node src/trust-pilot-capture.mjs verify-baseline|verify-pending review-config.json saved-capture.json ' +
-      '[--require-live-evidence] [--output review.json]');
+      '[--require-live-evidence] [--output review.json]\n' +
+      '       node src/trust-pilot-capture.mjs verify-reapproval previous-config.json previous-baseline.json ' +
+      'replacement-config.json replacement-baseline.json [--require-live-evidence] [--output review.json]');
     const destination = values.output === undefined ? undefined : resolve(values.output);
     if (destination !== undefined) assert.ok(!lstatSync(destination, { throwIfNoEntry: false }), 'Pilot capture output already exists');
-    const configPath = resolve(filename);
-    const read = file => JSON.parse(readFileSync(file, 'utf8'));
-    const config = read(configPath);
-    const connectionFields = ['origin', 'tokenEnv'];
-    requireShape(config, ['schemaVersion', 'verification', 'enrollment', 'authorization', 'dynatrace', 'serviceNow',
-      ...connectionFields.filter(field => !offlineStage || Object.hasOwn(config, field))]);
-    assert.equal(config.schemaVersion, 1, 'Unsupported pilot capture configuration version');
-    if (!offlineStage) assert.match(config.tokenEnv, /^[A-Z_][A-Z0-9_]*$/, 'Use an environment variable for the scoped reviewer token');
-    const local = file => resolve(dirname(configPath), file);
-    const scope = verificationScope(read(local(config.verification)));
-    const input = { enrollment: read(local(config.enrollment)), authorization: readFileSync(local(config.authorization)),
-      preflights: { dynatrace: read(local(config.dynatrace)), serviceNow: read(local(config.serviceNow)) } };
-    const prior = checkpoint && read(checkpoint);
+    const { config, scope, input } = readPilotConfig(filename, Boolean(offlineStage || reapproval));
+    const prior = checkpoint && readJSON(checkpoint);
     const requireLive = values['require-live-evidence'];
-    const artifact = offlineStage ? verifyCheckpoint(offlineStage, prior, input, scope, requireLive) :
-      await capturePilot(mode, { origin: config.origin, token: process.env[config.tokenEnv], ...input }, scope, { prior, requireLive });
+    let artifact;
+    if (reapproval) {
+      const next = readPilotConfig(extra[0], true);
+      assert.equal(hash(next.scope.verification), hash(scope.verification), 'Use the same independently trusted verification file for both baselines');
+      artifact = verifyPilotReapproval({ capture: prior, input }, { capture: readJSON(extra[1]), input: next.input }, scope, requireLive);
+    } else if (offlineStage) {
+      artifact = verifyCheckpoint(offlineStage, prior, input, scope, requireLive);
+    } else {
+      artifact = await capturePilot(mode, { origin: config.origin, token: process.env[config.tokenEnv], ...input }, scope, { prior, requireLive });
+    }
     const content = JSON.stringify(artifact) + '\n';
     if (destination === undefined) process.stdout.write(content);
     else publishCapture(destination, content);

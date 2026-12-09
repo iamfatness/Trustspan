@@ -309,7 +309,11 @@ function openPilotEnrollment(document, scope) {
     ...(Object.hasOwn(payload, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
     ...(Object.hasOwn(payload, 'requireCurrentOwnership') ? ['requireCurrentOwnership'] : []),
-    ...(Object.hasOwn(payload, 'requireReviewedPaths') ? ['requireReviewedPaths'] : [])]);
+    ...(Object.hasOwn(payload, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
+    ...(Object.hasOwn(payload, 'replacesBaselineSha256') ? ['replacesBaselineSha256'] : [])]);
+  if (Object.hasOwn(payload, 'replacesBaselineSha256')) {
+    assert.match(payload.replacesBaselineSha256, sha256, 'Supply the digest of the previously approved baseline checkpoint');
+  }
   if (Object.hasOwn(payload, 'requireCurrentOwnership')) assert.equal(payload.requireCurrentOwnership, true, 'Current ownership must be required when specified');
   if (Object.hasOwn(payload, 'requireReviewedPaths')) assert.equal(payload.requireReviewedPaths, true, 'Path review must be required when specified');
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
@@ -400,7 +404,8 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(plan, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
     ...(Object.hasOwn(plan, 'requireCurrentOwnership') ? ['requireCurrentOwnership'] : []),
-    ...(Object.hasOwn(plan, 'requireReviewedPaths') ? ['requireReviewedPaths'] : [])]);
+    ...(Object.hasOwn(plan, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
+    ...(Object.hasOwn(plan, 'replacesBaselineSha256') ? ['replacesBaselineSha256'] : [])]);
   if (Object.hasOwn(plan, 'requireCurrentOwnership')) assert.equal(plan.requireCurrentOwnership, true, 'Current ownership must be required when specified');
   if (Object.hasOwn(plan, 'requireReviewedPaths')) assert.equal(plan.requireReviewedPaths, true, 'Path review must be required when specified');
   if (plan.evidenceClass === 'live-customer') {
@@ -473,13 +478,13 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
   if (approval.evidenceClass === 'live-customer') assertLivePilotInputs(approval, authorization, connectorReview);
   assertConnectorReadiness(connectorReview);
   const { approver, approvedAt, approvedOrder, authorizationSha256, coordinatorBuild, destinations, evidenceClass, enrollment,
-    responseOperators, workflowOwner, requireCurrentOwnership, requireReviewedPaths } = approval;
+    responseOperators, workflowOwner, requireCurrentOwnership, requireReviewedPaths, replacesBaselineSha256 } = approval;
   return { enrollmentVerified: true, evidenceClass, environment: scope.selected.environment, enrollment, workflowOwner,
     approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview,
     ...(destinations && { approvedDestinations: destinations }), ...(approvedOrder && { approvedOrder }),
     ...(responseOperators && { approvedResponseOperators: responseOperators }),
     ...(requireCurrentOwnership && { requireCurrentOwnership }), ...(requireReviewedPaths && { requireReviewedPaths }),
-    ...(coordinatorBuild && { coordinatorBuild }) };
+    ...(coordinatorBuild && { coordinatorBuild }), ...(replacesBaselineSha256 && { replacesBaselineSha256 }) };
 }
 
 function matchesPilotDestination(receipt, expected, group) {
