@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { digest, nonce, readJson } from '../../src/operator-evidence.mjs';
 import { gitCommit, hash } from '../../src/release-state.mjs';
+import { runOwnedArgoRollout } from './argo-rollout.mjs';
 
 const run = promisify(execFile);
 const [root, destination, ordinal, mode = 'all', selectedTarget] = process.argv.slice(2);
@@ -17,7 +18,7 @@ assert.match(sourceCommit, gitCommit);
 const location = resolve(root);
 const output = resolve(destination);
 mkdirSync(output, { recursive: true });
-const context = 'kind-trustspan-release';
+const context = process.env.TRUSTSPAN_CONTEXT ?? 'kind-trustspan-release';
 const service = 'http://127.0.0.1:' + (process.env.TRUSTSPAN_PORT ?? '8788');
 const reports = [];
 const payload = document => JSON.parse(Buffer.from(document.payload, 'base64url'));
@@ -389,7 +390,7 @@ async function native(target, policy, rejected) {
   }
 }
 
-try {
+async function rehearseReleaseControl() {
   await startCoordinator();
   if (mode === 'all') {
     const target = 'stage-east';
@@ -427,6 +428,17 @@ try {
     java: java?.stderr.split('\n')[0] ?? null, argoCD: '3.5.8',
     kubernetes: JSON.parse(await version('kubectl', ['--context', context, 'version', '-o', 'json'])).serverVersion.gitVersion };
   writeFileSync(join(output, 'matrix.json'), JSON.stringify({ ordinal: Number(ordinal), sourceCommit, reports, continuity, runtime }, null, 2) + '\n');
+}
+
+try {
+  if (mode === 'rollout') {
+    const packet = await runOwnedArgoRollout({ location, source: sourceCommit, observeGateway: gatewayObserve,
+      baselineGit: git('baseline'), candidateGit: git('candidate') });
+    writeFileSync(join(output, 'argo-rollout.json'), JSON.stringify(packet, null, 2) + '\n');
+    console.log('Owned staging verified a manual consumer hold, a held Argo dispatch, and the two-wave rollout.');
+  } else {
+    await rehearseReleaseControl();
+  }
 } finally {
   await stop(forward);
   await stop(coordinator);

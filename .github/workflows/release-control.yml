@@ -322,8 +322,12 @@ jobs:
         run: bash test/control/clean-runner.sh 2 "$RUNNER_TEMP/trustspan-release" rehearsal/2
       - name: Rehearsal three
         run: bash test/control/clean-runner.sh 3 "$RUNNER_TEMP/trustspan-release" rehearsal/3
+      - name: Exercise a workflow rollout gate against both Argo CD targets
+        run: bash test/control/clean-runner.sh 1 "$RUNNER_TEMP/trustspan-release" rehearsal/argo-rollout rollout
       - name: Check the public export allowlist and summarize decisions
-        run: node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
+        run: |
+          node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
+          node test/control/argo-rollout.mjs verify rehearsal/argo-rollout/argo-rollout.json "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-release-rehearsals
@@ -344,4 +348,7 @@ jobs:
         with:
           name: trustspan-release-rehearsals
           path: rehearsal
-      - run: node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
+      - run: npm ci --ignore-scripts --omit=dev
+      - run: |
+          node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
+          node test/control/argo-rollout.mjs verify rehearsal/argo-rollout/argo-rollout.json "$GITHUB_SHA"
