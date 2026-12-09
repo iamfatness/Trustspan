@@ -64,6 +64,7 @@ const receiptSigner = evidenceKeyId(receiver.publicKey);
 const adapter = key();
 const transitionObserver = process.env.TRUSTSPAN_TRANSITION_EVIDENCE ? key() : null;
 const federationVerifier = process.env.TRUSTSPAN_FEDERATION_EVIDENCE ? key() : null;
+const federationTelemetry = federationVerifier && key();
 const manualPinKeys = process.env.TRUSTSPAN_MANUAL_PIN_EVIDENCE ?
   ['issuer', 'delivery', 'runtime'].map(role => ({ role, ...key() })) : [];
 const routing = JSON.parse(readFileSync('fixtures/staging-incident-routing.v1.json', 'utf8'));
@@ -75,7 +76,10 @@ write('application-signing.key', application.privateKey);
 write('receiver-signing.key', receiver.privateKey);
 write('receiver-verification.pem', receiver.publicKey);
 write('graph-adapter-signing.key', adapter.privateKey);
-if (federationVerifier) write('federation-verifier.key', federationVerifier.privateKey);
+if (federationVerifier) {
+  write('federation-verifier.key', federationVerifier.privateKey);
+  write('federation-telemetry.key', federationTelemetry.privateKey);
+}
 for (const { role, privateKey } of manualPinKeys) write('pin-' + role + '.key', privateKey);
 if (transitionObserver) {
   write('transition-observer.key', transitionObserver.privateKey);
@@ -100,7 +104,7 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
     verification: { manifest, trust: { schemaVersion: 1, environment: manifest.environment,
       targetSha256: target(manifest).targetSha256, maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
       evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey,
-        ...(transitionObserver ? [transitionObserver.publicKey] : []), ...(federationVerifier ? [federationVerifier.publicKey] : []),
+        ...(transitionObserver ? [transitionObserver.publicKey] : []), ...(federationVerifier ? [federationVerifier.publicKey, federationTelemetry.publicKey] : []),
         ...manualPinKeys.map(pair => pair.publicKey), receiver.publicKey],
       approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
     deploymentBinding: null } }] };
