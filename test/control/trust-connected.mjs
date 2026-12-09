@@ -1467,14 +1467,13 @@ try {
   assert.deepEqual(serviceNow.cis, scopedPilotCis);
   assert.deepEqual(serviceNow.links.map(link => link.status), ['observed', 'missing']);
   assert.equal(dynatrace.traceCoverageReason, 'sampled');
-  const pilotPreflights = {
-    dynatrace, serviceNow,
-  };
+  const pilotPreflights = { dynatrace, serviceNow };
   const dynatraceArgs = ['--dynatrace', files('pilot-dynatrace.json', pilotPreflights.dynatrace)];
   const preflightArgs = [...dynatraceArgs, '--servicenow', files('pilot-servicenow.json', pilotPreflights.serviceNow)];
   const pilotEnrollment = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'approve',
     files('pilot-plan.json', pilotPlan), pilotVerification, files('pilot-approver.pem', approver.privateKey),
     '--authorization', authorizationFile, ...preflightArgs], { encoding: 'utf8' }));
+  pilotPlan.preflightSha256 = { dynatrace: hash(dynatrace), serviceNow: hash(serviceNow) };
   const enrollmentFile = files('approved-pilot.json', pilotEnrollment);
   const enrollmentCommand = ['src/trust-pilot-review.mjs', 'enrollment'];
   const enrollmentArgs = [...enrollmentCommand, enrollmentFile, pilotVerification];
@@ -1996,14 +1995,14 @@ try {
     from: openHealth(baselineHealth).at, to: measures.verifiedRecoveryAt,
   }));
   const pilotSnapshots = { baseline: baselineHealth, pending: waitingForOrder, recovery: partnerRecovery,
-    graph: dependencyGraph, pendingGraph, incidentWindow: pilotWindow };
+    graph: dependencyGraph, pendingGraph, incidentWindow: pilotWindow, preflights: pilotPreflights };
   const { payload: { enrollment: approvedPlan, evidenceClass, workflowOwner, authorizationSha256, approvedAt } } =
     openSignedEnvelope(pilotEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys);
   // Test the stricter live-customer branch with ephemeral fixture keys. The exported packet retains its fixture enrollment.
   const livePlan = { ...pilotPlan, evidenceClass: 'live-customer',
     preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(pilotPreflights.serviceNow) } };
   const liveEnrollment = approvePilotEnrollment(livePlan, approver.privateKey, verifying, Date.parse(approvedAt));
-  const liveReviewInputs = { ...pilotSnapshots, authorization, preflights: pilotPreflights };
+  const liveReviewInputs = { ...pilotSnapshots, authorization };
   const liveCaptureInput = { ...captureInput, enrollment: liveEnrollment };
   const { baselineGraph: omittedBaselineGraph, pendingIncident: omittedPendingIncident, ...legacyCapture } = pendingCapture;
   for (const [prior, error] of [
@@ -2081,7 +2080,7 @@ try {
   assert.equal(liveApprovalWithoutFiles.status, 2);
   assert.match(liveApprovalWithoutFiles.stderr, /Live pilot approval requires --authorization and both connector reports/);
   assert.equal(liveApprovalWithoutFiles.stdout, '');
-  const misplacedIngress = approvePilotEnrollment({ evidenceClass, workflowOwner, authorizationSha256,
+  const misplacedIngress = approvePilotEnrollment({ evidenceClass, workflowOwner, authorizationSha256, preflightSha256: pilotPlan.preflightSha256,
     enrollment: { ...approvedPlan, paths: { ...approvedPlan.paths, ingress: approvedPlan.paths.control, control: approvedPlan.paths.ingress } },
   }, approver.privateKey, verifying, Date.parse(approvedAt));
   assert.throws(() => verifyPilotReview(misplacedIngress, pilotSnapshots, verifying), /approved pilot paths must connect/);
@@ -2288,7 +2287,9 @@ try {
     approver.privateKey, verifying), /requires an approved failure operation/);
   assert.throws(() => approvePilotEnrollment({ ...pilotPlan, approvedOrder: { ...approvedOrder, failureOperationSha256: approvedOrder.operationSha256 } },
     approver.privateKey, verifying), /distinct operation references/);
-  assert.equal(verifyPilotReview(pilotEnrollment, pilotSnapshots, verifying).connectorPreflightsVerified, false);
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: undefined }, verifying),
+    /Current pilot ownership requires per-CI ServiceNow ownership records/);
+  assert.equal(verifyPilotReview(pilotEnrollment, pilotSnapshots, verifying).connectorPreflightsVerified, true);
   const changedPreflights = { ...pilotPreflights, serviceNow: { ...pilotPreflights.serviceNow, ownershipReady: false } };
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, preflights: changedPreflights }, verifying),
     /Connector reports differ from the signed pilot enrollment/);
