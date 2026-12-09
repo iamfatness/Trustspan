@@ -196,6 +196,19 @@ node test/control/staging-incident-routing.mjs verify /path/to/staging-incident-
 
 The current verifier also matches the installed coordinator's signed incident window to all three opening and recovery records. For archived packets, use `--require-handoff`, `--require-ownership-change`, or `--require-fallback` according to the drills present. Omit the flag for primary-only archives.
 
+## Verify target-wide CA impact
+
+The target-wide CA evidence is a **fixture**. Use the source revision recorded in `target-ca-coverage.json`. The release-control workflow puts this file in the `trustspan-recovery-scenarios` artifact when the fixture runs. To generate it from a source checkout, record the commit and enable the fixture's evidence output. [Operator guidance](trust-operations.md#trace-directed-trust-across-service-boundaries) · [Feature and fixture revision](https://github.com/iamfatness/Trustspan/pull/417)
+
+~~~sh
+GITHUB_SHA=$(git rev-parse HEAD) TRUSTSPAN_GRAPH_EVIDENCE=target-ca-coverage.json node test/trust-graph.mjs
+node -p "JSON.stringify(require('./target-ca-coverage.json').verification)" > verification.json
+node -p "JSON.stringify(require('./target-ca-coverage.json').unknownCa)" > unknown-ca.json
+node src/trust-verify.mjs trust-target-graph-impact unknown-ca.json verification.json
+~~~
+
+The review identifies Checkout in `workflowDependencies` and Returns in `coverageWorkflows`. The Returns workflow retains its support group, `west-client` observer, path, and signed probe digest. Review `missingCa` and `missingLdapsCa` to exercise a missing observation on each enrolled protocol. Review `differentCa` to see a fresh different CA clear the coverage gap and `matchingCa` to confirm impact across both workflows. For a customer review, use the target's independently supplied verification configuration and its approved workflow scope. [Validation matrix](trust-observability-support.md) · [TO-13 and P0 impact](must-have-features.md#p0--first-partner-order-pilot)
+
 ## Verify a graph source refresh
 
 The signed fixture `graph-source-refresh.json` traces checkout through a queue, a workload, a service account, and a federation issuer. It also traces consumers of the issuer key across checkout and returns. Refreshing the deployment inventory removes its old artifact link while retaining the queue relationship from the mesh collector. Partial and stale mesh reports lower confidence in the checkout route. A complete refresh signed by the [standalone adapter example](../fixtures/sign-graph-source.mjs) restores it while independent federation evidence remains current and the external partner remains Unknown. Three ingestion bundles pair each signed submission with its signed receipt. They verify the applied refresh, its exact replay, and an older unavailable snapshot. The older submission leaves the restored graph and its receipt intact.
