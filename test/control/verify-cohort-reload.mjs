@@ -6,16 +6,17 @@ import { gitCommit, requireShape } from '../../src/release-state.mjs';
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-const [file, revision, requirement, ...extra] = process.argv.slice(2);
-assert.ok(file && !extra.length && (!requirement || requirement === '--require-reload-receipts'),
-  'Usage: node test/control/verify-cohort-reload.mjs evidence.json source-commit [--require-reload-receipts]');
+const [file, revision, ...requirements] = process.argv.slice(2);
+assert.ok(file && requirements.every(flag => ['--require-reload-receipts', '--require-first-use-order'].includes(flag)),
+  'Usage: node test/control/verify-cohort-reload.mjs evidence.json source-commit [--require-reload-receipts] [--require-first-use-order]');
 assert.match(revision, gitCommit);
 const packet = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(packet.verification);
 const { payload } = openSignedEnvelope(packet.evidence, 'pinned-consumer-cohort-reload', [scope.coordinator]);
 requireShape(payload, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'plan', 'awaitingReload', 'failed',
   'pending', 'completed', 'differentOrder', 'expiredHealth',
-  ...['unknownConsumer', 'unknownOnlyImpact', 'graphImpact', 'unknownReceipt', 'receiptRecovery'].filter(field => Object.hasOwn(payload, field))]);
+  ...['unknownConsumer', 'unknownOnlyImpact', 'graphImpact', 'unknownReceipt', 'receiptRecovery', 'lateUse']
+    .filter(field => Object.hasOwn(payload, field))]);
 assert.equal(payload.sourceRevision, revision);
 assert.equal(payload.evidenceClass, 'fixture');
 const { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth, unknownConsumer } = payload;
@@ -53,7 +54,7 @@ assert.deepEqual(outcomes.map(row => row.status), ['failed', 'unverified', 'pass
 assert.notEqual(outcomes[0].proof.operationSha256, outcomes[2].proof.operationSha256);
 assert.match(outcomes[3].reason, /different operation/);
 const hasReceiptHold = Object.hasOwn(payload, 'unknownReceipt');
-if (requirement) assert.ok(hasReceiptHold, 'Current cohort fixtures require the signed receipt hold');
+if (requirements.includes('--require-reload-receipts')) assert.ok(hasReceiptHold, 'Current cohort fixtures require the signed receipt hold');
 if (hasReceiptHold) {
   const held = verifyReloadReview(plan, { ...pending, workflowHealth: payload.unknownReceipt }, scope);
   const recovered = verifyReloadReview(plan, payload.receiptRecovery, scope);
@@ -72,6 +73,25 @@ if (hasReceiptHold) {
   assert.equal(retry.status, 'passed');
   assert.notEqual(retry.proof.operationSha256, receiptHold.operationSha256);
   assert.ok(retry.proof.probeReceivedAt > held.assessedAt && retry.proof.applicationReceivedAt > held.assessedAt);
+}
+if (requirements.includes('--require-first-use-order')) assert.ok(payload.lateUse, 'Current cohort fixtures require a late first-use receipt');
+if (payload.lateUse) {
+  const afterReceipt = verifyReloadReview(plan, payload.lateUse, scope);
+  const beforeReceipt = verifyReloadReview(plan, payload.receiptRecovery, scope);
+  const before = openSignedEnvelope(payload.receiptRecovery.after, 'trust-consumer-report', [scope.coordinator]).payload;
+  const after = openSignedEnvelope(payload.lateUse.after, 'trust-consumer-report', [scope.coordinator]).payload;
+  const row = report => report.consumers.find(item => item.rule.id === 'settlement-pin');
+  const earlier = row(after).firstUse;
+  assert.equal(after.firstUseOrder, 'state-time');
+  assert.ok(earlier.event.observedAt > row(before).firstUse.event.observedAt);
+  assert.ok(earlier.event.observedAt <= before.at && earlier.receivedAt > before.at && earlier.receivedAt <= after.at);
+  const old = settlement(beforeReceipt).after;
+  const updated = settlement(afterReceipt).after;
+  assert.equal(updated.replacementTiming.firstExercisedAt, earlier.event.stateAt);
+  assert.ok(updated.replacementTiming.firstUseMs < old.replacementTiming.firstUseMs);
+  assert.equal(updated.replacementTiming.exercisedAt, old.replacementTiming.exercisedAt);
+  assert.deepEqual(updated.applicationOutcome, old.applicationOutcome);
+  assert.equal(afterReceipt.consumerReadiness, beforeReceipt.consumerReadiness);
 }
 const { payload: { at: expiredAt } } = openSignedEnvelope(expiredHealth, 'workflow-health', [scope.coordinator]);
 const expired = verifyReloadReview(plan, { ...pending, workflowHealth: expiredHealth }, scope, Math.max(Date.now(), Date.parse(expiredAt)));
@@ -98,6 +118,7 @@ console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevisio
   heldBeforeLoad: true, heldOnFailure: true, heldWhilePending: true, heldAfterExpiry: true,
   rejectedDifferentOrder: true, readiness: results[2].consumerReadiness,
   ...(hasReceiptHold && { heldOnUnknownProbeReceipt: true, freshOrderReceiptVerified: true }),
+  ...(payload.lateUse && { delayedFirstUseVerified: true }),
   ...(unknownConsumer && { heldForUnknownConsumer: unknownConsumer }),
   ...(payload.unknownOnlyImpact && { unknownImpactCoverageVerified: true }),
   ...(payload.graphImpact && { unmatchedWorkflowCoverageVerified: true }),

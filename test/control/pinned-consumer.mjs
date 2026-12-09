@@ -13,7 +13,7 @@ import { digest, evidenceKeyId, openSignedEnvelope, seal, target as enrolledTarg
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { runtimeConsumerEvents } from '../../src/trust-consumer-collector.mjs';
-import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
+import { TrustConsumers, signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { impactReport } from '../../src/trust-impact.mjs';
 import { TrustGraph } from '../../src/trust-graph.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
@@ -74,6 +74,7 @@ function pinnedClient(binding, observer, certificateAuthorities, initialPin) {
   let exercised = null;
   return {
     reload(digest) { loaded = { digest, stateAt: time() }; },
+    readState() { return { loaded, exercised }; },
     checkout(endpoint, path = '/checkout', operationSha256) {
       const expected = loaded.digest;
       return new Promise((resolve, reject) => {
@@ -143,7 +144,12 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
     .every(row => row.after.status === 'previous-material-observed'));
   clients.forEach(client => client.reload(replacement.fingerprint));
   acknowledge(await checkedOrder(0, 'storefront-order'), 'passed');
+  const earlyOrder = await checkedOrder(1, 'early-settlement-order', false);
+  const earlyUse = clients[1].readState().exercised;
   const first = await checkedOrder(1, 'failed-settlement-order');
+  const earlyObservedAt = time();
+  const delayedUse = signConsumerEvidence({ ...bindings[1], ...earlyUse, stage: 'exercised',
+    observedAt: earlyObservedAt, validUntil: null }, settlement.privateKey);
   acknowledge(first, 'failed');
   const failed = snapshot();
   const order = await checkedOrder(1, 'pending-settlement-order');
@@ -223,6 +229,51 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   const badEvidence = seal(invalidFirstUse, scope.privateKey);
   assert.throws(() => verifyTrustExport(badEvidence, 'trust-consumer-report', scope),
     /First-use receipt must cover the material exercised after the current load/);
+  const earlierCutoff = clock;
+  time();
+  trust.observeConsumer(target, workflowId, delayedUse, clock);
+  const lateUse = snapshot();
+  const historical = trust.consumerReport(target, workflowId, earlierCutoff);
+  const delayed = verifyReloadReview(plan, lateUse, scope);
+  const delayedSettlement = delayed.consumerProgress.find(row => row.id === 'settlement-pin').after;
+  const lateReport = openSignedEnvelope(lateUse.after, 'trust-consumer-report', [scope.coordinator]).payload;
+  const lateRow = lateReport.consumers.find(row => row.rule.id === 'settlement-pin');
+  assert.equal(lateRow.firstUse.event.operationSha256, earlyOrder.operationSha256);
+  assert.ok(lateRow.firstUse.event.observedAt > historical.consumers.find(row => row.rule.id === 'settlement-pin').firstUse.event.observedAt);
+  assert.ok(lateRow.firstUse.receivedAt > historical.at);
+  assert.deepEqual(historical.evidence, receiptRecovery.after);
+  assert.equal(delayedSettlement.replacementTiming.firstExercisedAt, earlyUse.stateAt);
+  assert.ok(delayedSettlement.replacementTiming.firstUseMs < retrySettlement.firstUseMs);
+  assert.equal(delayedSettlement.replacementTiming.exercisedAt, retrySettlement.exercisedAt);
+  assert.equal(delayedSettlement.applicationOutcome.proof.operationSha256, retriedOrder.operationSha256);
+
+  const badTiming = structuredClone(lateReport);
+  const badRow = badTiming.consumers.find(row => row.rule.id === 'settlement-pin');
+  badRow.stages.exercised = { ...lateRow.firstUse, status: 'observed' };
+  badRow.firstUse = historical.consumers.find(row => row.rule.id === 'settlement-pin').firstUse;
+  assert.throws(() => verifyTrustExport(seal(badTiming, scope.privateKey), 'trust-consumer-report', scope),
+    /First use cannot follow the current exercised state/);
+
+  const legacy = new DatabaseSync(':memory:');
+  try {
+    legacy.exec('CREATE TABLE trust_consumer_observations (scope TEXT NOT NULL,workflow TEXT NOT NULL,version TEXT NOT NULL,' +
+      ' consumer TEXT NOT NULL,stream TEXT NOT NULL,stage TEXT NOT NULL,observed_at TEXT NOT NULL,received_at TEXT NOT NULL,' +
+      ' document TEXT NOT NULL,PRIMARY KEY(scope,workflow,version,consumer,stream,stage,observed_at))');
+    const rows = db.prepare('SELECT scope,workflow,version,consumer,stream,stage,observed_at,received_at,document' +
+      ' FROM trust_consumer_observations');
+    const insert = legacy.prepare('INSERT INTO trust_consumer_observations VALUES (?,?,?,?,?,?,?,?,?)');
+    for (const row of rows.iterate()) insert.run(...Object.values(row));
+    const workflow = trust.workflow(target, workflowId);
+    const migrated = new TrustConsumers(legacy);
+    assert.deepEqual(migrated.assess(workflow, scope, policy, 'live', clock, lateReport.since, {}, true,
+      { includeFirstUse: true }), lateReport.consumers);
+    const reopened = new TrustConsumers(legacy);
+    assert.deepEqual(reopened.assess(workflow, scope, policy, 'live', earlierCutoff, lateReport.since, {}, true,
+      { includeFirstUse: true }), historical.consumers);
+  } finally {
+    legacy.close();
+  }
+
   assert.deepEqual(verifyTrustExport(before, 'trust-consumer-report', scope).coordinatorBuild, build);
   const laterBuild = { ...build, sourceRevision: hash('updated fixture coordinator').slice(0, 40) };
   trust.coordinatorBuild = laterBuild;
@@ -315,7 +366,8 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
     assert.throws(() => verifyTrustExport(seal(changed, scope.privateKey), 'trust-target-graph-impact', scope),
       /Consumer coverage differs from the signed graph workflow/);
   }
-  savePacket('pinned-consumer-cohort-reload', { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth, unknownReceipt, receiptRecovery,
+  savePacket('pinned-consumer-cohort-reload', { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth,
+    unknownReceipt, receiptRecovery, lateUse,
     ...(unknownPredecessor && { unknownConsumer: 'external-pin', unknownOnlyImpact, graphImpact }) });
   console.log(unknownPredecessor ? 'Held with Unknown exposure for an enrolled consumer after its peers verified replacement.' :
     'Verified signed checkout outcomes for both replacement consumers and held on another order.');
