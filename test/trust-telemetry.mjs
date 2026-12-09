@@ -770,7 +770,7 @@ assert.equal(delayedReceipt.availableAt, delayedReceipt.receivedAt);
 
 const movedReceipt = openSignedEnvelope(afterDelayedBatch.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
 webhookRow(movedReceipt).windowReceipts.receiptTimes[delayedReceipt.batchSha256] = at(delayedReceivedAt + 1);
-assert.throws(() => verifyTrustExport(seal(movedReceipt, coordinator.privateKey), 'trust-runtime-report', scope),
+assert.throws(() => replayRuntimeWindow({ ...movedReceipt, evidence: seal(movedReceipt, coordinator.privateKey) }),
   /Runtime batch receipt time is missing or outside the verified cutoff/);
 
 const legacyWindow = openSignedEnvelope(afterDelayedBatch.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
@@ -779,7 +779,7 @@ for (const row of legacyWindow.sources) {
   delete row.windowReceipts.receiptTimes;
   for (const recent of row.recent) delete recent.batchSha256;
 }
-const legacyWindowReview = verifyTrustExport(seal(legacyWindow, coordinator.privateKey), 'trust-runtime-report', scope);
+const legacyWindowReview = replayRuntimeWindow({ ...legacyWindow, evidence: seal(legacyWindow, coordinator.privateKey) });
 assert.equal(legacyWindowReview.runtimeEventReceipts, undefined);
 assert.equal(legacyWindowReview.windowCoverage.find(row => row.source === 'webhook-east').status, 'receipt-verified');
 
