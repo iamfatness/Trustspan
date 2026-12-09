@@ -126,7 +126,7 @@ jobs:
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-adapter-review rehearsal/graph-source-lifecycle/verification.json \
             rehearsal/graph-source-lifecycle/incident-lifecycle.json fixture-reviewers "$RUNNER_TEMP/cli/src/trust-graph.mjs" \
             rehearsal/graph-source-lifecycle/findings.txt rehearsal/graph-source-lifecycle/adapter-review.json
-          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json --roster rehearsal/workflow-portfolio/reviewer-roster.json --require-earlier-sessions
+          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json --roster rehearsal/workflow-portfolio/reviewer-roster.json --verify-review rehearsal/workflow-portfolio/signed-review.json --reviewer-key rehearsal/workflow-portfolio/reviewer-public.pem
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-capture.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-notices.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-open.json --require-earlier-sessions
@@ -399,14 +399,14 @@ jobs:
               node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change --require-ca-retirement-controls
               node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change --require-ca-retirement-controls
               for portfolio in workflow-portfolio installed-workflow-portfolio; do
-                node src/trust-portfolio.mjs "/proof/$portfolio/portfolio-input.json" --roster "/proof/$portfolio/reviewer-roster.json" --require-earlier-sessions
+                node src/trust-portfolio.mjs "/proof/$portfolio/portfolio-input.json" --roster "/proof/$portfolio/reviewer-roster.json" --verify-review "/proof/$portfolio/signed-review.json" --reviewer-key "/proof/$portfolio/reviewer-public.pem"
                 for scenario in post-cutoff-capture post-cutoff-notices cross-session-open cross-session-recovered; do
                   node src/trust-portfolio.mjs "/proof/$portfolio/$scenario.json" --require-earlier-sessions
                 done
               done
               for scenario in both-open one-recovered; do
                 folder="/proof/connected-portfolio/$scenario"
-                node src/trust-portfolio.mjs "$folder/portfolio-input.json" --roster "$folder/reviewer-roster.json" --require-earlier-sessions
+                node src/trust-portfolio.mjs "$folder/portfolio-input.json" --roster "$folder/reviewer-roster.json" --verify-review "$folder/signed-review.json" --reviewer-key "$folder/reviewer-public.pem"
               done
               node fixtures/verify-risk-routing.mjs /proof/advisory-routing "$1" --require-dispatch-evidence
               node fixtures/verify-risk-routing.mjs /proof/installed-advisory-routing "$1" --require-dispatch-evidence

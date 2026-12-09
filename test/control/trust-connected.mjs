@@ -22,7 +22,7 @@ import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
-import { verifyWorkflowPortfolio } from '../../src/trust-portfolio.mjs';
+import { signWorkflowPortfolioReview, verifySignedPortfolioReview } from '../../src/trust-portfolio.mjs';
 import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { capturePilot } from '../../src/trust-pilot-capture.mjs';
@@ -623,6 +623,7 @@ try {
   assert.equal(verifyTrustExport(otherExport, 'trust-incident', otherScope).incident, otherIncident.id);
 
   const { payload: otherCheckpoint } = openSignedEnvelope(otherHealth, 'workflow-health', [otherScope.coordinator]);
+  const portfolioReviewer = key();
   async function reviewPortfolio(health, name) {
     const { payload: checkpoint } = openSignedEnvelope(health, 'workflow-health', [mainScope.coordinator]);
     const from = otherCheckpoint.since;
@@ -640,7 +641,9 @@ try {
     const roster = { ...header, workflows: [verification, otherVerification].map(config => ({
       targetSha256: config.trust.targetSha256, workflow: 'checkout', verificationSha256: hash(config),
     })) };
-    const report = verifyWorkflowPortfolio({ ...header, workflows }, Date.now(), { roster, requireEarlierSessions: true });
+    const packet = { ...header, workflows };
+    const attestation = signWorkflowPortfolioReview(packet, roster, portfolioReviewer.privateKey);
+    const { review } = verifySignedPortfolioReview(attestation, packet, roster, portfolioReviewer.publicKey);
     const portfolioDir = process.env.TRUSTSPAN_CONNECTED_PORTFOLIO_EVIDENCE;
     if (portfolioDir) {
       const scenario = join(portfolioDir, name);
@@ -655,8 +658,10 @@ try {
       }));
       write('portfolio-input.json', { ...header, workflows: entries });
       write('reviewer-roster.json', roster);
+      write('signed-review.json', attestation);
+      writeFileSync(join(scenario, 'reviewer-public.pem'), portfolioReviewer.publicKey);
     }
-    return report;
+    return review;
   }
   const openPortfolio = await reviewPortfolio(reviewerHealth, 'both-open');
   assert.equal(openPortfolio.incidents.unresolvedAtWindowEnd, 2);

@@ -1499,6 +1499,17 @@ node src/trust-portfolio.mjs portfolio-input.json --roster reviewer-roster.json 
 
 Provide the roster independently of the evidence manifest. The verifier rejects missing or unexpected workflows and changed verification files. The report records the roster digest under `scope`. Without a roster, `scope.source` is `submitted-workflows` and the totals describe the entries supplied in the packet. Retain the roster with the signed exports for offline replay.
 
+To hand off a fixed-scope review, sign it with a reviewer-held Ed25519 key separate from the target coordinator, evidence publishers, and target approvers. Signing requires the roster and signed incident coverage across monitoring sessions for every workflow. Share the manifest, referenced exports, roster, and signed review. Obtain the reviewer public key from the reviewer through a trusted channel before verification. The verifier checks that the submitted evidence and roster match the signed digests and recomputes the report at the signing time using the recorded reporting cutoff.
+
+```sh
+node src/trust-portfolio.mjs portfolio-input.json --roster reviewer-roster.json \
+  --sign-review reviewer-private.pem > signed-review.json
+node src/trust-portfolio.mjs portfolio-input.json --roster reviewer-roster.json \
+  --verify-review signed-review.json --reviewer-key reviewer-public.pem
+```
+
+Record the evidence class in the roster. A reviewer’s signature binds that declaration to the exact inputs and results. Use the recorded evidence origin when deciding what the report qualifies. [Portfolio acceptance](must-have-features.md#p2--enterprise-qualification-and-scale)
+
 The output includes covered and required path/observer counts, unresolved coverage gaps, supplied incident outcomes, and sampled transition counts. The gaps show the recorded support group or missing ownership. Paths with workflow fallback remain visible for ownership review even when their checks count as covered. Each approved transition retains its per-cohort decision and hold reasons. The portfolio counts workflows that meet criteria, are held, are outside the chosen purpose, or have Unknown readiness. A transition with counts and no signed approval has Unknown readiness. Recovery after the window remains unresolved at its cutoff. The median includes only recoveries with a verified opening cutoff and reports the number of measured incidents. `verifiedWindows` counts workflows whose incident exports match the signed opening and closure records. `unresolvedAtWindowEnd` is unknown (`null`) until every workflow's signed window covers incidents from earlier monitoring sessions. `unresolvedInSubmittedEvidence` counts unresolved records in the packet. Keep the manifest and original signed exports so a second reviewer can reproduce the measurements offline. [Portfolio acceptance](must-have-features.md#p2--enterprise-qualification-and-scale)
 
 Add `--require-earlier-sessions` to require carry-in coverage across monitoring sessions for every workflow. Archived windows still verify with `--require-incident-windows` or `--require-carry-in` according to the scope they signed. Recovery durations use the original verified failure time.
