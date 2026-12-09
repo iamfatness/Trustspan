@@ -183,7 +183,6 @@ try {
           assert.equal(payload.action, checkoutGrant.action);
           assert.equal(payload.audienceSha256, checkoutGrant.audienceSha256);
           assert.equal(payload.actorSha256, checkoutGrant.actorSha256);
-          assert.equal(payload.principalSha256, checkoutGrant.principalSha256);
           const revoked = revokedGrants.has(payload.credentialSha256);
           const { schemaVersion, kind, ...attributes } = payload;
           return { ...attributes, purpose, result: revoked ? 'denied' : 'accepted', reason: revoked ? 'revoked' : 'authorized',
@@ -1097,7 +1096,7 @@ try {
   const delegatedPolicy = hash({ workflow: workflow.id, scenario: 'delegated-agent-action', sourceRevision: delegatedSource });
   const delegation = { profile: 'delegated-action', action: checkoutGrant.action, source: 'downstream-settlement-verifier',
     signer: evidenceKeyId(verifier.publicKey), issuerSha256: checkoutGrant.issuerSha256, audienceSha256: checkoutGrant.audienceSha256,
-    retiredCredentialSha256: retiredGrantDigest };
+    retiredCredentialSha256: retiredGrantDigest, actorSha256: checkoutGrant.actorSha256, principalSha256: checkoutGrant.principalSha256 };
   const controlRule = { ...delegation, retiredCredentialSha256: null };
   const confirmDelegation = async rule => api('/checkout/confirm', { snapshot: (await api('')).snapshotHash,
     requiredPaths: workflow.paths.map(path => path.id), successCriterion: 'An authorized agent settles the customer order', maxAgeSeconds: 90,
@@ -1161,6 +1160,18 @@ try {
   await until('Teams receiver got the delegated denial', () => teamsReceipts.slice(beforeDelegationIncident).some(card =>
     card.attachments[0].content.body.some(block => block.text?.includes('Verifier denied · downstream-settlement-verifier · settle-order · revoked'))));
   await delay(5);
+  // The verifier serves both customers. The workflow is approved for only the enrolled principal.
+  const otherCustomerGrant = seal({ ...checkoutGrant, principalSha256: hash('fixture-other-customer'),
+    credentialSha256: hash('fixture-other-customer-grant') }, grantIssuer.privateKey);
+  const otherCustomerAction = await delegate(otherCustomerGrant);
+  await api('/checkout/verifier', signDecision(otherCustomerAction.events[0], verifier.privateKey));
+  await publishDelegatedOutcome(otherCustomerAction);
+  await api('/checkout/verifier', signDecision(otherCustomerAction.events[1], verifier.privateKey));
+  const delegationOutOfScope = await api('/checkout/health-export');
+  const outOfScope = verifyTrustExport(delegationOutOfScope, 'workflow-health', verifying);
+  assert.equal(outOfScope.status, 'policy-violation');
+  assert.deepEqual(outOfScope.incident, { id: deniedWorkflow.incident.id, open: true });
+  await delay(5);
   const successorGrant = seal({ ...checkoutGrant, credentialSha256: hash('fixture-successor-grant') }, grantIssuer.privateKey);
   const restoredAction = await delegate(successorGrant);
   const accepted = signDecision(restoredAction.events[0], verifier.privateKey);
@@ -1211,13 +1222,13 @@ try {
     selections: { legacy: [retiredGrantDigest], successor: [restoredAction.events[0].credentialSha256], hybrid: [] }, includeReceipts: true });
   assert.equal(transitionResponse.status, 200);
   const transition = await transitionResponse.json();
-  assert.deepEqual(transition.totals, { attempts: 3, legacy: 1, successor: 1, hybrid: 0, other: 1, unknown: 0,
-    succeeded: 2, failed: 1, inconclusive: 0 });
+  assert.deepEqual(transition.totals, { attempts: 4, legacy: 1, successor: 1, hybrid: 0, other: 2, unknown: 0,
+    succeeded: 2, failed: 2, inconclusive: 0 });
   assert.deepEqual(verifyTrustExport(transition.evidence, 'trust-transition', verifying).totals, transition.totals);
   const transitionWorkflowHealth = await api('/checkout/health-export');
   const credentialCoverage = verifyTransitionCoverage(transition.evidence, transitionWorkflowHealth, verifying);
-  assert.equal(credentialCoverage.probeReceiptsVerified, 3);
-  assert.equal(credentialCoverage.verifierReceiptsVerified, 3);
+  assert.equal(credentialCoverage.probeReceiptsVerified, 4);
+  assert.equal(credentialCoverage.verifierReceiptsVerified, 4);
   assert.deepEqual(new Set(credentialCoverage.observerCoverage.map(row => row.path)), new Set([payments.id, settlement.id]));
   const modifiedTransition = openSignedEnvelope(transition.evidence, 'trust-transition', [verifying.coordinator]).payload;
   modifiedTransition.totals.successor++;
@@ -1240,7 +1251,8 @@ try {
         outcome: outcomeRule.assertion, fault: 'Revoke the tested customer grant while a separate grant remains authorized.',
         expected: 'Keep the incident open until the successor settles the order and the revoked grant is explicitly rejected.',
         verifier: 'node test/control/verify-delegated-action.mjs report.json [source-commit]' },
-      baseline: delegationBaseline, denied: delegationDenied, awaitingRetiredCheck: delegationAwaitingRetiredCheck,
+      baseline: delegationBaseline, denied: delegationDenied, outOfScopeAcceptance: delegationOutOfScope,
+      awaitingRetiredCheck: delegationAwaitingRetiredCheck,
       recovered: delegationIncident, credentialImpact: grantImpact.evidence, retiredImpact: retiredImpact.evidence, transition: transition.evidence,
       transitionWorkflowHealth,
       credentialCbom, credentialCbomHealth,

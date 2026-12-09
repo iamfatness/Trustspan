@@ -19,11 +19,17 @@ export function validateDecisionRequirements(input, paths, keys, vantages, outco
   const sources = new Map();
   return Object.fromEntries(Object.entries(input).map(([path, rule]) => {
     assert.ok(known.has(path), 'Verifier is outside required paths');
-    requireShape(rule, ['profile', 'action', 'source', 'signer', 'issuerSha256', 'audienceSha256', 'retiredCredentialSha256']);
+    const scopedDelegation = rule?.profile === 'delegated-action' && ('actorSha256' in rule || 'principalSha256' in rule);
+    requireShape(rule, ['profile', 'action', 'source', 'signer', 'issuerSha256', 'audienceSha256', 'retiredCredentialSha256',
+      ...(scopedDelegation ? ['actorSha256', 'principalSha256'] : [])]);
     assert.ok(profiles.includes(rule.profile), 'Choose a supported verifier profile');
     for (const field of ['action', 'source']) assert.match(rule[field], identifier);
     for (const field of ['issuerSha256', 'audienceSha256', 'retiredCredentialSha256']) {
       if (rule[field] !== null) assert.match(rule[field], sha256);
+    }
+    if (scopedDelegation) {
+      assert.match(rule.actorSha256, sha256, 'Set the expected acting agent digest');
+      assert.match(rule.principalSha256, sha256, 'Set the expected represented principal digest');
     }
     assert.match(rule.signer, sha256);
     assert.ok(enrolled.has(rule.signer) && !reserved.has(rule.signer), 'Use a distinct enrolled signing key for verifier decisions');
@@ -72,15 +78,22 @@ export function matchDecisionRule(event, signer, rule) {
     'The negative control must present the enrolled retired credential');
 }
 
+export function delegatedIdentityMismatch(rule, event) {
+  if (rule.profile !== 'delegated-action' || !rule.actorSha256) return null;
+  if (event.actorSha256 !== rule.actorSha256) return 'Acting agent differs from enrollment';
+  if (event.principalSha256 !== rule.principalSha256) return 'Represented principal differs from enrollment';
+  return null;
+}
+
 export function evaluateDecision(rule, event, now, maxAgeSeconds) {
   if (!event) return 'missing';
   if (Date.parse(event.observedAt) + maxAgeSeconds * 1000 <= now) return 'stale';
+  const scopeMatches = (rule.audienceSha256 === null || event.audienceSha256 === rule.audienceSha256) &&
+    (rule.issuerSha256 === null || event.issuerSha256 === rule.issuerSha256) && !delegatedIdentityMismatch(rule, event);
   if (event.result === 'accepted' && (event.purpose === 'retirement' || event.credentialSha256 === rule.retiredCredentialSha256 ||
-    (rule.audienceSha256 !== null && event.audienceSha256 !== rule.audienceSha256) ||
-    (rule.issuerSha256 !== null && event.issuerSha256 !== rule.issuerSha256))) return 'policy-violation';
+    !scopeMatches)) return 'policy-violation';
   if (event.purpose === 'retirement' && event.result === 'denied') return retireReasons.includes(event.reason) &&
-    (rule.issuerSha256 === null || event.issuerSha256 === rule.issuerSha256) &&
-    (rule.audienceSha256 === null || event.audienceSha256 === rule.audienceSha256) ? 'rejected' : 'unverified';
+    scopeMatches ? 'rejected' : 'unverified';
   return event.result;
 }
 

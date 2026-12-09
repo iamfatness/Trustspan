@@ -1554,9 +1554,15 @@ function paintDraft(parent, row, draft) {
       const issuer = field(verifier, 'Expected issuer digest', 'text', decision?.issuerSha256);
       const audience = field(verifier, 'Expected audience digest', 'text', decision?.audienceSha256);
       const retired = field(verifier, 'Retired credential digest', 'text', decision?.retiredCredentialSha256);
-      issuer.required = audience.required = retired.required = false;
+      const actor = field(verifier, 'Expected acting agent digest', 'text', decision?.actorSha256);
+      const principal = field(verifier, 'Expected represented principal digest', 'text', decision?.principalSha256);
+      issuer.required = audience.required = retired.required = actor.required = principal.required = false;
       const setVerifier = () => {
         for (const input of [action, verifierSource, verifierKey, issuer, audience, retired]) input.disabled = !profile.value || !check.checked;
+        for (const input of [actor, principal]) {
+          input.parentElement.hidden = profile.value !== 'delegated-action';
+          input.disabled = input.parentElement.hidden || !check.checked;
+        }
       };
       setVerifier();
       profile.addEventListener('change', setVerifier);
@@ -1565,7 +1571,7 @@ function paintDraft(parent, row, draft) {
       const consumers = consumerFields(item, edge, (confirmed?.consumers ?? []).filter(rule => rule.path === edge.id));
       const telemetry = telemetryFields(item, edge, (confirmed?.telemetry ?? []).filter(rule => rule.path === edge.id));
       required.push({ check, id: edge.id, list, https, enrolledHttps, keepHttps, ldaps, ssh, hostKey, hostCa, userCa, assertion, source, signer, provenance,
-        profile, action, verifierSource, verifierKey, issuer, audience, retired, consumers, telemetry });
+        profile, action, verifierSource, verifierKey, issuer, audience, retired, actor, principal, consumers, telemetry });
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
     const sources = edge.sources.map(source =>
@@ -1615,11 +1621,19 @@ function paintDraft(parent, row, draft) {
     const outcomes = Object.fromEntries(included.filter(item => [item.assertion, item.source, item.signer].some(field => field.value.trim()))
       .map(item => [item.id, { assertion: item.assertion.value.trim(), source: item.source.value.trim(),
         signer: item.signer.value.trim(), provenance: item.provenance.value }]));
-    const decisions = Object.fromEntries(included.filter(item => item.profile.value).map(item => [item.id, {
-      profile: item.profile.value, action: item.action.value.trim(), source: item.verifierSource.value.trim(), signer: item.verifierKey.value.trim(),
-      issuerSha256: item.issuer.value.trim() || null, audienceSha256: item.audience.value.trim() || null,
-      retiredCredentialSha256: item.retired.value.trim() || null,
-    }]));
+    const decisions = Object.fromEntries(included.filter(item => item.profile.value).map(item => {
+      const profile = item.profile.value;
+      const actorSha256 = item.actor.value.trim();
+      const principalSha256 = item.principal.value.trim();
+      if (profile === 'delegated-action' && Boolean(actorSha256) !== Boolean(principalSha256)) {
+        throw new Error('Enter both the acting agent and represented principal digests, or leave both empty.');
+      }
+      return [item.id, { profile, action: item.action.value.trim(), source: item.verifierSource.value.trim(), signer: item.verifierKey.value.trim(),
+        issuerSha256: item.issuer.value.trim() || null, audienceSha256: item.audience.value.trim() || null,
+        retiredCredentialSha256: item.retired.value.trim() || null,
+        ...(profile === 'delegated-action' && actorSha256 && { actorSha256, principalSha256 }),
+      }];
+    }));
     return request('/' + row.target + '/' + draft.id + '/confirm', credential,
       { snapshot: row.snapshotHash, requiredPaths: included.map(item => item.id),
         successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes, decisions,
