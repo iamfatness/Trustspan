@@ -1941,6 +1941,17 @@ try {
   assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
     baselineGraph: automatedBundle.evidence.pendingGraph } }, verifying), /complete baseline dependency graph captured.*before the pilot failure/);
   assert.equal(automatedReview.pendingResponseVerified, true);
+  assert.equal(automatedReview.noticeSequenceVerified, true);
+  assert.equal(automatedReview.noticeSequence.opening, 1);
+  assert.ok(automatedReview.noticeSequence.recovery > automatedReview.noticeSequence.pendingThrough);
+  const { payload: originalPilotApproval } = openSignedEnvelope(automatedBundle.enrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys);
+  const sequenceApproval = approvePilotEnrollment({ ...pilotPlan, requireNoticeSequence: true },
+    approver.privateKey, verifying, Date.parse(originalPilotApproval.approvedAt));
+  const sequenceBundle = { ...automatedBundle, enrollment: sequenceApproval };
+  assert.deepEqual(verifyPilotReviewBundle(sequenceBundle, verifying).noticeSequence, automatedReview.noticeSequence);
+  const { pendingIncident: unusedNoticeCheckpoint, ...missingNoticeCheckpoint } = sequenceBundle.evidence;
+  assert.throws(() => verifyPilotReviewBundle({ ...sequenceBundle, evidence: missingNoticeCheckpoint }, verifying),
+    /requires complete signed notice sequences through pending response and recovery/);
   assert.equal(automatedReview.currentOwnershipVerified, true);
   assert.equal(automatedReview.pathReview.status, 'reviewed');
   const latePathBundle = { ...automatedBundle, evidence: { ...automatedBundle.evidence, pending: latePathCapture.pending,
@@ -1975,6 +1986,8 @@ try {
     /separate named handoff destination and signing key/);
   const handoffBundle = { ...automatedBundle, enrollment: approveHandoff(handoffApproval) };
   const handoffReview = verifyPilotReviewBundle(handoffBundle, verifying);
+  assert.equal(handoffReview.noticeSequenceVerified, true);
+  assert.ok(handoffReview.noticeSequence.pendingThrough >= 2);
   assert.deepEqual(handoffReview.pendingResponse.handoff, handoffReview.approvedRouting.handoff);
   assert.equal(handoffReview.approvedRouting.handoff.group.id, handoffGroup);
   assert.equal(handoffReview.approvedRouting.handoffRecovery.status, 'confirmed');

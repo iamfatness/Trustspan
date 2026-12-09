@@ -172,7 +172,7 @@ Current builds also verify that both connector captures ended by approval and be
 
 ~~~sh
 node src/trust-pilot-review.mjs verify-bundle ../evidence/pilot-capture/bundle.json \
-  ../evidence/pilot-capture/verification.json --require-baseline-graph --require-pending-response \
+  ../evidence/pilot-capture/verification.json --require-baseline-graph --require-pending-response --require-notice-sequence \
   --source-commit "$(cat SOURCE_COMMIT)"
 ~~~
 

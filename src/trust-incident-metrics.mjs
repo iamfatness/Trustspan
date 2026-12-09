@@ -154,6 +154,14 @@ export function verifyRetainedIncidentResponse(pending, recovered) {
     'Recovery changed the signed pending incident checkpoints');
   const actions = new Set(recovered.actions.map(hash));
   assert.ok(pending.actions.every(action => actions.has(hash(action))), 'Recovery omitted a signed pending incident response action');
+  const noticeIdentities = incident => (incident.deliveries ?? [])
+    .filter(delivery => Object.hasOwn(delivery, 'noticeSequence'))
+    .map(({ id, kind, noticeSequence }) => ({ id, kind, noticeSequence }));
+  const pendingNotices = noticeIdentities(pending);
+  if (pendingNotices.length) {
+    assert.deepEqual(noticeIdentities(recovered).slice(0, pendingNotices.length), pendingNotices,
+      'Recovery changed the signed pending incident notices');
+  }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

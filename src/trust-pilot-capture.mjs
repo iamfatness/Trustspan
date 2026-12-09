@@ -201,7 +201,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
   assert.ok(typeof token === 'string' && /^[\x21-\x7e]+$/.test(token), 'Use a scoped reviewer token');
   assert.ok(authorization && preflights?.dynatrace && preflights.serviceNow, 'Supply the authorization and both connector preflights');
   const reviewed = verifyPilotEnrollment(approval, authorization, preflights, scope, requireLive);
-  const { enrollment, approvedOrder, approvedDestinations, coordinatorBuild, enrollmentSha256 } = reviewed;
+  const { enrollment, approvedOrder, approvedDestinations, coordinatorBuild, enrollmentSha256, requireNoticeSequence } = reviewed;
   const target = scope.selected.targetId;
   const workflow = '/api/v1/trust-workflows/' + target + '/' + enrollment.workflow;
   const settings = '/api/v1/trust-settings/' + target;
@@ -266,10 +266,13 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     return { ...prior, pending, pendingGraph, pendingIncident };
   }
 
+  if (requireNoticeSequence) assert.ok(hasPendingIncident, 'Sequenced pilot capture requires the signed pending incident response');
   const recovery = await incidentExport(waiting.incident.id, 'signed recovered incident');
   const recovered = verifyTrustExport(recovery, 'trust-incident', scope);
   assert.ok(recovered.recoveryVerified && recovered.incident === waiting.incident.id && recovered.workflow === enrollment.workflow,
     'Wait for verified recovery of the recorded pilot incident');
+  if (requireNoticeSequence) assert.equal(recovered.noticeSequence?.firstRecorded, 1,
+    'Recovered pilot evidence requires a complete signed incident notice sequence');
   const { payload: incident } = openSignedEnvelope(recovery, 'trust-incident', [scope.coordinator]);
   if (approvedDestinations) {
     const deliveries = pilotDestinationReceipts(incident, approvedDestinations, enrollment.supportGroup);
