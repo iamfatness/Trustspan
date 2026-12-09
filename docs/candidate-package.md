@@ -260,6 +260,16 @@ The candidate also carries `pinned-cohort-reload.json`. Readiness holds before l
 node test/control/verify-cohort-reload.mjs pinned-cohort-reload.json "$(cat SOURCE_COMMIT)"
 ```
 
+### Verify manual pin refresh on the installed coordinator
+
+The `staging-manual-pin.json` packet comes from an **owned staging** Helm install with a disposable HTTPS checkout and a manually reloaded client. The client rejects the replacement leaf until it loads the new pin. A private runtime socket reports what it actually loaded and exercised. The signed review holds when the workflow probe predates that load or saw a different leaf for the same operation. It verifies recovery when the client and workflow probe see the same replacement leaf and the application acknowledges that operation.
+
+```sh
+node test/control/staging-manual-pin.mjs verify staging-manual-pin.json "$(cat SOURCE_COMMIT)"
+```
+
+See the [consumer load and use acceptance criteria](must-have-features.md#p1--planned-cryptographic-change) for the rollout scope and remaining customer qualification.
+
 The packaged and installed replays use fixture evidence. Use the [consumer review procedure](trust-operations.md#track-what-each-consumer-loaded) to collect the corresponding evidence from an enrolled customer workflow.
 
 ## Verify negotiated TLS transition counts

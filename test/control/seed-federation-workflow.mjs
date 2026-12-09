@@ -1,4 +1,4 @@
-// Run in the disposable coordinator pod to load the two paths for the drill.
+// Load the paths used by the disposable coordinator drills.
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { verificationScope } from './src/release-journal.mjs';
@@ -12,17 +12,20 @@ const database = new DatabaseSync('/var/lib/trustspan/release.sqlite');
 try {
   database.exec('PRAGMA busy_timeout=5000');
   const trust = new TrustOperations(database, new Map([[target, scope]]));
-  const workflow = 'federated-checkout';
+  const manualPin = process.env.TRUSTSPAN_MANUAL_PIN_DRILL === '1';
+  const workflow = manualPin ? 'manual-pin-checkout' : 'federated-checkout';
+  const name = manualPin ? 'Manual pin checkout' : 'Federated checkout';
   const owner = { id: 'checkout-support', name: 'Checkout support' };
-  const entry = { id: 'federation-gateway', name: 'Federation gateway', ci: { id: workflow, owner, support: owner } };
+  const entry = { id: manualPin ? 'pin-gateway' : 'federation-gateway',
+    name: manualPin ? 'Checkout gateway' : 'Federation gateway', ci: { id: workflow, owner, support: owner } };
   const ingress = { id: 'entry:' + workflow, name: 'Checkout client', ci: entry.ci };
   const control = { id: 'control-ledger', name: 'Control ledger' };
   const edge = (from, to, source) => ({ id: hash({ from: from.id, to: to.id }), from, to, sources: [source] });
   const affected = edge(ingress, entry, 'configured-entry');
   const unaffected = edge(entry, control, 'manual');
-  trust.discover(target, { workflows: [{ id: workflow, name: 'Federated checkout', entry,
-    edges: [affected, unaffected] }], services: [entry], unmatched: [] });
-  console.log(JSON.stringify({ workflow, affected: affected.id, control: unaffected.id }));
+  trust.discover(target, { workflows: [{ id: workflow, name, entry,
+    edges: manualPin ? [affected] : [affected, unaffected] }], services: [entry], unmatched: [] });
+  console.log(JSON.stringify({ workflow, affected: affected.id, ...(!manualPin && { control: unaffected.id }) }));
 } finally {
   database.close();
 }

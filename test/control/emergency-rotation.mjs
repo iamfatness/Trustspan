@@ -121,12 +121,15 @@ function stages(ctx, lane, consumer, effective = ctx.replacement, operationSha25
       ...(stage === 'exercised' && operationSha256 && { operationSha256 }) }, signer.privateKey), now);
   }
 }
-function checkout(ctx, lane, { correlate = true, retirement = 'rejected', group = 'X25519MLKEM768', result = 'passed', anchorControl } = {}) {
+function checkout(ctx, lane, { correlate = true, retirement = 'rejected', group = 'X25519MLKEM768', result = 'passed', anchorControl,
+  probeBeforeLoad = false } = {}) {
   const operationSha256 = hash({ lane, at: at(), target: ctx.id });
+  const observe = () => probe(ctx, lane, retirement, group, operationSha256, anchorControl);
+  if (probeBeforeLoad) observe();
   if (correlate) {
     for (const consumer of ctx.names) stages(ctx, lane, consumer, ctx.replacement, operationSha256);
   }
-  probe(ctx, lane, retirement, group, operationSha256, anchorControl);
+  if (!probeBeforeLoad) observe();
   if (result) {
     const { assertion, source, provenance } = ctx.outcome;
     now++;
@@ -159,6 +162,10 @@ function verifySingleTargetRollout() {
   const single = rollouts.create(ctx.id, 'checkout', operator, { version: ctx.workflow.version, policy: ctx.policy,
     since: at(), waves: [ctx.release], retiredIdentity: null, requireConsumerOutcomes: true,
     consumerTargets: Object.fromEntries(ctx.names.map(name => [name, ctx.replacement])) }, now);
+  checkout(ctx, 'rehearsal', { probeBeforeLoad: true });
+  assert.throws(() => submit(ctx, 'promote', {}), /signed workflow check predates the replacement load/);
+  const held = rollouts.export(single.id, operator, now);
+  assert.equal(verifyTrustExport(held, 'trust-rollout', ctx.scope, new Map([[ctx.id, ctx.scope]]), now).consumerOutcomeHoldVerified, true);
   checkout(ctx, 'rehearsal');
   submit(ctx, 'promote', {});
   apply(ctx);
