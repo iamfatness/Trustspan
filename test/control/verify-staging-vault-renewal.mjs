@@ -20,14 +20,16 @@ export function verifyStagingVaultRenewal(packet, revision) {
   assert.ok(![scope.coordinator, ...scope.trust.evidenceKeys, ...scope.trust.approvalKeys].map(evidenceKeyId).includes(evidenceKeyId(authority)));
   const { payload: stage } = openSignedEnvelope(packet.attestation, 'staging-vault-renewal', [authority]);
   const multiObserver = Object.hasOwn(stage, 'requiredObservers');
+  const hasRestart = Object.hasOwn(stage, 'vaultInventory');
   if (multiObserver) {
     assert.ok(hasProgress);
     assert.deepEqual(stage.requiredObservers, ['east-client', 'west-client']);
   }
+  if (hasRestart) assert.ok(multiObserver);
   const observers = multiObserver ? stage.requiredObservers : [null];
   requireShape(stage, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'vaultVersion', 'mount', 'actionRole', 'limitedSchedule',
     'issuedSha256', 'pendingSha256', 'completionSha256', 'healthSha256', 'checkedAt', ...(hasProgress ? ['progressSha256'] : []),
-    ...(multiObserver ? ['requiredObservers'] : [])]);
+    ...(multiObserver ? ['requiredObservers'] : []), ...(hasRestart ? ['vaultInventory'] : [])]);
   assert.equal(stage.evidenceClass, 'owned-staging');
   assert.equal(stage.sourceRevision, revision);
   assert.match(stage.vaultVersion, /^\d+\.\d+\.\d+$/);
@@ -78,7 +80,7 @@ export function verifyStagingVaultRenewal(packet, revision) {
       for (const field of ['workflow', 'version', 'path']) assert.equal(match[field], matches[0].match[field]);
       assert.equal(policy, matches[0].policy);
     }
-    return { matches, proposal: report.proposal, client: result.client, at: report.at };
+    return { matches, proposal: report.proposal, client: result.client, at: report.at, leaf };
   };
   const checkpoints = [packet.issued, packet.pending, completion.issuerEvidence].map(checkpoint);
   const [issued, pending, recovered] = checkpoints;
@@ -113,7 +115,7 @@ export function verifyStagingVaultRenewal(packet, revision) {
   if (hasProgress) {
     assert.equal(stage.progressSha256, hash(packet.progress));
     const names = ['pending', 'lifetime', 'ready'];
-    requireShape(packet.progress, multiObserver ? ['lagging', ...names] : names);
+    requireShape(packet.progress, [...names, ...(multiObserver ? ['lagging'] : []), ...(hasRestart ? ['restarted'] : [])]);
     const readProgress = name => {
       const checked = verifyTrustExport(packet.progress[name], 'certificate-renewal-progress', scope);
       assert.equal(checked.jobId, verified.jobId);
@@ -143,6 +145,26 @@ export function verifyStagingVaultRenewal(packet, revision) {
     assert.equal(overLimit.replacementLifetimeLimitMet, false);
     assert.equal(overLimit.scheduleRevision, stage.limitedSchedule.revision);
     assert.equal(ready.scheduleRevision, priorSchedule.revision);
+    if (hasRestart) {
+      const restarted = readProgress('restarted');
+      assert.ok(awaitingOutcome.at < restarted.at && restarted.at < overLimit.at);
+      assert.equal(restarted.status, 'issued-awaiting-client');
+      assert.equal(restarted.client, 'unverified');
+      assert.equal(restarted.scheduleRevision, awaitingOutcome.scheduleRevision);
+      assert.deepEqual(restarted.checks, awaitingOutcome.checks);
+      assert.deepEqual(restarted.capture.matches, awaitingOutcome.capture.matches);
+      const inventoryFields = ['beforeIssuance', 'afterIssuance', 'afterRetry'];
+      requireShape(stage.vaultInventory, inventoryFields);
+      const { beforeIssuance, afterIssuance, afterRetry } = stage.vaultInventory;
+      for (const serials of [beforeIssuance, afterIssuance, afterRetry]) {
+        assert.deepEqual(serials, [...new Set(serials)].sort());
+        for (const serial of serials) assert.match(serial, /^[1-9a-f][0-9a-f]{0,39}$/);
+      }
+      const serial = recovered.leaf.serialNumber.toLowerCase().replace(/^0+/, '');
+      assert.ok(!beforeIssuance.includes(serial));
+      assert.deepEqual(afterIssuance, [...beforeIssuance, serial].sort());
+      assert.deepEqual(afterRetry, afterIssuance);
+    }
     if (multiObserver) {
       const lagging = readProgress('lagging');
       assert.ok(issued.at < lagging.at && lagging.at < pending.at);
@@ -194,7 +216,8 @@ export function verifyStagingVaultRenewal(packet, revision) {
     maximumReplacementLifetimeHours: verified.maximumReplacementLifetimeHours, rejectedLifetimeLimitHours: limit,
     replacementFingerprint: verified.replacementFingerprint, sameOrderAcknowledged: true, deadlineMet: true, timing,
     ...(hasProgress && { signedProgressVerified: true }),
-    ...(multiObserver && { verifiedObservers: observers, heldOnOlderLeaf: true, heldOnMissingObserverOutcome: true }) };
+    ...(multiObserver && { verifiedObservers: observers, heldOnOlderLeaf: true, heldOnMissingObserverOutcome: true }),
+    ...(hasRestart && { restartReplayVerified: true }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

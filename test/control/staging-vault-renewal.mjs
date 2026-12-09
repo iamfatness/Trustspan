@@ -38,6 +38,7 @@ const clients = [
 ];
 const [east, west] = clients;
 const random = () => randomBytes(32).toString('hex');
+const integrationStorageKey = random();
 const save = (name, value) => {
   const path = join(state, name);
   writeFileSync(path, value, { mode: 0o600 });
@@ -96,7 +97,7 @@ async function enrollVault() {
 async function startCoordinator(configuration, database) {
   server = spawn(process.execPath, ['src/release-server.mjs', configuration, database], { stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, TRUSTSPAN_HOST: '127.0.0.1', TRUSTSPAN_PORT: '0', TRUSTSPAN_TLS_CERT: '', TRUSTSPAN_TLS_KEY: '',
-      TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS: vault, TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: random() } });
+      TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS: vault, TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: integrationStorageKey } });
   stopped = once(server, 'close');
   let logs = '';
   for (const stream of [server.stdout, server.stderr]) stream.on('data', chunk => { logs = (logs + chunk).slice(-1500); });
@@ -106,6 +107,13 @@ async function startCoordinator(configuration, database) {
     await delay(75);
   }
   assert.fail('The staged coordinator did not start');
+}
+
+async function stopCoordinator() {
+  if (!server) return;
+  server.kill();
+  await stopped;
+  server = null;
 }
 
 try {
@@ -159,7 +167,7 @@ try {
   store.close();
 
   const binding = { workflow: workflowId, version: workflow.version, path, policy, targetSha256, lane: 'live' };
-  const origin = await startCoordinator(configuration, database);
+  let origin = await startCoordinator(configuration, database);
   const setting = 'trust-settings/' + target + '/';
   const workflowPath = 'trust-workflows/' + target + '/' + workflowId + '/';
   async function api(path, { role = 'reviewer', body, status } = {}) {
@@ -173,6 +181,10 @@ try {
   }
   const settings = (name, options) => api(setting + name, options);
   const issuerState = () => settings('issuers');
+  const vaultSerials = async () => {
+    const { data } = await vaultRequest(mount + '/certs?list=true', { token: enrolled.tokens.read });
+    return data.keys.map(serial => serial.replace(/[:-]/g, '').replace(/^0+/, '').toLowerCase()).sort();
+  };
   async function inventory(fingerprint) {
     for (let i = 0; i < 100; i++) {
       const result = (await issuerState()).issuers.find(item => item.id === provider);
@@ -225,8 +237,10 @@ try {
   assert.deepEqual(proposal.impact.map(item => item.vantage).sort(), clients.map(client => client.id));
   const action = (operation = '') => 'issuer-action?id=' + proposal.id + (operation ? '&operation=' + operation : '');
   await settings(action('approve'), post('approver', seal(issuerApproval(proposal, new Date().toISOString()), approver.privateKey)));
+  const beforeIssuance = await vaultSerials();
   const applied = await settings(action('execute'), post('operator', {}));
   assert.equal(applied.status, 'provider-applied', JSON.stringify({ status: applied.status, error: applied.error }));
+  const afterIssuance = await vaultSerials();
   const { certificate, fingerprint: replacement } = applied.providerResult;
   const issued = (await settings(action())).evidence;
   await inventory(replacement);
@@ -244,6 +258,17 @@ try {
   const pending = (await settings(action())).evidence;
   const pendingProgress = await settings(progressRoute);
   await assert.rejects(settings(schedule, post('operator', advance)), /Verify the renewed leaf/);
+  await stopCoordinator();
+  origin = await startCoordinator(configuration, database);
+  const restoredJobs = (await issuerState()).renewals.jobs.filter(item => item.current);
+  assert.deepEqual(restoredJobs.map(item => [item.id, item.actionId, item.status]), [[job.id, proposal.id, 'issued-awaiting-client']]);
+  const retried = await settings(action('execute'), post('operator', {}));
+  assert.equal(retried.status, 'provider-applied');
+  assert.deepEqual(retried.providerResult, applied.providerResult);
+  const afterRetry = await vaultSerials();
+  assert.deepEqual(afterRetry, afterIssuance);
+  const restartProgress = await settings(progressRoute);
+  await assert.rejects(settings(schedule, post('operator', advance)), /Verify the renewed leaf/);
   await delay(10);
   await acknowledge(west, pendingOrder);
   const narrower = await settings(schedule, post('operator', { ...scheduleInput, maximumReplacementLifetimeHours: 12,
@@ -257,22 +282,22 @@ try {
   await settings(schedule, post('operator', { ...advance, revision: reviewed.revision }));
   const completion = await settings('issuer-renewal?operation=evidence&id=' + job.id);
   const recoveredHealth = await api(workflowPath + 'health-export');
-  const progress = { lagging: laggingProgress, pending: pendingProgress, lifetime: lifetimeProgress, ready: readyProgress };
+  const progress = { lagging: laggingProgress, pending: pendingProgress, restarted: restartProgress,
+    lifetime: lifetimeProgress, ready: readyProgress };
   const attestation = seal({ schemaVersion: 1, kind: 'staging-vault-renewal', evidenceClass: 'owned-staging',
     requiredObservers: clients.map(client => client.id),
+    vaultInventory: { beforeIssuance, afterIssuance, afterRetry },
     sourceRevision, vaultVersion: enrolled.version, mount, actionRole, limitedSchedule: narrower, issuedSha256: hash(issued),
     pendingSha256: hash(pending), completionSha256: hash(completion), healthSha256: hash(recoveredHealth), progressSha256: hash(progress),
     checkedAt: new Date().toISOString() }, staging.privateKey);
   const evidence = { verification, issuer: enrolled.issuer, authority: staging.publicKey, attestation, issued, pending, completion, recoveredHealth, progress };
   const verified = verifyStagingVaultRenewal(evidence, sourceRevision);
   assert.ok(verified.signedProgressVerified && verified.heldOnOlderLeaf && verified.heldOnMissingObserverOutcome);
+  assert.equal(verified.restartReplayVerified, true);
   console.log(JSON.stringify(verified));
   writeFileSync(output, JSON.stringify(evidence) + '\n', { mode: 0o644 });
 } finally {
-  if (server) {
-    server.kill();
-    await stopped;
-  }
+  await stopCoordinator();
   for (const { listener } of clients) {
     listener?.closeAllConnections();
     listener?.close();
