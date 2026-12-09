@@ -149,7 +149,7 @@ node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.jso
   --require-live-evidence --require-notice-sequence > pilot-review.json
 ```
 
-Set `requireNoticeSequence` on the signed approval for current builds. The completed review reports `noticeSequenceVerified` when the recovery preserves the signed pending notices and records the later recovery notice. When an archived approval predates notice sequencing, its bundle remains replayable without the strict sequence flag. For an approved packaged install, add `--source-commit` with the full commit from the independently verified release manifest. Review requires the signed coordinator build to match that commit.
+Set `requireNoticeSequence` on the signed approval for current builds. The completed review reports `noticeSequenceVerified` when the recovery preserves the signed pending notices and records the later recovery notice. The recovered incident must also retain each destination acceptance recorded in the pending export, including an acceptance outside the approved pilot routes. When an archived approval predates notice sequencing, its bundle remains replayable without the strict sequence flag. For an approved packaged install, add `--source-commit` with the full commit from the independently verified release manifest. Review requires the signed coordinator build to match that commit.
 
 ### Retain the independent review
 
