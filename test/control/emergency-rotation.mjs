@@ -19,6 +19,7 @@ import { TrustRollouts } from '../../src/trust-rollouts.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
 import { transitionReport } from '../../src/trust-transitions.mjs';
 import { profileEvidenceRetention, verifyEvidenceRetention } from '../../src/trust-retention.mjs';
+import { verifyRetirementMetrics } from '../../src/trust-retirement-metrics.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyEmergencyRotation } from './verify-recovery-scenarios.mjs';
 
@@ -165,7 +166,11 @@ function verifySingleTargetRollout() {
   checkout(ctx, 'rehearsal', { probeBeforeLoad: true });
   assert.throws(() => submit(ctx, 'promote', {}), /signed workflow check predates the replacement load/);
   const held = rollouts.export(single.id, operator, now);
-  assert.equal(verifyTrustExport(held, 'trust-rollout', ctx.scope, new Map([[ctx.id, ctx.scope]]), now).consumerOutcomeHoldVerified, true);
+  const heldReview = verifyTrustExport(held, 'trust-rollout', ctx.scope, new Map([[ctx.id, ctx.scope]]), now);
+  assert.equal(heldReview.consumerOutcomeHoldVerified, true);
+  assert.equal(heldReview.hold.criterion, 'consumer-outcome');
+  assert.equal(heldReview.hold.pairs[0].status, 'healthy');
+  assert.equal(heldReview.hold.unresolvedConsumers[0].status, 'application-outcome-unverified');
   checkout(ctx, 'rehearsal');
   submit(ctx, 'promote', {});
   apply(ctx);
@@ -232,6 +237,11 @@ function exerciseApprovedCaRollout(emergency = false) {
   proof(east, 'rehearsal', { leafSha256: hash('other retired leaf') });
   assert.throws(() => store.assertDispatch(queued(), now), /reject the scoped retired identity in rehearsal/);
   const dispatchHold = exported();
+  assert.equal(verify(dispatchHold).waveEvidenceHoldVerified, true);
+  const dispatchMetrics = verifyRetirementMetrics(dispatchHold, east.scope, targets, now);
+  assert.equal(dispatchMetrics.hold.criterion, 'shadow-retirement');
+  assert.equal(dispatchMetrics.hold.gate, 'dispatch');
+  assert.equal(dispatchMetrics.hold.pairs[0].status, 'retirement-unverified');
   proof(east, 'rehearsal');
   apply(east);
   assert.throws(() => rollouts.authorizeRotation(plan.id, approver,
@@ -246,6 +256,11 @@ function exerciseApprovedCaRollout(emergency = false) {
   const liveField = emergency ? 'rotationLive' : 'waveLive';
   assert.equal(openHold[liveField].length, 1, 'A later wave hold must retain the signed live evidence from the preceding wave');
   assert.equal(openHold[liveField][0].target, east.id);
+  const { hold } = verifyRetirementMetrics(precedingHold, east.scope, targets, now);
+  assert.equal(hold.criterion, 'preceding-live');
+  assert.equal(hold.destination, west.id);
+  assert.equal(hold.target, east.id);
+  assert.equal(hold.pairs[0].status, 'retirement-unverified');
   if (!emergency) {
     const added = seal({ ...openHold, waveLive: [...openHold.waveLive, openHold.waveLive[0]] }, east.scope.privateKey);
     assert.throws(() => verify(added), /Planned live evidence must cover the deployed wave prefix/);
@@ -430,9 +445,32 @@ try {
   checkout(east, 'live');
   assert.throws(() => submit(west, 'promote', {}), /rotation-west needs passing shadow/);
   const destinationHold = rollouts.export(planned.id, operator, now);
-  assert.equal(verifyTrustExport(destinationHold, 'trust-rollout', east.scope, scopes, now).status, 'held');
+  const verifiedDestinationHold = verifyTrustExport(destinationHold, 'trust-rollout', east.scope, scopes, now);
+  assert.equal(verifiedDestinationHold.status, 'held');
+  assert.equal(verifiedDestinationHold.waveEvidenceHoldVerified, true);
+  const { hold: shadowHold } = verifyRetirementMetrics(destinationHold, east.scope, scopes, now);
+  assert.equal(shadowHold.criterion, 'shadow-paths');
+  assert.equal(shadowHold.lane, 'rehearsal');
+  assert.equal(shadowHold.gate, 'promotion');
+  assert.equal(shadowHold.destination, west.id);
+  assert.equal(shadowHold.release, west.release);
+  assert.equal(shadowHold.pairs[0].status, 'unverified');
+  assert.deepEqual(shadowHold.pairs[0].supportGroup, { id: 'platform', name: 'Checkout operations' });
+  const { payload: destination } = openSignedEnvelope(destinationHold, 'trust-rollout', [east.scope.coordinator]);
+  const review = candidate => verifyTrustExport(seal(candidate, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now);
+  assert.throws(() => review({ ...destination, blockedReason: 'An unrelated warning' }), /hold does not match its signed proof/);
+  assert.throws(() => review({ ...destination, waveEvidenceHold: { ...destination.waveEvidenceHold, release: east.release } }),
+    /hold must belong to the wave awaiting promotion or dispatch/);
   checkout(west, 'rehearsal', { result: 'failed' });
   assert.throws(() => submit(west, 'promote', {}), /rotation-west needs passing shadow/);
+  checkout(west, 'rehearsal');
+  stages(west, 'rehearsal', west.names[0], west.retired);
+  assert.throws(() => submit(west, 'promote', {}), /loaded different digest/);
+  const consumerHold = rollouts.export(planned.id, operator, now);
+  const { hold: consumerHoldMetrics } = verifyRetirementMetrics(consumerHold, east.scope, scopes, now);
+  assert.equal(consumerHoldMetrics.criterion, 'shadow-consumers');
+  assert.equal(consumerHoldMetrics.unresolvedConsumers[0].consumer, west.names[0]);
+  assert.equal(consumerHoldMetrics.unresolvedConsumers[0].stages.loaded.status, 'different-digest');
   checkout(west, 'rehearsal');
   submit(west, 'promote', {});
   checkout(west, 'rehearsal', { correlate: false });
@@ -447,6 +485,10 @@ try {
   const verifiedDispatchHold = verifyTrustExport(dispatchHold, 'trust-rollout', east.scope, scopes, now);
   assert.equal(verifiedDispatchHold.status, 'held');
   assert.equal(verifiedDispatchHold.consumerOutcomeHoldVerified, true);
+  const { hold: dispatchMetrics } = verifyRetirementMetrics(dispatchHold, east.scope, scopes, now);
+  assert.equal(dispatchMetrics.criterion, 'consumer-outcome');
+  assert.equal(dispatchMetrics.gate, 'dispatch');
+  assert.equal(dispatchMetrics.unresolvedConsumers[0].status, 'application-outcome-unverified');
   assert.throws(() => verifyTrustExport(seal({ ...queued, blockedReason: 'No application result' }, east.scope.privateKey),
     'trust-rollout', east.scope, scopes, now), /hold does not match the signed runtime and application receipts/);
   const withdrawn = store.pending().find(state => state.releaseId === west.release);
@@ -511,7 +553,8 @@ try {
   swapped.waveDispatches[1] = seal(westDispatch, east.scope.privateKey);
   assert.throws(() => verifyTrustExport(seal(swapped, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
     /different deployment operation/);
-  rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, dispatchHold, expiredApproval, completionHold, unrelatedOperation, completed: plannedCompletion };
+  rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, consumerHold, dispatchHold, expiredApproval, completionHold,
+    unrelatedOperation, completed: plannedCompletion };
   const footprintDir = mkdtempSync(join(tmpdir(), 'trustspan-rollout-footprint-'));
   try {
     const snapshot = join(footprintDir, 'rollout.sqlite');

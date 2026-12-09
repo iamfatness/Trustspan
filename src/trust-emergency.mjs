@@ -77,6 +77,34 @@ export function compliantRotationLive(proof, { retiredIdentity, retiredCaControl
     (!proof.consumerProof || proof.consumerProof.every(row => row.status === 'ready'));
 }
 
+export function waveEvidenceHoldReason(criterion, proof, binding) {
+  const { target, evidence, consumerProof } = proof;
+  const { retiredIdentity, retiredCaControls } = binding;
+  let reason;
+  switch (criterion) {
+    case 'preceding-live':
+      if (!compliantRotationLive(proof, binding)) reason = retiredIdentity === null ?
+        ' needs current live replacement evidence' : ' needs current live replacement and retired-identity rejection';
+      break;
+    case 'shadow-paths':
+      if (evidence.state !== 'healthy') reason = ' needs passing shadow checks on every required path';
+      break;
+    case 'shadow-retirement':
+      if (retiredIdentity !== null && !verifiedRetirement(evidence.paths, retiredIdentity, retiredCaControls)) {
+        reason = ' must reject the scoped retired identity in rehearsal';
+      }
+      break;
+    case 'shadow-consumers': {
+      const blocked = consumerProof?.find(row => row.status !== 'ready');
+      if (blocked) reason = ' · ' + blocked.rule.id + ' · ' + blocked.status.replaceAll('-', ' ');
+      break;
+    }
+    default:
+      assert.fail('Unsupported rollout evidence hold criterion');
+  }
+  return reason ? 'Rollout held: ' + target + reason : null;
+}
+
 export class RotationApprovals {
   constructor(db) {
     this.db = db;
