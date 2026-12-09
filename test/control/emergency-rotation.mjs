@@ -144,6 +144,31 @@ function checkout(ctx, lane, { correlate = true, retirement = 'rejected', group 
   return observation;
 }
 
+function checkoutWithEarlyReceipt(ctx, lane, kind = 'probe') {
+  const receivedAt = at();
+  const observation = checkout(ctx, lane);
+  const changed = kind === 'probe' ?
+    store.db.prepare('UPDATE trust_checks SET received_at=? WHERE scope=? AND workflow=? AND version=? AND path=? AND observed_at=?')
+      .run(receivedAt, ctx.scope.selected.targetSha256, 'checkout', ctx.workflow.version, ctx.path, observation.observedAt) :
+    store.db.prepare('UPDATE trust_outcomes SET received_at=? WHERE scope=? AND workflow=? AND version=? AND path=? AND operation=?')
+      .run(receivedAt, ctx.scope.selected.targetSha256, 'checkout', ctx.workflow.version, ctx.path, observation.operationSha256);
+  assert.equal(changed.changes, 1);
+}
+
+function exportConsumerReceiptHold(plan, scopes, gate, target, destination, code = 'probe-receipt-outside-window') {
+  const document = rollouts.export(plan.id, operator, now);
+  const review = verifyTrustExport(document, 'trust-rollout', east.scope, scopes, now);
+  assert.equal(review.status, 'held');
+  assert.equal(review.retired, false);
+  assert.equal(review.hold.gate, gate);
+  assert.equal(review.hold.criterion, 'consumer-outcome');
+  assert.equal(review.hold.target, target.id);
+  assert.equal(review.hold.destination, destination.id);
+  assert.equal(review.hold.pairs[0].supportGroup.id, 'platform');
+  assert.ok(review.hold.unresolvedConsumers.some(row => row.supportGroup?.id === 'platform' && row.receiptHold?.code === code));
+  return document;
+}
+
 function authorize(request, reason, duration) {
   return signRotationAuthorization(request, reason, at(), at(duration), east.reviewer.privateKey);
 }
@@ -479,6 +504,10 @@ try {
   const order = rollouts.rotationRequest(plan.id, approver, 'order', now);
   assert.equal(order.requireConsumerOutcomes, true);
   const legacyOrder = { ...order };
+  assert.equal(order.consumerReceiptTimingRequired, true);
+  delete legacyOrder.consumerReceiptTimingRequired;
+  assert.throws(() => rollouts.authorizeRotation(plan.id, approver,
+    authorize(legacyOrder, 'Approval without the consumer receipt policy', 30_000), now), /different emergency scope/);
   delete legacyOrder.requireConsumerOutcomes;
   assert.throws(() => rollouts.authorizeRotation(plan.id, approver,
     authorize(legacyOrder, 'Approval without the application outcome gate', 30_000), now), /different emergency scope/);
@@ -490,6 +519,11 @@ try {
   }
   rollouts.authorizeRotation(plan.id, approver, authorize(order, 'Validate east before switching west', 90_000), now);
   assert.throws(() => rollouts.rotationRequest(plan.id, approver, 'exception', now), /passing shadow/);
+  checkoutWithEarlyReceipt(east, 'rehearsal');
+  assert.throws(() => submit(east, 'promote', {}), /probe receipt falls outside/);
+  const emergencyReceiptTiming = {
+    promotion: exportConsumerReceiptHold(plan, scopes, 'promotion', east, east),
+  };
   checkout(east, 'rehearsal', { correlate: false });
   stages(east, 'rehearsal', east.names[0], east.retired);
   stages(east, 'rehearsal', east.names[1], east.retired);
@@ -547,9 +581,20 @@ try {
   checkout(east, 'live');
   const response = trust.exportIncident(east.id, 'checkout', incident.id, now);
   assert.equal(verifyTrustExport(response, 'trust-incident', east.scope, scopes, now).recoveryVerified, true);
+  checkoutWithEarlyReceipt(east, 'live');
+  assert.throws(() => submit(west, 'promote', {}), /rotation-east.*probe receipt falls outside/);
+  emergencyReceiptTiming.preceding = exportConsumerReceiptHold(plan, scopes, 'promotion', east, west);
+  checkout(east, 'live');
   submit(west, 'promote', {});
+  checkoutWithEarlyReceipt(west, 'rehearsal');
+  assert.throws(() => store.assertDispatch(store.pending().find(state => state.releaseId === west.release), now), /probe receipt falls outside/);
+  emergencyReceiptTiming.dispatch = exportConsumerReceiptHold(plan, scopes, 'dispatch', west, west);
+  checkout(west, 'rehearsal');
   apply(west);
   assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover/);
+  checkoutWithEarlyReceipt(west, 'live', 'application');
+  assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover/);
+  emergencyReceiptTiming.completion = exportConsumerReceiptHold(plan, scopes, 'completion', west, west, 'application-receipt-outside-window');
   checkout(west, 'live');
   assert.equal(rollouts.complete(plan.id, operator, now).status, 'complete');
   const completed = rollouts.export(plan.id, operator, now);
@@ -587,6 +632,7 @@ try {
       expected: 'Hold the next wave until required paths verify replacement use and reject the retired identity.',
       verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory source-commit --require-signed-cbom --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch' },
     verification: fixture.map(ctx => ctx.config), before, graphProof, held, expiredException, interveningHold, response, completed, after,
+    consumerReceiptTiming: { emergency: emergencyReceiptTiming },
   };
   const { payload: mismatchedCbom } = openSignedEnvelope(after[0].cbom, 'trust-cbom', [east.scope.coordinator]);
   const certificate = mismatchedCbom.bom.components.find(item =>
@@ -613,6 +659,11 @@ try {
   assert.throws(() => submit(east, 'promote', {}), /rotation-east needs passing shadow/);
   checkout(east, 'rehearsal', { correlate: false });
   assert.throws(() => submit(east, 'promote', {}), /signed workflow check refers to a different operation/);
+  checkoutWithEarlyReceipt(east, 'rehearsal');
+  assert.throws(() => submit(east, 'promote', {}), /probe receipt falls outside/);
+  const plannedReceiptTiming = {
+    promotion: exportConsumerReceiptHold(planned, scopes, 'promotion', east, east),
+  };
   checkout(east, 'rehearsal');
   submit(east, 'promote', {});
   apply(east);
@@ -687,9 +738,16 @@ try {
   const precedingHold = rollouts.export(planned.id, operator, now);
   assert.equal(openSignedEnvelope(precedingHold, 'trust-rollout', [east.scope.coordinator]).payload.consumerOutcomeHold.proof.lane, 'live');
   assert.equal(verifyTrustExport(precedingHold, 'trust-rollout', east.scope, scopes, now).consumerOutcomeHoldVerified, true);
+  checkoutWithEarlyReceipt(east, 'live');
+  assert.throws(() => submit(west, 'promote', {}), /rotation-east.*probe receipt falls outside/);
+  plannedReceiptTiming.preceding = exportConsumerReceiptHold(planned, scopes, 'promotion', east, west);
   checkout(east, 'live');
   submit(west, 'promote', {});
   const admitted = store.pending().find(state => state.releaseId === west.release);
+  checkoutWithEarlyReceipt(west, 'rehearsal', 'application');
+  assert.throws(() => store.assertDispatch(admitted, now), /application outcome receipt falls outside/i);
+  plannedReceiptTiming.dispatch = exportConsumerReceiptHold(planned, scopes, 'dispatch', west, west, 'application-receipt-outside-window');
+  checkout(west, 'rehearsal');
   store.assertDispatch(admitted, now);
   assert.throws(() => rollouts.withdraw(planned.id, operator,
     { release: admitted.releaseId, operationId: admitted.intent.operationId }, hash(nonce()), now), /already been admitted/);
@@ -706,15 +764,28 @@ try {
   forgedCompletion.retired = true;
   assert.throws(() => verifyTrustExport(seal(forgedCompletion, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
     /signed workflow check refers to a different operation/);
+  checkoutWithEarlyReceipt(west, 'live');
+  assert.throws(() => rollouts.complete(planned.id, operator, now), /Fresh post-cutover/);
+  plannedReceiptTiming.completion = exportConsumerReceiptHold(planned, scopes, 'completion', west, west);
+  const { payload: earlyCompletion } = openSignedEnvelope(plannedReceiptTiming.completion, 'trust-rollout', [east.scope.coordinator]);
+  assert.throws(() => verifyTrustExport(seal({ ...earlyCompletion, status: 'verified', retired: true }, east.scope.privateKey),
+    'trust-rollout', east.scope, scopes, now), /probe receipt falls outside/);
   checkout(west, 'live');
   assert.equal(rollouts.complete(planned.id, operator, now).status, 'complete');
   const plannedCompletion = rollouts.export(planned.id, operator, now);
   const verified = verifyTrustExport(plannedCompletion, 'trust-rollout', east.scope, scopes, now);
-  assert.deepEqual(verified.dispatchHoldHistory, verifiedDispatchHold.dispatchHoldHistory);
+  assert.equal(verified.dispatchHoldHistory.length, 2);
+  assert.deepEqual(verified.dispatchHoldHistory[0], verifiedDispatchHold.dispatchHoldHistory[0]);
   assert.equal(verified.dispatchHoldHistory[0].operationId, withdrawn.intent.operationId);
   assert.equal(verified.waveTargetsVerified, 2);
   assert.equal(verified.waveDispatchesVerified, 2);
   assert.equal(verified.retired, true);
+  const missingReceiptPolicy = openSignedEnvelope(plannedCompletion, 'trust-rollout', [east.scope.coordinator]).payload;
+  const missingPolicyProof = openSignedEnvelope(missingReceiptPolicy.promotionDecisions[1], 'trust-wave-decision', [east.scope.coordinator]).payload;
+  delete missingPolicyProof.shadow.evidence.consumerReceiptTimingRequired;
+  missingReceiptPolicy.promotionDecisions[1] = seal(missingPolicyProof, east.scope.privateKey);
+  assert.throws(() => verifyTrustExport(seal(missingReceiptPolicy, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /Wave evidence omits the consumer receipt timing requirement/);
   const misrouted = openSignedEnvelope(plannedCompletion, 'trust-rollout', [east.scope.coordinator]).payload;
   const westDecision = openSignedEnvelope(misrouted.promotionDecisions[1], 'trust-wave-decision', [east.scope.coordinator]).payload;
   westDecision.shadow = westDecision.preceding[0];
@@ -730,6 +801,7 @@ try {
   swapped.waveDispatches[1] = seal(westDispatch, east.scope.privateKey);
   assert.throws(() => verifyTrustExport(seal(swapped, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
     /different deployment operation/);
+  rotation.consumerReceiptTiming.planned = plannedReceiptTiming;
   rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, consumerHold, dispatchHold, expiredApproval, completionHold,
     unrelatedOperation, completed: plannedCompletion };
   const footprintDir = mkdtempSync(join(tmpdir(), 'trustspan-rollout-footprint-'));
@@ -756,7 +828,7 @@ try {
   rotation.latestTransitionRollout = exerciseLatestTransitionRollout();
   verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true,
     requireDispatchEvidence: true, requireQueuedWithdrawal: true, requireEmergencyDispatch: true, requireCaRetirementControls: true,
-    requireLatestTransitionRollout: true, requireRecordedDispatchHolds: true, requireRolloutProbeReceipts: true });
+    requireLatestTransitionRollout: true, requireRecordedDispatchHolds: true, requireRolloutProbeReceipts: true, requireConsumerReceiptChronology: true });
   if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify(rotation, null, 2) + '\n');
   console.log('Emergency and planned rotation verified destination gates, signed dispatch rechecks, post-cutover checks, and offline retirement.');
 } finally {

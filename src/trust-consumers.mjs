@@ -62,7 +62,7 @@ export function currentConsumerStage(row, stage, context) {
   return stage === 'loaded' || (event.stateAt >= context.since && Date.parse(event.stateAt) + age > at);
 }
 
-export function consumerOutcome(row, health, context, scope, { requireReceiptTiming = false } = {}) {
+export function consumerOutcome(row, health, context, scope, { requireReceiptTiming = health.consumerReceiptTimingRequired === true } = {}) {
   const { loaded, exercised } = row.stages;
   const { path, vantage, issuer, distribution, runtime } = row.rule;
   const unverified = reason => ({ status: 'unverified', reason });
@@ -89,7 +89,8 @@ export function consumerOutcome(row, health, context, scope, { requireReceiptTim
   if (requireReceiptTiming) {
     const hold = (code, reason) => ({ ...unverified(reason),
       receiptHold: { code, operationSha256, probeReceivedAt, applicationReceivedAt } });
-    const inWindow = time => validTime(time) && time >= loaded.event.stateAt && time >= context.since && time <= health.at;
+    const cutoff = health.at ?? context.at;
+    const inWindow = time => validTime(time) && time >= loaded.event.stateAt && time >= context.since && time <= cutoff;
     if (!probeReceivedAt) return hold('probe-receipt-time-unknown', 'The signed workflow probe receipt time is unknown');
     if (!inWindow(probeReceivedAt)) return hold('probe-receipt-outside-window', 'The workflow probe receipt falls outside the replacement verification window');
     if (!inWindow(applicationReceivedAt)) return hold('application-receipt-outside-window',
@@ -111,11 +112,13 @@ export function consumerOutcome(row, health, context, scope, { requireReceiptTim
     ...(outcome.status === 'failed' && { reason: 'The signed application outcome failed under the replacement' }) };
 }
 
-export function consumerOutcomeBlocker(proof, scope) {
+export function consumerOutcomeBlocker(proof, scope, { receiptOnly = false } = {}) {
   for (const row of proof.consumerProof ?? []) {
     if (row.status !== 'ready') continue;
     const outcome = consumerOutcome(row, proof.evidence, proof, scope);
-    if (outcome.status !== 'passed') return row.rule.id + ' · ' + outcome.reason;
+    if (outcome.status === 'passed') continue;
+    if (receiptOnly && !outcome.receiptHold) return null;
+    return row.rule.id + ' · ' + outcome.reason;
   }
   return null;
 }

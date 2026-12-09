@@ -24,7 +24,7 @@ import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, consumerOutcomeBlocker, unknownConsumerImpact, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, rotationExposures,
   rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
-import { measureWaveHold } from './trust-wave-hold.mjs';
+import { completionReceiptHold, measureWaveHold } from './trust-wave-hold.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { azureVersionClients, issuerClientState, issuerImpactCheck, issuerRenewalReceiptBlocker, verifiedIssuerRenewalCheck,
@@ -831,7 +831,11 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   assert.equal(payload.scope, scope.selected.targetSha256);
   const scopedWaves = payload.waves.some(wave => wave.workflowBinding);
   const caControlRollout = payload.waves.some(wave => Object.hasOwn(wave.rotation ?? wave.workflowBinding ?? {}, 'retiredCaControls'));
-  const { requireConsumerOutcomes, requireLatestTransition, probeReceiptTimingRequired } = payload;
+  const { requireConsumerOutcomes, requireLatestTransition, probeReceiptTimingRequired, consumerReceiptTimingRequired } = payload;
+  if (consumerReceiptTimingRequired !== undefined) {
+    assert.ok(consumerReceiptTimingRequired === true && requireConsumerOutcomes === true,
+      'Consumer receipt timing requires a rollout outcome gate');
+  }
   if (probeReceiptTimingRequired !== undefined) assert.equal(probeReceiptTimingRequired, true, 'Invalid rollout probe receipt requirement');
   if (requireLatestTransition !== undefined) {
     assert.ok(requireLatestTransition === true && scopedWaves && !payload.emergency && payload.dispatchApprovalRequired === true,
@@ -912,6 +916,11 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(Number.isSafeInteger(proof.maxAgeSeconds) && proof.maxAgeSeconds >= 60 && proof.maxAgeSeconds <= 86400);
     const { evidence, consumerProof } = proof;
     verifyRolloutReceiptPolicy(evidence);
+    if ((!baseline && consumerReceiptTimingRequired) || Object.hasOwn(evidence, 'consumerReceiptTimingRequired')) {
+      assert.ok(!baseline && requireConsumerOutcomes === true && evidence.consumerReceiptTimingRequired === true,
+        'Wave evidence omits the consumer receipt timing requirement');
+      assert.equal(evidence.probeReceiptCutoff, true, 'Consumer outcomes require signed probe receipt coverage');
+    }
     if (baseline && evidence.probeReceiptTimingRequired) {
       assert.equal(proof.since, liveEvidenceSince(proof.monitoringSince, proof.monitoringSince, at),
         'Baseline evidence must bind the live monitoring session');
@@ -936,6 +945,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
 
   function verifyDestinationGate(decision, wave) {
     assert.equal(decision.requireConsumerOutcomes, requireConsumerOutcomes, 'The signed wave must bind the rollout consumer outcome requirement');
+    assert.equal(decision.consumerReceiptTimingRequired, consumerReceiptTimingRequired,
+      'The signed wave must bind the rollout consumer receipt policy');
     assert.equal(decision.requireLatestTransition, requireLatestTransition, 'The signed wave must bind the rollout transition requirement');
     const since = (payload.recoveries ?? []).filter(item => item.position === wave.position && item.replacedAt <= decision.at)
       .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, payload.since);
@@ -1245,10 +1256,10 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   const dispatchHistory = dispatchHoldHistory.length ? { dispatchHoldHistory } : {};
   function verifyCompletionReceiptHold(proofs) {
     if (!released.every(release => release.status === 'verified')) return;
-    const reason = proofs?.map(proof => rolloutProbeReceiptHoldReason(proof.target, proof.evidence)).find(Boolean);
-    if (reason) {
-      assert.equal(payload.status, 'held', 'Completion requires known probe receipt times');
-      assert.equal(payload.blockedReason, reason, 'Completion receipt hold differs from signed live evidence');
+    const hold = completionReceiptHold(proofs ?? [], target => waveScopes.get(target));
+    if (hold) {
+      assert.equal(payload.status, 'held', 'Completion requires eligible probe and consumer receipt times');
+      assert.equal(payload.blockedReason, hold.reason, 'Completion receipt hold differs from signed live evidence');
     }
   }
   if (payload.emergency) {
