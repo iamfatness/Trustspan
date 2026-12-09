@@ -6,7 +6,8 @@ import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { transitionVerifierProfile, normalizeTransitionSelections, sshTransitionPaths } from './trust-transitions.mjs';
 import { sshKeyExchangePurpose } from './trust-ssh.mjs';
-import { pathChecks } from './trust-vantages.mjs';
+import { ldapsOperation } from './trust-ldaps.mjs';
+import { hasHttpsEndpointPin, pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const approvalKind = 'trust-transition-approval';
@@ -144,8 +145,12 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
     assert.ok(enrolled.has(key), 'Transition cohort is outside the signed workflow');
     const location = enrolled.get(key);
     assert.equal(cohort.observerKey, location?.signer ?? null, 'Transition observer key differs from the signed workflow');
-    if (sshOnly) assert.deepEqual(cohort.sshEndpoint, location.endpoint, 'Transition SSH endpoint differs from the signed workflow');
-    if (cohort.ldapsEndpoint) assert.deepEqual(cohort.ldapsEndpoint, location?.endpoint, 'Transition LDAPS endpoint differs from the signed workflow');
+    const endpoint = location?.endpoint;
+    if (sshOnly) assert.deepEqual(cohort.sshEndpoint, endpoint, 'Transition SSH endpoint differs from the signed workflow');
+    assert.deepEqual(cohort.httpsEndpoint, hasHttpsEndpointPin(endpoint) ? endpoint : undefined,
+      'Transition HTTPS endpoint differs from the signed workflow');
+    assert.deepEqual(cohort.ldapsEndpoint, endpoint?.operation === ldapsOperation ? endpoint : undefined,
+      'Transition LDAPS endpoint differs from the signed workflow');
   }
 
   return {
