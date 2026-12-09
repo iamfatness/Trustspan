@@ -26,6 +26,7 @@ import { signWindowsFleet } from '../../src/trust-windows-fleet.mjs';
 import { signWindowsDns } from '../../src/trust-windows-dns.mjs';
 import { runWindowsDnsAction } from '../../src/trust-windows-dns-runner.mjs';
 import { hash } from '../../src/release-state.mjs';
+import { caControlRequest, signRotationAuthorization, verifyRotationAuthorization } from '../../src/trust-emergency.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-console-'));
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -3033,14 +3034,23 @@ try {
   const westRetired = hash('west retired issuer');
   const eastReplacement = hash('east replacement');
   const westReplacement = hash('west replacement');
+  const plannedId = hash('browser planned rollout');
+  const eastWorkflow = enrolled.workflows[0];
+  const caControls = Object.fromEntries([[selected.targetId, eastWorkflow.vantages], [westTarget, {}]].map(([target, vantages]) =>
+    [target, eastWorkflow.paths.flatMap(path => (vantages[path.id] ?? [null]).map(observer => ({
+      path: path.id, observer: observer?.id ?? null,
+      endpointSha256: hash([target, path.id, observer?.id ?? null, 'endpoint']),
+      leafSha256: hash([target, path.id, observer?.id ?? null, 'leaf']),
+    })))]));
   const rows = [enrolled, { ...enrolled, target: westTarget, snapshot: null,
-    workflows: [{ ...enrolled.workflows[0], version: westVersion,
+    workflows: [{ ...eastWorkflow, version: westVersion, vantages: {},
       consumers: enrolled.workflows[0].consumers.map(rule => ({ ...rule, id: 'west-bundle' })) }] }];
   const approvedWaves = [{ target: selected.targetId, releaseId: eastRelease, status: 'approved' },
     { target: westTarget, releaseId: westRelease, status: 'approved' }];
   let plannedRollout = null;
   let emergencyPlan = null;
   let authorized = false;
+  let caAuthorized = false;
   await page.route('**/api/v1/trust-workflows', route => route.fulfill({ json: { targets: rows } }));
   await page.route('**/api/v1/releases', route => route.fulfill({ json: { releases: approvedWaves } }));
   await page.route('**/api/v1/trust-rollouts', route => route.fulfill({ json: { rollouts: [plannedRollout, emergencyPlan].filter(Boolean) } }));
@@ -3054,19 +3064,25 @@ try {
       assert.equal(input.requireConsumerOutcomes, true);
       assert.deepEqual(input.waveConsumerTargets, { [selected.targetId]: { 'checkout-bundle': eastReplacement },
         [westTarget]: { 'west-bundle': westReplacement } });
-      plannedRollout = { id: hash('browser planned rollout'), workflowId: 'checkout', status: 'held',
+      assert.deepEqual(input.waveRetiredCaControls, caControls);
+      plannedRollout = { id: plannedId, workflowId: 'checkout', scope: selected.targetSha256, status: 'held',
         blockedReason: 'Rollout held: ' + westTarget + ' needs passing shadow checks',
-        waves: approvedWaves.map(({ releaseId, ...item }) => ({ ...item, id: releaseId })) };
+        waves: approvedWaves.map(({ releaseId, ...item }, index) => ({ ...item, id: releaseId,
+          proposalSha256: hash(releaseId), workflowBinding: { retiredCaControls: input.waveRetiredCaControls[item.target],
+            targetSha256: hash(item.target), version: index ? westVersion : eastWorkflow.version,
+            policy: eastPolicy, retiredIdentity: eastRetired } })) };
       await route.fulfill({ json: plannedRollout });
       return;
     }
+    assert.deepEqual(input.waveRetiredCaControls, caControls);
     assert.deepEqual(input.emergency, [
       { version: enrolled.workflows[0].version, policy: eastPolicy, retiredIdentity: eastRetired, consumerTargets: { 'checkout-bundle': eastReplacement } },
       { version: westVersion, policy: westPolicy, retiredIdentity: westRetired, consumerTargets: { 'west-bundle': westReplacement } },
     ]);
     emergencyPlan = { id: rotationId, workflowId: 'checkout', emergency: true, status: 'held', orderApproved: false,
       blockedReason: 'Rollout held: an independent, current emergency order approval is required',
-      waves: approvedWaves.map(({ releaseId, ...item }) => ({ ...item, id: releaseId })) };
+      waves: approvedWaves.map(({ releaseId, ...item }, index) => ({ ...item, id: releaseId,
+        rotation: { ...input.emergency[index], retiredCaControls: input.waveRetiredCaControls[item.target] } })) };
     await route.fulfill({ json: emergencyPlan });
   });
   await page.route('**/withdraw-wave', async route => {
@@ -3078,6 +3094,25 @@ try {
     await route.fulfill({ json: plannedRollout });
   });
   await page.route('**/rotation-authorization*', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.includes(plannedId)) {
+      const request = caControlRequest(plannedRollout, plannedRollout.waves[1]);
+      if (route.request().method() === 'GET') {
+        assert.equal(url.searchParams.get('type'), 'ca-control');
+        await route.fulfill({ json: request });
+      } else {
+        assert.equal(route.request().headers().authorization, 'Bearer ' + roles.approver);
+        const now = new Date().toISOString();
+        verifyRotationAuthorization({ actor: 'approver-console', receivedAt: now, document: route.request().postDataJSON() },
+          request, { trust: { approvalKeys: [createPublicKey(reviewer.publicKey)] } }, now);
+        caAuthorized = true;
+        plannedRollout.status = 'deploying';
+        delete plannedRollout.queuedWithdrawal;
+        delete plannedRollout.blockedReason;
+        await route.fulfill({ json: plannedRollout });
+      }
+      return;
+    }
     if (route.request().method() === 'GET') await route.fulfill({ json: { rollout: rotationId, type: 'order' } });
     else {
       assert.deepEqual(route.request().postDataJSON(), { payload: 'synthetic browser upload' });
@@ -3106,6 +3141,29 @@ try {
   const westDigest = planned.getByLabel('Replacement digest for west-bundle in ' + westTarget);
   assert.equal(await westDigest.evaluate(node => node.required && !node.validity.valid), true);
   await westDigest.fill(westReplacement);
+  const requireCa = planned.getByRole('checkbox', { name: 'Require approved HTTPS CA controls' });
+  await requireCa.check();
+  assert.equal(await planned.getByLabel('Retired CA SHA-256').evaluate(node => node.required), true);
+  const caSections = planned.locator('section').filter({ hasText: 'HTTPS CA controls for' });
+  const eastEndpoint = caSections.first().getByLabel('Endpoint SHA-256').first();
+  await eastEndpoint.fill('wrong digest');
+  assert.equal(await eastEndpoint.evaluate(node => node.validity.patternMismatch), true);
+  async function fillCaControls(planner) {
+    for (const [target, controls] of Object.entries(caControls)) {
+      const section = planner.locator('section').filter({ hasText: 'HTTPS CA controls for ' + target });
+      assert.equal(await section.getByLabel('Endpoint SHA-256').count(), controls.length);
+      for (const [position, control] of controls.entries()) {
+        await section.getByLabel('Endpoint SHA-256').nth(position).fill(control.endpointSha256);
+        await section.getByLabel('Served leaf SHA-256').nth(position).fill(control.leafSha256);
+      }
+    }
+  }
+  await fillCaControls(planned);
+  await requireCa.uncheck();
+  assert.equal(await eastEndpoint.isVisible(), false);
+  assert.equal(await eastEndpoint.isDisabled(), true);
+  await requireCa.check();
+  assert.equal(await eastEndpoint.inputValue(), caControls[selected.targetId][0].endpointSha256);
   for (const width of [390, 768, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -3116,6 +3174,11 @@ try {
   await planned.getByRole('button', { name: 'Create gated rollout' }).click();
   await page.getByText('Rollout held: ' + westTarget + ' needs passing shadow checks', { exact: true }).waitFor();
   assert.ok(plannedRollout);
+  const rolloutCard = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'checkout · held', exact: true }) });
+  await rolloutCard.getByText('HTTPS CA controls · ' + caControls[selected.targetId].length, { exact: true }).first().click();
+  await rolloutCard.getByText('Endpoint SHA-256 · ' + caControls[selected.targetId][0].endpointSha256, { exact: true }).waitFor();
+  await rolloutCard.getByRole('button', { name: 'Download HTTPS CA control request for ' + selected.targetId }).waitFor();
+  assert.equal(await rolloutCard.getByRole('button', { name: 'Submit rotation authorization' }).count(), 0);
   plannedRollout.waves[0].status = 'verified';
   plannedRollout.waves[1].status = 'deploying';
   plannedRollout.blockedReason = 'The candidate observation is stale';
@@ -3124,6 +3187,13 @@ try {
   await page.getByText('The candidate observation is stale', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Withdraw queued wave' }).click();
   await page.getByRole('button', { name: 'Replace recovered wave' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /Download HTTPS CA control request/ }).count(), 0);
+  plannedRollout.waves[1].status = 'deploying';
+  plannedRollout.status = 'held';
+  plannedRollout.blockedReason = 'An independent CA control approval is required';
+  plannedRollout.queuedWithdrawal = { release: westRelease, operationId: westRelease + '-5' };
+  await page.locator('#refresh-trust-health').click();
+  await rolloutCard.getByRole('button', { name: 'Download HTTPS CA control request for ' + westTarget }).waitFor();
 
   const planner = page.locator('details').filter({ has: page.locator('summary').getByText('Emergency rotation', { exact: true }) }).first();
   await planner.locator('summary').click();
@@ -3136,13 +3206,42 @@ try {
   await planner.getByLabel('Candidate policy for ' + westTarget).fill(westPolicy);
   await planner.getByLabel('Retired identity for ' + westTarget).fill(westRetired);
   await planner.getByLabel('Replacement digest for west-bundle in ' + westTarget).fill(westReplacement);
+  await planner.getByRole('checkbox', { name: 'Require approved HTTPS CA controls' }).check();
+  await fillCaControls(planner);
   await planner.getByRole('button', { name: 'Create emergency rotation' }).click();
   const rotation = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'checkout · Emergency rotation · held' }) });
+  await rotation.getByRole('button', { name: 'Download HTTPS CA control request for ' + selected.targetId }).waitFor();
   const orderDownload = page.waitForEvent('download');
   await rotation.getByRole('button', { name: 'Download emergency order' }).click();
   assert.equal((await orderDownload).suggestedFilename(), 'trustspan-rotation-order.json');
   await page.getByLabel('Role token').fill(roles.approver);
   await page.getByRole('button', { name: 'Connect' }).click();
+  await rolloutCard.getByLabel('Signed rotation authorization').waitFor();
+  const caFile = page.waitForEvent('download');
+  await rolloutCard.getByRole('button', { name: 'Download HTTPS CA control request for ' + westTarget }).click();
+  const caDownload = await caFile;
+  assert.equal(caDownload.suggestedFilename(), 'trustspan-rotation-ca-control.json');
+  const downloadedCaRequest = JSON.parse(readFileSync(await caDownload.path(), 'utf8'));
+  assert.deepEqual(downloadedCaRequest, caControlRequest(plannedRollout, plannedRollout.waves[1]));
+  const caApproval = signRotationAuthorization(downloadedCaRequest, 'Approve the retired CA check for the browser fixture',
+    new Date().toISOString(), new Date(Date.now() + 300_000).toISOString(), reviewer.privateKey);
+  await rolloutCard.getByText('HTTPS CA controls · ' + caControls[westTarget].length, { exact: true }).last().click();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await rolloutCard.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-ca-control-approval-' + width + '.png'),
+    });
+  }
+  await rolloutCard.getByLabel('Signed rotation authorization').setInputFiles({
+    name: 'ca-control.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(caApproval)),
+  });
+  await rolloutCard.getByRole('button', { name: 'Submit rotation authorization' }).click();
+  const admitted = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'checkout · deploying', exact: true }) });
+  await admitted.waitFor();
+  assert.equal(caAuthorized, true);
+  assert.equal(await admitted.getByRole('button', { name: /Download HTTPS CA control request/ }).count(), 0);
+  assert.equal(await rotation.getByRole('button', { name: 'Submit rotation authorization' }).count(), 1);
   await rotation.getByLabel('Signed rotation authorization').setInputFiles({
     name: 'authorization.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ payload: 'synthetic browser upload' })),
   });
@@ -3250,7 +3349,7 @@ try {
   await riskSection.getByRole('button', { name: 'Download signed notification evidence' }).click();
   assert.match((await riskDownload).suggestedFilename(), /^risk-notification-.*\.json$/);
   assert.ok(reviewed && notified);
-  console.log('Chrome verified trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, planned rollout destination bindings, and emergency approval.');
+  console.log('Chrome verified trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();
   server.kill();
