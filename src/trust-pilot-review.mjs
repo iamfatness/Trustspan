@@ -814,6 +814,11 @@ export function verifyPilotReview(plan, {
   return review;
 }
 
+function assertLivePilotCheckpoints(review) {
+  assert.equal(review.baselineGraphVerified, true, 'Live pilot verification requires the signed baseline dependency graph');
+  assert.equal(review.pendingResponseVerified, true, 'Live pilot verification requires the signed pending incident response');
+}
+
 export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now = Date.now()) {
   requireShape(bundle, ['schemaVersion', 'kind', 'enrollment', 'authorization', 'preflights', 'evidence']);
   assert.equal(bundle.schemaVersion, 1, 'Unsupported pilot review bundle version');
@@ -833,6 +838,7 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   if (!Object.hasOwn(evidence.cbomEvidence, 'kind')) requireShape(evidence.cbomEvidence, ['inventory', 'health']);
   verifyPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
   const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
+  if (review.evidenceClass === 'live-customer') assertLivePilotCheckpoints(review);
   assertPilotIncidentResponse(review.incidentMetrics);
   if (review.approvedDestinations) assertPilotApprovedDestinations(review);
   assert.ok(review.certificateImpact && !review.certificateImpact.truncated, 'Supply a complete reverse certificate impact query');
@@ -974,7 +980,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         console.log(JSON.stringify(createPilotReviewBundle(enrollment, evidence, scope, requireLive)));
       } else {
         const review = verifyPilotReview(enrollment, evidence, scope);
-        if (requireLive) assert.equal(review.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');
+        if (requireLive) {
+          assert.equal(review.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');
+          assertLivePilotCheckpoints(review);
+        }
         if (requireResponse) {
           assertPilotIncidentResponse(review.incidentMetrics);
           if (review.approvedDestinations) assertPilotApprovedDestinations(review);

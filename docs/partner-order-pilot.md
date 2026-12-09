@@ -89,7 +89,8 @@ Verify the Phase 1 incident from the five captures, signed incident window, sign
 
 ```sh
 node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
-  --require-live-evidence --incident-window pilot-incident-window.json --authorization pilot-authorization.pdf \
+  --require-live-evidence --baseline-graph baseline-graph.json --pending-incident pending-incident.json \
+  --incident-window pilot-incident-window.json --authorization pilot-authorization.pdf \
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json > pilot-review.json
 ```
 
@@ -114,9 +115,9 @@ node src/trust-pilot-review.mjs create-bundle approved-pilot.json verification.j
   --cbom-evidence workflow-cbom-evidence.json --consumer-impact consumer-impact.json > pilot-bundle.json
 
 node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json \
-  --require-live-evidence --require-baseline-graph --require-pending-response > pilot-review.json
+  --require-live-evidence > pilot-review.json
 ```
 
 For an approved packaged install, add `--source-commit` with the full commit from the independently verified release manifest. Review requires the signed coordinator build to match that commit.
 
-For individual exports, save the signed dependency query from before the failure as `baseline-graph.json`. Export the still-open incident as `pending-incident.json` after the operator records both responses and before the application acknowledges the order. The automated capture includes both. The reviewer checks `baselineGraphVerified`, `pendingResponseVerified`, and `completeBundleVerified` with the separately trusted verification file. The bundle contains the original signed exports, the reviewed authorization bytes, and both connector results. Share it through the approved partner channel. Both bundle commands require confirmed incident routing, scoped inventory, and a complete reverse impact query. Use `--require-live-evidence` to reject fixture or owned-staging enrollment when reviewing the customer pilot. A signed live-customer enrollment always requires the reviewed authorization, both connector preflights, the signed incident window and confirmed response at the approved destinations.
+For individual exports, save the signed dependency query from before the failure as `baseline-graph.json`. Export the still-open incident as `pending-incident.json` after the operator records both responses and before the application acknowledges the order. The automated capture includes both. The reviewer checks `baselineGraphVerified`, `pendingResponseVerified`, and `completeBundleVerified` with the separately trusted verification file. The bundle contains the original signed exports, the reviewed authorization bytes, and both connector results. Share it through the approved partner channel. Both bundle commands require confirmed incident routing, scoped inventory, and a complete reverse impact query. Use `--require-live-evidence` to reject fixture or owned-staging enrollment when reviewing the customer pilot. A customer bundle requires the signed baseline dependency graph and the signed pending incident response, even when the reviewer omits `--require-live-evidence`. It also requires the reviewed authorization, both connector preflights, the signed incident window and confirmed response at the approved destinations. For fixture or owned-staging bundle reviews, use `--require-baseline-graph` and `--require-pending-response` to require both signed checkpoints.
