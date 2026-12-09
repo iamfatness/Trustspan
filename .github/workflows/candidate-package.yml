@@ -85,6 +85,7 @@ jobs:
             test/trust-telemetry.mjs test/control/verify-runtime-compromise.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
             test/control/pinned-consumer.mjs test/control/verify-pinned-consumer.mjs test/control/staging-incident-routing.mjs \
             test/control/staging-identity-rotation.mjs test/control/coordinator-upgrade.mjs test/control/staging-monitoring-restore.mjs \
+            test/control/business-transition.mjs test/control/staging-transition-outcome.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -268,6 +269,7 @@ jobs:
           TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE="$RUNNER_TEMP/installed-identity-rotation.json" \
           TRUSTSPAN_FAILED_UPGRADE_EVIDENCE="$RUNNER_TEMP/installed-failed-upgrade.json" \
           TRUSTSPAN_PVC_RESTORE_EVIDENCE="$RUNNER_TEMP/installed-pvc-restore" \
+          TRUSTSPAN_TRANSITION_EVIDENCE="$RUNNER_TEMP/evidence/staging-transition-outcome.json" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
       - name: Verify shorter renewal against isolated Vault PKI
         run: |
@@ -302,6 +304,7 @@ jobs:
               node test/control/verify-pinned-consumer.mjs /proof/pinned-consumer-reload.json "$1" --require-timing-expiry
               node test/control/verify-pinned-consumer.mjs /proof/installed-pinned-consumer-reload.json "$1" --require-timing-expiry
               node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1" --require-cohort-readiness --require-approved-criteria --require-business-outcome
+              node test/control/staging-transition-outcome.mjs verify /proof/staging-transition-outcome.json "$1"
               node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
               node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
               node test/control/verify-graph-source-refresh.mjs /proof/graph-source-refresh.json "$1" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
@@ -422,6 +425,11 @@ jobs:
         with:
           name: trustspan-estate-failover-fixture
           path: ${{ runner.temp }}/evidence/estate-failover.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-transition-outcome
+          path: ${{ runner.temp }}/evidence/staging-transition-outcome.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:

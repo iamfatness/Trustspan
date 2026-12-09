@@ -269,6 +269,12 @@ node test/control/negotiated-transition.mjs --verify /path/to/negotiated-transit
 
 The fixture also approves version 2 criteria for a separate checkout workflow. Both cohorts negotiate hybrid TLS and meet the adoption target. Settlement's signed application failure holds readiness, and a later order stays held while its acknowledgment is pending. The late acknowledgment verifies the same order in a fresh review. The original cutoff stays held. A newer acknowledgment for a different operation cannot satisfy the approved window. [Planned-change requirements](must-have-features.md#p1--planned-cryptographic-change)
 
+The `trustspan-staging-transition-outcome` artifact repeats those checks through a separate Helm-installed coordinator in Trustspan-owned staging. The checkout listener negotiates real hybrid TLS for synthetic orders, and its application signer acknowledges only orders received by the listener. The verifier checks the scoped reviewer session and workflow exports against the installed source revision.
+
+```sh
+node test/control/staging-transition-outcome.mjs verify staging-transition-outcome.json "$(cat SOURCE_COMMIT)"
+```
+
 Use `--require-cohort-readiness` alone for archived packets with the stale cohort checkpoint.
 
 The current package also carries `workflow-portfolio/portfolio-input.json`, `reviewer-roster.json`, and signed inputs for two fixture targets. Replay it with `node src/trust-portfolio.mjs /path/to/workflow-portfolio/portfolio-input.json --roster /path/to/workflow-portfolio/reviewer-roster.json --require-earlier-sessions`. The result verifies the expected workflows, verification file digests, and both incident windows. One incident recovers inside the cutoff. An incident carried in from before the window stays open through the cutoff. Replay `post-cutoff-capture.json` in the same directory to verify that a later passing check leaves an Unknown pair and an unresolved incident at the earlier cutoff. [Portfolio review](trust-operations.md#review-workflow-evidence-across-targets)

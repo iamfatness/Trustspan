@@ -52,6 +52,7 @@ const application = key();
 const signer = key();
 const receiver = key();
 const adapter = key();
+const transitionObserver = process.env.TRUSTSPAN_TRANSITION_EVIDENCE ? key() : null;
 const routing = JSON.parse(readFileSync('fixtures/staging-incident-routing.v1.json', 'utf8'));
 const manifest = { schemaVersion: 1, environment: 'staging', targetId: 'fixture', topology: 'operator-runner',
   profile: 'upload-rotation', policySha256: digest('package-fixture-policy') };
@@ -61,6 +62,10 @@ write('application-signing.key', application.privateKey);
 write('receiver-signing.key', receiver.privateKey);
 write('receiver-verification.pem', receiver.publicKey);
 write('graph-adapter-signing.key', adapter.privateKey);
+if (transitionObserver) {
+  write('transition-observer.key', transitionObserver.privateKey);
+  write('transition-approver.key', signer.privateKey);
+}
 write('trust-integrations.json', JSON.stringify({ schemaVersion: 1, targets: {
   fixture: { entries: [{ id: 'checkout', name: 'Checkout', entity: routing.entity }],
     dynatrace: { origin: issuer, tokenEnv: 'FIXTURE_DISCOVERY_TOKEN', topologyQuery: 'fixture-topology', traceQuery: 'fixture-traces' },
@@ -79,7 +84,8 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
   targets: [{ coordinatorKeyPath: '/etc/trustspan/config/coordinator-signing.key', argo: null,
     verification: { manifest, trust: { schemaVersion: 1, environment: manifest.environment,
       targetSha256: target(manifest).targetSha256, maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
-      evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey], approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
+      evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey, ...(transitionObserver ? [transitionObserver.publicKey] : [])],
+      approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
     deploymentBinding: null } }] };
 write('baseline-config.json', JSON.stringify(config));
 write('config.json', JSON.stringify({ ...config, oidc: { ...config.oidc, jwksCacheSeconds: 5 } }));
@@ -150,7 +156,8 @@ spec:
   ports: [{port: 443, targetPort: 8443}]
 YAML
 
-chart=(--set "image=$image" --set configSecret=coordinator-config --set tlsSecret=coordinator-tls --set issuerCAConfigMap=issuer-ca)
+base_chart=(--set "image=$image" --set configSecret=coordinator-config --set tlsSecret=coordinator-tls --set issuerCAConfigMap=issuer-ca)
+chart=("${base_chart[@]}")
 if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
   "${kube[@]}" create secret generic coordinator-integrations --from-literal=FIXTURE_DISCOVERY_TOKEN=fixture-only
   chart+=(--set trustIntegrations.enabled=true --set trustIntegrations.credentialsSecret=coordinator-integrations)
@@ -193,6 +200,21 @@ for subject in fixture-reviewer unassigned; do
   fi
 done
 echo 'The packaged coordinator started on Kubernetes with a persistent database and enforced the enrolled HTTPS identity.'
+
+if [[ -n "${TRUSTSPAN_TRANSITION_EVIDENCE:-}" ]]; then
+  (
+    helm install coordinator-transition "$chart_path" --kube-context "$context" --namespace "$ns" "${base_chart[@]}"
+    wait_for_deployment coordinator-transition
+    "${kube[@]}" exec -i deployment/coordinator-transition -- node --input-type=module \
+      < test/control/seed-transition-workflow.mjs > "$state/transition-workflow.json"
+    "${kube[@]}" port-forward --address 127.0.0.1 deployment/coordinator-transition 28790:8788 > "$state/transition-forward.log" 2>&1 &
+    transition_forward=$!
+    trap 'kill "$transition_forward" 2>/dev/null || true; wait "$transition_forward" 2>/dev/null || true' EXIT
+    curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28790/health | jq -e '.status == "ready"'
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-transition-outcome.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_TRANSITION_EVIDENCE"
+    chmod 644 "$TRUSTSPAN_TRANSITION_EVIDENCE"
+  )
+fi
 
 if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
   NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs enroll "$state" 28788
