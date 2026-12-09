@@ -25,6 +25,17 @@ export function inspectTrustBundle(pem) {
 }
 
 export function validateTlsAnchorObservation(check) {
+  if (check.retirement && Object.hasOwn(check.retirement, 'anchorControl')) {
+    const { retirement } = check;
+    const control = retirement.anchorControl;
+    requireShape(control, ['leafSha256', 'endpointSha256', 'candidateAnchorSha256']);
+    for (const field of Object.keys(control)) assert.match(control[field], sha256);
+    assert.match(retirement.identitySha256, sha256);
+    assert.ok(['accepted', 'rejected'].includes(retirement.outcome) && !Object.hasOwn(retirement, 'reason') &&
+      control.candidateAnchorSha256 === check.transport?.trustAnchorSha256 &&
+      control.candidateAnchorSha256 !== retirement.identitySha256 && control.leafSha256 !== retirement.identitySha256,
+    'CA retirement requires distinct current and retired anchors and the authenticated retired leaf');
+  }
   if (!check.transport || !Object.hasOwn(check.transport, 'trustAnchorSha256')) return;
   assert.match(check.transport.trustAnchorSha256, sha256);
   assert.match(check.identitySha256, sha256);

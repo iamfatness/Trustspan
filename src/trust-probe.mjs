@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash, randomBytes, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { request } from 'node:https';
+import { isIP } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkServerIdentity, connect } from 'node:tls';
 import { pathToFileURL } from 'node:url';
@@ -19,6 +20,8 @@ const authErrors = new Set(['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVO
   'ERR_SSL_TLSV1_ALERT_UNKNOWN_CA', 'ERR_SSL_SSLV3_ALERT_BAD_CERTIFICATE']);
 
 const fingerprint = cert => new X509Certificate(cert.raw).fingerprint256.replaceAll(':', '').toLowerCase();
+const caRejected = new Set(['SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_UNTRUSTED']);
 
 function chain(socket) {
   const fingerprints = [];
@@ -38,16 +41,17 @@ function endpoint(value) {
   return url;
 }
 
+function requirePinnedCa(ca, identity) {
+  assert.match(identity, sha256);
+  assert.ok(ca, 'Supply the pinned TLS CA in caFile');
+  assert.deepEqual(inspectTrustBundle(ca.toString('latin1')).members, [identity], 'caFile must contain only the pinned TLS CA');
+}
+
 function tlsOptions(config) {
   assert.equal(Boolean(config.clientCertFile), Boolean(config.clientKeyFile), 'Supply both client certificate and key');
   const ca = config.caFile && readFileSync(config.caFile);
   const pinned = Object.hasOwn(config, 'trustAnchorSha256');
-  if (pinned) {
-    assert.match(config.trustAnchorSha256, sha256);
-    assert.ok(ca, 'Supply the pinned TLS CA in caFile');
-    assert.deepEqual(inspectTrustBundle(ca.toString('latin1')).members, [config.trustAnchorSha256],
-      'caFile must contain only the pinned TLS CA');
-  }
+  if (pinned) requirePinnedCa(ca, config.trustAnchorSha256);
   return {
     minVersion: 'TLSv1.2',
     ...(ca && { ca }),
@@ -208,11 +212,57 @@ function retiredControl(config, options, directory) {
       if (socket.authorizationError === 'CERT_REVOKED') {
         return fingerprint(peer) === config.identitySha256 ? finish('rejected', 'certificate-revoked') : finish('unverified');
       }
-      const caRejected = new Set(['SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_GET_ISSUER_CERT',
-        'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_UNTRUSTED', 'INVALID_CA']);
-      return finish(caRejected.has(socket.authorizationError) ? 'rejected' : 'unverified');
+      return finish(caRejected.has(socket.authorizationError) || socket.authorizationError === 'INVALID_CA' ? 'rejected' : 'unverified');
     });
   });
+}
+
+function retiredCaConfig(config, candidateAnchorSha256) {
+  assert.ok(candidateAnchorSha256 && config.identitySha256 !== candidateAnchorSha256,
+    'Use different pinned CAs for the workflow and retired control');
+  const ca = config.caFile && readFileSync(config.caFile);
+  requirePinnedCa(ca, config.identitySha256);
+  return { url: endpoint(config.url), ca, identitySha256: config.identitySha256, candidateAnchorSha256 };
+}
+
+async function retiredCaControl({ url, ca, identitySha256, candidateAnchorSha256 }, options) {
+  const hostname = url.hostname.replace(/^\[|\]$/g, '');
+  const port = Number(url.port || '443');
+  const issuer = new X509Certificate(ca);
+  const destination = { host: hostname, port, ...(isIP(hostname) === 0 && { servername: hostname }),
+    minVersion: options.minVersion, allowPartialTrustChain: true };
+  const unverified = { identitySha256, outcome: 'unverified' };
+  function observe(tls, inspect) {
+    return new Promise(resolve => {
+      const socket = connect({ ...destination, ...tls, signal: AbortSignal.timeout(8000) });
+      const finish = value => {
+        socket.destroy();
+        resolve(value);
+      };
+      socket.once('error', () => finish(null));
+      socket.once('close', () => resolve(null));
+      socket.once('secureConnect', () => {
+        const peer = socket.getPeerCertificate();
+        const leaf = peer.raw && new X509Certificate(peer.raw);
+        const now = Date.now();
+        if (!leaf || socket.isSessionReused() || checkServerIdentity(hostname, peer) ||
+            now < leaf.validFromDate.getTime() || now > leaf.validToDate.getTime()) return finish(null);
+        finish(inspect(socket, leaf));
+      });
+    });
+  }
+  const leafSha256 = await observe({ ca, rejectUnauthorized: true }, (socket, leaf) => {
+    if (!socket.authorized || leaf.ca || !leaf.checkIssued(issuer) || !leaf.verify(issuer.publicKey)) return null;
+    return fingerprint(leaf);
+  });
+  if (!leafSha256) return unverified;
+  const outcome = await observe({ ca: options.ca, crl: options.crl, rejectUnauthorized: false }, (socket, leaf) => {
+    if (fingerprint(leaf) !== leafSha256) return null;
+    if (socket.authorized) return 'accepted';
+    return caRejected.has(socket.authorizationError) ? 'rejected' : null;
+  });
+  return outcome ? { identitySha256, outcome,
+    anchorControl: { leafSha256, endpointSha256: hash({ hostname, port }), candidateAnchorSha256 } } : unverified;
 }
 
 export async function runTrustProbe(config, dependencies) {
@@ -251,14 +301,18 @@ export async function runTrustProbe(config, dependencies) {
     'Configure disallowed certificate fingerprints');
   const url = directory ? ldapsEndpoint(config.url) : endpoint(config.url);
   const options = tlsOptions(config);
+  const retired = config.retiredChallenge && Object.hasOwn(config.retiredChallenge, 'caFile') ?
+    retiredCaConfig(config.retiredChallenge, config.trustAnchorSha256) : null;
   const dns = config.dns ? await checkWorkflowDns(config.dns, url.hostname, dependencies) : null;
   const operationOptions = { ...options, ...(dns && { lookup: observedLookup.bind(null, dns) }),
     ...(operationSha256 && { headers: { 'x-trustspan-operation': operationSha256 } }) };
-  const [result, retirement] = dns && dns.status !== 'resolved' ? [{ trust: 'unknown', operation: 'unverified',
+  const [result, control] = dns && dns.status !== 'resolved' ? [{ trust: 'unknown', operation: 'unverified',
     identitySha256: null, detail: dns.detail }, null] : await Promise.all([
     directory ? directoryOperation(url, config, operationOptions) : operation(url, config, operationOptions),
-    retiredControl(config.retiredChallenge, options, directory),
+    retired ? retiredCaControl(retired, options) : retiredControl(config.retiredChallenge, options, directory),
   ]);
+  const retirement = control?.anchorControl && !result.transport?.trustAnchorSha256 ?
+    { identitySha256: control.identitySha256, outcome: 'unverified' } : control;
   return seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.targetSha256, workflow: config.workflow,
     version: config.version, path: config.path, policy: config.policy, lane: config.lane, observedAt: new Date().toISOString(),
     ...result, endpoint: { hostname: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || '443'),

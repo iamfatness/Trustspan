@@ -292,7 +292,6 @@ export class TrustOperations {
       const transport = payload.transport;
       requireShape(transport, ['protocol', 'cipher', 'keyExchange', 'publicKeyAlgorithm', 'rsaBits', 'curve', 'signatureOid',
         ...(Object.hasOwn(transport, 'trustAnchorSha256') ? ['trustAnchorSha256'] : [])]);
-      validateTlsAnchorObservation(payload);
       assert.ok(['TLSv1.2', 'TLSv1.3'].includes(transport.protocol) && ['accepted', 'disallowed'].includes(payload.trust),
         'Transport metadata requires a completed TLS handshake');
       for (const field of ['cipher', 'keyExchange', 'publicKeyAlgorithm', 'curve']) {
@@ -332,12 +331,14 @@ export class TrustOperations {
         'A failed DNS prerequisite cannot assert a TLS or application outcome');
     }
     if (payload.retirement) {
-      requireShape(payload.retirement, ['identitySha256', 'outcome', ...(Object.hasOwn(payload.retirement, 'reason') ? ['reason'] : [])]);
+      requireShape(payload.retirement, ['identitySha256', 'outcome', ...(Object.hasOwn(payload.retirement, 'reason') ? ['reason'] : []),
+        ...(Object.hasOwn(payload.retirement, 'anchorControl') ? ['anchorControl'] : [])]);
       assert.match(payload.retirement.identitySha256, sha256);
       assert.ok(['accepted', 'rejected', 'unverified'].includes(payload.retirement.outcome), 'Invalid retirement check');
       if (Object.hasOwn(payload.retirement, 'reason')) assert.ok(payload.retirement.outcome === 'rejected' &&
         payload.retirement.reason === 'certificate-revoked', 'Invalid retirement rejection reason');
     } else assert.ok(!Object.hasOwn(payload, 'retirement'), 'Invalid retirement check');
+    validateTlsAnchorObservation(payload);
     assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Observation is for a different target');
     assert.match(payload.workflow, identifier, 'Choose an enrolled workflow');
     assert.match(payload.policy, sha256, 'Pin the applied trust policy');

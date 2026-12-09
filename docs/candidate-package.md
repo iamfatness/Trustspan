@@ -319,7 +319,7 @@ The graph alternative fixture binds an independent approval to the affected chec
 node test/control/verify-graph-alternative.mjs graph-alternative.json "$(cat SOURCE_COMMIT)"
 ~~~
 
-The HTTPS trust anchor fixture pins an intermediate CA and exercises checkout against a server that sends only the leaf. It verifies the CA fingerprint in the calling service's directed graph, workflow impact and scoped CycloneDX CBOM. The signed rotation review holds until the application acknowledges the exact test order. The CA revocation review remains held because the packet has no scoped CA rejection evidence. This packet is fixture evidence. [HTTPS probe setup](trust-operations.md#record-the-https-trust-anchor)
+The HTTPS trust anchor fixture pins an intermediate CA and exercises checkout against a server that sends only the leaf. It verifies the CA fingerprint in the calling service's directed graph, workflow impact and scoped CycloneDX CBOM. The signed rotation review holds until the application acknowledges the exact test order. The revocation review holds without the retired CA control and verifies when the successor rejects the authenticated retired leaf and the application acknowledges the approved order. This packet is fixture evidence. [HTTPS probe setup](trust-operations.md#record-the-https-trust-anchor) · [CA rejection control](trust-operations.md#test-rejection-of-a-retired-https-ca)
 
 ~~~sh
 node test/control/https-trust-anchor.mjs --verify https-trust-anchor.json "$(cat SOURCE_COMMIT)"
