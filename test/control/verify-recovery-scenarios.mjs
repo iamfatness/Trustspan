@@ -73,7 +73,7 @@ function verifyRetirementTiming(wave, required) {
 export function verifyEmergencyRotation(report, expectedSource, { requireSignedCbom = false, requireScopedWaves = false,
   requireDispatchEvidence = false, requireQueuedWithdrawal = false, requireEmergencyDispatch = false, requireCaRetirementControls = false,
   requireLatestTransitionRollout = false, requireRecordedDispatchHolds = false, requireRolloutProbeReceipts = false,
-  requireConsumerReceiptChronology = false, requireRetirementReceiptTiming = false } = {}) {
+  requireConsumerReceiptChronology = false, requireRetirementReceiptTiming = false, requireRecordedCompletionHolds = false } = {}) {
   checkManifest(report, 'emergency-rotation', expectedSource, requireSignedCbom ? [2] : [1, 2]);
   const { manifest } = report;
   assert.equal(new Set(manifest.targets).size, 2);
@@ -460,6 +460,32 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
       }
     }
   }
+  if (requireRecordedCompletionHolds) {
+    assert.ok(report.emergencyOutcomeHolds && report.plannedRollout?.unrelatedOperation && report.consumerReceiptTiming,
+      'Current package requires signed completion attempts and completed rollouts');
+    for (const [finalDocument, attempts] of [
+      [report.completed, [report.emergencyOutcomeHolds.missing, report.emergencyOutcomeHolds.failed, report.consumerReceiptTiming.emergency.completion]],
+      [report.plannedRollout.completed, [report.plannedRollout.unrelatedOperation, report.consumerReceiptTiming.planned.completion]],
+    ]) {
+      const final = verifiedRollout(finalDocument);
+      assert.ok(final.result.retired, 'The final checkpoint must verify retirement');
+      const history = final.result.completionHoldHistory ?? [];
+      assert.equal(history.length, attempts.length, 'Retain every distinct completion attempt after recovery');
+      attempts.forEach((attempt, index) => {
+        const { rollout, result } = verifiedRollout(attempt);
+        assert.equal(rollout.id, final.rollout.id);
+        assert.ok(result.at < final.result.at, 'The completion attempt must precede successful recovery');
+        assert.equal(result.status, 'held');
+        assert.equal(result.hold.gate, 'completion');
+        assert.deepEqual(result.completionHoldHistory, history.slice(0, index + 1),
+          'The final checkpoint must preserve the signed completion history');
+        assert.equal(history[index].at, result.at);
+        const { actor, ...recordedHold } = history[index];
+        assert.ok(actor);
+        assert.deepEqual(recordedHold, result.hold, 'The recorded hold must match the blocking evidence at the attempted completion');
+      });
+    }
+  }
   if (requireRetirementReceiptTiming) {
     const emergencyWave = measuredCompletion.waves.at(-1);
     const useReceipts = completed.rotationLive.at(-1).consumerProof.map(consumer => consumer.stages.exercised.receivedAt);
@@ -479,6 +505,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
   }
   return { scenario: report.scenario, targets: manifest.targets, retirementVerified: true, externalGapRecorded: true,
     ...(requireRetirementReceiptTiming && { retirementReceiptTimingVerified: true }),
+    ...(requireRecordedCompletionHolds && { recordedCompletionHoldsVerified: true }),
     ...(report.consumerReceiptTiming && { consumerReceiptChronologyVerified: true }),
     ...(report.emergencyOutcomeHolds && { emergencyCompletionOutcomeHoldsVerified: true }),
     signedInventoriesVerified: report.schemaVersion === 2 ? report.before.length + report.after.length : 0,
@@ -760,8 +787,8 @@ export function verifyShortCertificateRenewal(report, expectedSource, { requireR
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [directory, source, ...flags] = process.argv.slice(2);
-  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-renewal-routing', '--require-artifact-impact', '--require-artifact-incident-context', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls', '--require-latest-transition-rollout', '--require-recorded-dispatch-holds', '--require-rollout-probe-receipts', '--require-renewal-probe-receipts', '--require-consumer-receipt-chronology', '--require-retirement-receipt-timing'].includes(flag)),
-    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-renewal-routing] [--require-artifact-impact] [--require-artifact-incident-context] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls] [--require-latest-transition-rollout] [--require-recorded-dispatch-holds] [--require-rollout-probe-receipts] [--require-renewal-probe-receipts] [--require-consumer-receipt-chronology] [--require-retirement-receipt-timing]');
+  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-renewal-routing', '--require-artifact-impact', '--require-artifact-incident-context', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls', '--require-latest-transition-rollout', '--require-recorded-dispatch-holds', '--require-rollout-probe-receipts', '--require-renewal-probe-receipts', '--require-consumer-receipt-chronology', '--require-retirement-receipt-timing', '--require-recorded-completion-holds'].includes(flag)),
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-renewal-routing] [--require-artifact-impact] [--require-artifact-incident-context] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls] [--require-latest-transition-rollout] [--require-recorded-dispatch-holds] [--require-rollout-probe-receipts] [--require-renewal-probe-receipts] [--require-consumer-receipt-chronology] [--require-retirement-receipt-timing] [--require-recorded-completion-holds]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
   const requireSignedCbom = flags.includes('--require-signed-cbom');
   console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom,
@@ -772,7 +799,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     requireRecordedDispatchHolds: flags.includes('--require-recorded-dispatch-holds'),
     requireRolloutProbeReceipts: flags.includes('--require-rollout-probe-receipts'),
     requireConsumerReceiptChronology: flags.includes('--require-consumer-receipt-chronology'),
-    requireRetirementReceiptTiming: flags.includes('--require-retirement-receipt-timing') })));
+    requireRetirementReceiptTiming: flags.includes('--require-retirement-receipt-timing'),
+    requireRecordedCompletionHolds: flags.includes('--require-recorded-completion-holds') })));
   console.log(JSON.stringify(verifyArtifactRecovery(read('artifact-recovery.json'), source,
     { requireArtifactImpact: flags.includes('--require-artifact-impact'), requireMonitoringPolicyChange: flags.includes('--require-monitoring-policy-change'),
       requireArtifactIncidentContext: flags.includes('--require-artifact-incident-context') })));
