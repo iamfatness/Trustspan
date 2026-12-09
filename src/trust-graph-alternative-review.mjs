@@ -15,7 +15,10 @@ const iso = value => Number.isFinite(Date.parse(value)) && new Date(Date.parse(v
 
 function openApproval(document, scope) {
   const { payload, signer } = openSignedEnvelope(document, approvalKind, scope.trust.approvalKeys);
-  requireShape(payload, [...planFields, 'kind', 'targetSha256', 'impactSha256', 'approvedAt']);
+  const receiptPolicy = Object.hasOwn(payload, 'requireReceiptTiming');
+  requireShape(payload, [...planFields, 'kind', 'targetSha256', 'impactSha256', 'approvedAt',
+    ...(receiptPolicy ? ['requireReceiptTiming'] : [])]);
+  if (receiptPolicy) assert.equal(payload.requireReceiptTiming, true, 'Invalid rehearsal receipt policy');
   assert.equal(payload.schemaVersion, 1);
   assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Alternative approval targets another environment');
   assert.ok(['fixture', 'owned-staging', 'live-customer'].includes(payload.evidenceClass), 'Choose the rehearsal environment');
@@ -80,7 +83,7 @@ export function retiredCaControlBinding(config, leafPem) {
 
 export function approveAlternativeRehearsal(plan, impact, scope, key, now = Date.now()) {
   requireShape(plan, planFields);
-  const document = seal({ ...plan, kind: approvalKind, targetSha256: scope.selected.targetSha256,
+  const document = seal({ ...plan, kind: approvalKind, targetSha256: scope.selected.targetSha256, requireReceiptTiming: true,
     impactSha256: hash(impact), approvedAt: new Date(now).toISOString() }, key);
   const { plan: approved } = openApproval(document, scope);
   requireBaseline(approved, impact, scope, now);
@@ -140,6 +143,16 @@ function retiredUse(subject, check, role, approvedControl, capturedAt, assessedA
   return { status: 'unverified' };
 }
 
+function rehearsalReceiptHold(check, capture) {
+  if (!check.evidence) return 'probe-missing';
+  if (!capture.probeReceiptCutoff || !check.probeReceivedAt) return 'probe-receipt-time-unknown';
+  const inWindow = time => iso(time) && time >= capture.since && time <= capture.at;
+  if (!inWindow(check.probeReceivedAt)) return 'probe-receipt-outside-window';
+  if (check.outcome?.evidence && !inWindow(check.outcome.receivedAt)) return 'application-receipt-outside-window';
+  if (check.decisions?.some(decision => decision.evidence && !inWindow(decision.receivedAt))) return 'verifier-receipt-outside-window';
+  return null;
+}
+
 export function verifyAlternativeRehearsal({ approval, impact, currentImpact, rehearsal }, scope, now = Date.now()) {
   const { plan, signer } = openApproval(approval, scope);
   const baseline = requireBaseline(plan, impact, scope, now);
@@ -157,16 +170,31 @@ export function verifyAlternativeRehearsal({ approval, impact, currentImpact, re
   assert.deepEqual(current.coordinatorBuild, baseline.coordinatorBuild, 'Impact capture uses another coordinator build');
   assert.deepEqual(payload.coordinatorBuild, baseline.coordinatorBuild, 'Rehearsal uses another coordinator build');
 
+  const receiptTimingRequired = plan.requireReceiptTiming === true || payload.probeReceiptCutoff === true;
+  const receiptHolds = [];
+  const receiptReasons = new Map();
+  if (receiptTimingRequired) {
+    for (const required of payload.paths) {
+      for (const check of pathChecks(required)) {
+        const reason = rehearsalReceiptHold(check, payload);
+        if (!reason) continue;
+        receiptReasons.set(check, reason);
+        receiptHolds.push({ path: required.path.id, observer: check.vantage ?? null, owner: required.owner ?? null,
+          probeReceivedAt: check.probeReceivedAt ?? null, reason });
+      }
+    }
+  }
   const checks = plan.checks.map(binding => {
     const { edge, path, observer, operationSha256 } = binding;
     const original = baseline.observed.get(edge);
     const alternate = current.observed.get(edge);
-    const row = { ...binding, consumer: original.consumer, alternative: original.alternative, owner: alternate?.owner ?? original.owner };
+    const required = payload.paths.find(item => item.path.id === path);
+    const check = required && pathChecks(required).find(item => (item.vantage ?? null) === observer);
+    const row = { ...binding, consumer: original.consumer, alternative: original.alternative, owner: alternate?.owner ?? original.owner,
+      ...(receiptTimingRequired && { probeReceivedAt: check?.probeReceivedAt ?? null }) };
     const hold = reason => ({ ...row, status: 'held', reason });
     if (alternate?.consumerConfidence !== 'confirmed') return hold('alternative-unobserved');
     if (original.owner.id !== alternate.owner.id) return hold('owner-changed');
-    const required = payload.paths.find(item => item.path.id === path);
-    const check = required && pathChecks(required).find(item => (item.vantage ?? null) === observer);
     if (!check?.evidence || check.observedAt > payload.at ||
         Date.parse(check.observedAt) + payload.maxAgeSeconds * 1000 <= Date.parse(current.at)) return hold('observer-unverified');
     if (check.operationSha256 !== operationSha256) return hold('different-operation');
@@ -176,6 +204,8 @@ export function verifyAlternativeRehearsal({ approval, impact, currentImpact, re
     }
     if (outcome.status !== 'passed') return hold('application-' + outcome.status);
     if (check.status !== 'healthy') return hold('rehearsal-path-unverified');
+    const receiptReason = receiptReasons.get(check);
+    if (receiptReason) return hold(receiptReason);
     const use = observedUse(required.path, check, alternate);
     if (!use || (binding.retiredCaControl && use.role !== 'tls-trust-anchor')) return hold('candidate-use-unverified');
     const decision = check.decisions?.find(record => record.evidence === use.evidence);
@@ -191,7 +221,8 @@ export function verifyAlternativeRehearsal({ approval, impact, currentImpact, re
       payload.maxAgeSeconds * 1000 > Date.parse(current.at) && (!check.outcome ||
       (check.outcome.observedAt <= payload.at && check.outcome.expiresAt > current.at)) &&
       (check.decisions ?? []).every(decision => decision.observedAt <= payload.at && decision.expiresAt > current.at)));
-  return { status: workflowHealthy && checks.every(check => check.status === 'verified') ? 'verified' : 'held',
+  return { status: workflowHealthy && !receiptHolds.length && checks.every(check => check.status === 'verified') ? 'verified' : 'held',
+    ...(receiptTimingRequired && { receiptTimingRequired, receiptHolds }),
     workflow: payload.workflow, version: payload.version, subject: baseline.result.subject, action: current.input.action, policy: plan.policy,
     owner: current.graph.owner, workflowHealthy, at: current.at, checks,
     ...(payload.coordinatorBuild && { coordinatorBuild: payload.coordinatorBuild }),
