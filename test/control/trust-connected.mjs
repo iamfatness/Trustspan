@@ -1480,6 +1480,7 @@ try {
     requireCurrentOwnership: true,
     requireReviewedPaths: true,
     requireDiscoveryCheckpoints: true,
+    requireOrderReceiptWindow: true,
     workflowOwner: ciId('order operations'),
     responseOperators: ['operator'],
     authorizationSha256: hash(partnerScenario),
@@ -1631,12 +1632,14 @@ try {
     await partnerApi('verifier', signDecision({ ...shared, ...attempt.decision, profile: partnerDecision.profile,
       source: partnerDecision.source, action: partnerDecision.action, purpose: 'operation',
       eventSha256: hash({ operationSha256, kind: 'decision' }), observedAt: new Date().toISOString() }, verifier.privateKey));
-    return async () => {
+    return async (receiptDelayMs = 0) => {
       if (!attempt.acknowledged) await partnerProbe(internalPath, { operationSha256 });
       assert.ok(attempt.acknowledged, 'The fixture order has no business acknowledgment');
-      await partnerApi('outcome', signWorkflowOutcome({ ...shared, assertion: partnerOutcome.assertion, source: partnerOutcome.source,
+      const receipt = signWorkflowOutcome({ ...shared, assertion: partnerOutcome.assertion, source: partnerOutcome.source,
         provenance: partnerOutcome.provenance, eventSha256: hash({ operationSha256, kind: 'acknowledgment' }),
-        observedAt: new Date().toISOString(), result: 'passed' }, application.privateKey));
+        observedAt: new Date().toISOString(), result: 'passed' }, application.privateKey);
+      if (receiptDelayMs) await delay(receiptDelayMs);
+      await partnerApi('outcome', receipt);
     };
   }
   const lastInternalCheck = await partnerApi('check', await probeInternal());
@@ -1979,7 +1982,7 @@ try {
   assert.equal(pendingRuntimeOperation.outcomeResult, 'missing');
   assert.equal(pendingRuntimeOperation.outcomeReceiptSha256, null);
   acknowledgeOrders = true;
-  await acknowledge();
+  await acknowledge(15);
   await partnerNotice('trust-incident-recovered');
   const partnerRecovery = await until('partner incident delivery receipt', async () => {
     const report = await partnerApi('incident-export?id=' + incidentIdForPartner);
@@ -2257,6 +2260,8 @@ try {
   }));
   const pilotSnapshots = { baseline: baselineHealth, baselineGraph, pending: waitingForOrder, recovery: partnerRecovery,
     graph: dependencyGraph, pendingGraph, incidentWindow: pilotWindow, preflights: pilotPreflights };
+  const recoveredOrder = observation(openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]).payload.checks.at(-1), partnerPath);
+  assert.ok(recoveredOrder.outcome.observedAt < recoveredOrder.outcome.receivedAt);
   const { payload: { enrollment: approvedPlan, evidenceClass, workflowOwner, authorizationSha256, approvedAt } } =
     openSignedEnvelope(pilotEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys);
   // Test the stricter live-customer branch with ephemeral fixture keys. The exported packet retains its fixture enrollment.
@@ -2264,6 +2269,26 @@ try {
     preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(pilotPreflights.serviceNow) } };
   const liveEnrollment = approvePilotEnrollment(livePlan, approver.privateKey, verifying, Date.parse(approvedAt));
   const liveReviewInputs = { ...pilotSnapshots, authorization };
+  const { requireOrderReceiptWindow, ...historicPlan } = pilotPlan;
+  const narrowOrder = { ...approvedOrder, to: recoveredOrder.outcome.observedAt };
+  const narrowPlan = { ...historicPlan, preflightSha256: livePlan.preflightSha256, approvedOrder: narrowOrder };
+  const delayedApproval = approvePilotEnrollment({ ...narrowPlan, requireOrderReceiptWindow }, approver.privateKey, verifying, Date.parse(approvedAt));
+  assert.throws(() => verifyPilotReview(delayedApproval, liveReviewInputs, verifying),
+    /Recovery application acknowledgment receipt is Unknown or outside the approved order window/);
+  const legacyReceiptWindow = approvePilotEnrollment(narrowPlan, approver.privateKey, verifying, Date.parse(approvedAt));
+  const legacyReceiptReview = verifyPilotReview(legacyReceiptWindow, liveReviewInputs, verifying);
+  assert.equal(legacyReceiptReview.approvedOrderVerified, true);
+  assert.equal(legacyReceiptReview.orderReceiptWindow, undefined);
+  assert.deepEqual(verifyPilotReview(liveEnrollment, liveReviewInputs, verifying).orderReceiptWindow.recovery.application, {
+    observedAt: recoveredOrder.outcome.observedAt, receivedAt: recoveredOrder.outcome.receivedAt, receiptSha256: hash(recoveredOrder.outcome.evidence),
+  });
+  const missingTiming = openHealth(waitingForOrder);
+  const pendingPartner = observation(missingTiming, partnerPath);
+  pendingPartner.probeReceivedAt = null;
+  missingTiming.paths.find(item => item.path.id === partnerPath.id).probeReceivedAt = null;
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...liveReviewInputs, pending: seal(missingTiming, coordinator.privateKey) }, verifying),
+    /Pending probe receipt is Unknown or outside the approved order window/);
+
   const liveCaptureInput = { ...captureInput, enrollment: liveEnrollment };
   const { baselineGraph: omittedBaselineGraph, pendingIncident: omittedPendingIncident, ...legacyCapture } = pendingCapture;
   for (const [prior, error] of [

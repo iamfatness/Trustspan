@@ -208,6 +208,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   let connectorIngressVerified = false;
   let ciOwnershipVerified = false;
   let approvedOrderVerified = false;
+  let orderReceiptWindowVerified = false;
   let approvedOpeningVerified = false;
   let coordinatorBuildVerified = false;
   let pilotIncidentWindowVerified = false;
@@ -332,6 +333,17 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         assert.equal(pilot.approvedOrderVerified, true);
         assert.equal(pilot.approvedOrder.operationSha256, restored.operationSha256);
         approvedOrderVerified = true;
+        if (payload.requireOrderReceiptWindow) {
+          const { opening, pending, recovery } = pilot.orderReceiptWindow;
+          assert.equal(opening.probe.receiptSha256, pilot.openingFailure.probeSha256);
+          assert.equal(pending.probe.receiptSha256, pilot.pendingOrder.transport.probeSha256);
+          assert.equal(pending.verifier.receiptSha256, pilot.pendingOrder.verifier.decisionSha256);
+          assert.equal(recovery.application.receiptSha256, pilot.orderAcknowledgmentSha256);
+          assert.equal(recovery.application.observedAt, pilot.orderAcknowledgedAt);
+          assert.equal(recovery.application.receivedAt, restored.outcome.receivedAt);
+          assert.ok(recovery.application.receivedAt > recovery.application.observedAt);
+          orderReceiptWindowVerified = true;
+        }
         if (payload.approvedOrder.failureOperationSha256) {
           assert.equal(pilot.openingFailure.operationSha256, payload.approvedOrder.failureOperationSha256);
           approvedOpeningVerified = true;
@@ -365,6 +377,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(connectorIngressVerified && { connectorIngressVerified }),
     ...(ciOwnershipVerified && { ciOwnershipVerified }),
     ...(approvedOrderVerified && { approvedOrderVerified }),
+    ...(orderReceiptWindowVerified && { orderReceiptWindowVerified }),
     ...(approvedOpeningVerified && { approvedOpeningVerified }),
     ...(coordinatorBuildVerified && { coordinatorBuildVerified }),
     ...(httpsEndpointsVerified && { httpsEndpointsVerified }),
@@ -378,9 +391,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     '--require-coordinator-build', '--require-pilot-incident-window', '--require-control-outcome', '--require-preflight-capture',
     '--require-connector-origins', '--require-partner-relationship', '--require-pilot-export-builds', '--require-workflow-cbom', '--require-bound-cbom',
     '--require-bound-https-endpoints', '--require-probe-receipt-timing', '--require-transport-confirmation', '--require-cbom-probe-receipts',
-    '--require-discovery-checkpoints'];
+    '--require-discovery-checkpoints', '--require-order-receipt-window'];
   assert.ok(report && flags.every(flag => ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints] [--require-probe-receipt-timing] [--require-transport-confirmation] [--require-cbom-probe-receipts] [--require-discovery-checkpoints]');
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints] [--require-probe-receipt-timing] [--require-transport-confirmation] [--require-cbom-probe-receipts] [--require-discovery-checkpoints] [--require-order-receipt-window]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = flags.some(flag => pilotFlags.includes(flag));
   if (flags.includes('--require-graph') || requirePilotEvidence) {
@@ -389,6 +402,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (requirePilotEvidence) assert.ok(evidence.signedCbom, 'Missing signed CBOM');
   const result = verifyPartnerOutage(evidence, source, flags.length > 0);
   if (flags.includes('--require-discovery-checkpoints')) assert.ok(result.connectorDiscoveryVerified, 'Missing verified connector discovery checkpoints');
+  if (flags.includes('--require-order-receipt-window')) assert.ok(result.orderReceiptWindowVerified, 'Missing verified pilot order receipt window');
   if (flags.includes('--require-workflow-cbom')) assert.ok(result.workflowCbomVerified, 'Missing workflow-scoped CBOM');
   if (flags.includes('--require-bound-cbom')) assert.ok(result.boundCbomVerified, 'Missing CBOM bound to the signed workflow health');
   if (flags.includes('--require-bound-https-endpoints')) assert.ok(result.httpsEndpointsVerified, 'Missing approved HTTPS endpoints for the pilot');
@@ -476,6 +490,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       assert.ok(result.ciOwnershipVerified, 'Missing verified ServiceNow CI ownership for the approved pilot paths');
       assert.deepEqual(Object.keys(bundleReview.pathOwnership).sort(), ['control', 'ingress', 'internal', 'partner']);
     }
+    if (flags.includes('--require-order-receipt-window')) assert.ok(bundleReview.orderReceiptWindow, 'Missing order receipt timing in the pilot bundle');
     if (requireApprovedOrder) {
       assert.ok(result.approvedOrderVerified && bundleReview.approvedOrderVerified, 'Missing verified approval for the pilot order and window');
       assert.ok(result.approvedOpeningVerified && bundleReview.openingFailure, 'Missing signed probe for the approved opening failure');
