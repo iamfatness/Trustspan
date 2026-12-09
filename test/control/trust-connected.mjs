@@ -23,7 +23,7 @@ import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { signWorkflowPortfolioReview, verifySignedPortfolioReview } from '../../src/trust-portfolio.mjs';
-import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
+import { approveTransitionCriteria, verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { capturePilot, verifyPilotReapproval } from '../../src/trust-pilot-capture.mjs';
 import { approvePilotEnrollment, assertPilotApprovedDestinations, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
@@ -636,10 +636,10 @@ try {
 
   const { payload: otherCheckpoint } = openSignedEnvelope(otherHealth, 'workflow-health', [otherScope.coordinator]);
   const portfolioReviewer = key();
-  const captureSources = files('portfolio-sources.json', { schemaVersion: 1, workflows: [
+  const captureSources = [
     { origin: base, tokenEnv: 'PORTFOLIO_EAST_REVIEWER', workflow: 'checkout', verification },
     { origin: base, tokenEnv: 'PORTFOLIO_WEST_REVIEWER', workflow: 'checkout', verification: otherVerification },
-  ] });
+  ];
   const portfolioCaptureEnv = { ...process.env, PORTFOLIO_EAST_REVIEWER: reviewerAccess, PORTFOLIO_WEST_REVIEWER: otherReviewerAccess };
   async function reviewPortfolio(health, name) {
     const { payload: checkpoint } = openSignedEnvelope(health, 'workflow-health', [mainScope.coordinator]);
@@ -649,9 +649,29 @@ try {
     const roster = { ...header, workflows: [verification, otherVerification].map(config => ({
       targetSha256: config.trust.targetSha256, workflow: 'checkout', verificationSha256: hash(config),
     })) };
+
     const rosterFile = files('portfolio-roster-' + name + '.json', roster);
-    const runCapture = (env, rosterPath = rosterFile) => promisify(execFile)(process.execPath,
-      ['src/trust-portfolio.mjs', '--capture', captureSources, '--roster', rosterPath], { env, maxBuffer: 16 * 1024 * 1024 });
+    const withTransition = name === 'one-recovered';
+    const entries = withTransition ? captureSources.map((source, index) => {
+      const scope = index === 0 ? mainScope : otherScope;
+      const baseline = index === 0 ? checkpoint : otherCheckpoint;
+      const transitionApproval = approveTransitionCriteria({ ...header, workflow: baseline.workflow, version: baseline.version,
+        policy: baseline.policy, monitoringSince: baseline.since,
+        selections: { legacy: ['x25519'], successor: [], hybrid: ['x25519mlkem768'] },
+        criteria: { schemaVersion: 1, purpose: 'tls-key-establishment', acceptedSelections: ['x25519mlkem768'],
+          minimumAdoptionPercent: 100, minimumAttemptsPerCohort: 20 } }, scope, approver.privateKey, Date.parse(from) - 1);
+      return { ...source, transitionApproval };
+    }) : captureSources;
+    const sourceFile = files('portfolio-sources-' + name + '.json', { schemaVersion: 1, workflows: entries });
+    const runCapture = (env, rosterPath = rosterFile, sources = sourceFile) => promisify(execFile)(process.execPath,
+      ['src/trust-portfolio.mjs', '--capture', sources, '--roster', rosterPath], { env, maxBuffer: 16 * 1024 * 1024 });
+    if (withTransition) {
+      const wrongApproval = files('portfolio-mismatched-approval.json', { schemaVersion: 1, workflows: [
+        entries[0], { ...entries[1], transitionApproval: entries[0].transitionApproval },
+      ] });
+      await assert.rejects(runCapture(portfolioCaptureEnv, rosterFile, wrongApproval),
+        error => error.code === 2 && error.stdout === '' && /targets another environment/.test(error.stderr));
+    }
     if (name === 'both-open') {
       const wrongRoster = files('portfolio-mismatched-roster.json', { ...roster,
         workflows: [roster.workflows[0], { ...roster.workflows[1], verificationSha256: hash('different enrollment') }] });
@@ -667,6 +687,10 @@ try {
     assert.ok(!stdout.includes(reviewerAccess) && !stdout.includes(otherReviewerAccess));
     const attestation = signWorkflowPortfolioReview(packet, roster, portfolioReviewer.privateKey);
     const { review } = verifySignedPortfolioReview(attestation, packet, roster, portfolioReviewer.publicKey);
+    if (withTransition) {
+      assert.equal(review.transition.readiness.held, 2);
+      assert.ok(review.workflows.every(item => item.transition.readiness.assessedAt === to && item.transition.approval.evidenceClass === 'fixture'));
+    }
     const portfolioDir = process.env.TRUSTSPAN_CONNECTED_PORTFOLIO_EVIDENCE;
     if (portfolioDir) {
       const scenario = join(portfolioDir, name);

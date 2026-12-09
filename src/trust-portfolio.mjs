@@ -9,7 +9,7 @@ import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
 import { incidentWindowKind } from './trust-incident-window.mjs';
-import { verifyApprovedTransitionCoverage, verifyTransitionCoverage } from './trust-transition-coverage.mjs';
+import { openTransitionApproval, verifyApprovedTransitionCoverage, verifyTransitionCoverage } from './trust-transition-coverage.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { verifyWorkflowCoverage } from './trust-workflow-coverage.mjs';
 
@@ -307,30 +307,45 @@ async function captureWorkflowPortfolio(input, roster, readEvidence) {
     assert.ok(typeof token === 'string' && /^[\x21-\x7e]+$/.test(token), 'Missing scoped reviewer credential ' + entry.tokenEnv);
     const verification = readEvidence(entry.verification);
     const scope = verificationScope(verification);
-    assert.ok(entry.transitionApproval === undefined || entry.transition !== undefined, 'An approved transition requires its signed report');
-    return { site, token, workflow: entry.workflow, scope, verification,
+    const transitionApproval = entry.transitionApproval === undefined ? undefined : readEvidence(entry.transitionApproval);
+    let transitionRequest;
+    if (transitionApproval !== undefined) {
+      const { payload: plan } = openTransitionApproval(transitionApproval, scope);
+      assert.ok(plan.workflow === entry.workflow && plan.evidenceClass === evidenceClass && plan.from === from && plan.to === to,
+        'Transition approval must cover the portfolio workflow, evidence class, and cutoff');
+      if (entry.transition === undefined) {
+        transitionRequest = { workflow: plan.workflow, purpose: plan.criteria.purpose, lane: 'live', policy: plan.policy,
+          from, to, selections: plan.selections, includeReceipts: true };
+      }
+    }
+    return { site, token, workflow: entry.workflow, scope, verification, transitionRequest,
       ...(entry.transition !== undefined && { transition: readEvidence(entry.transition) }),
-      ...(entry.transitionApproval !== undefined && { transitionApproval: readEvidence(entry.transitionApproval) }) };
+      ...(transitionApproval !== undefined && { transitionApproval }) };
   });
   const enrolled = sources.map(({ scope, workflow, verification }) =>
     ({ targetSha256: scope.selected.targetSha256, workflow, verificationSha256: hash(verification) }));
   assert.equal(new Set(enrolled.map(workflowKey)).size, enrolled.length, 'Supply each target and workflow only once');
   verifyRoster(roster, evidenceClass, { from, to }, enrolled);
   const windowQuery = new URLSearchParams({ from, to, includeCarryIn: 'true' });
-  const workflows = await Promise.all(sources.map(async ({ site, token, workflow, scope, ...entry }) => {
+  const workflows = await Promise.all(sources.map(async ({ site, token, workflow, scope, transitionRequest, ...entry }) => {
     const target = scope.selected.targetId;
-    async function get(path) {
+    async function request(path, input) {
       const response = await fetch(new URL(path, site), { redirect: 'error', signal: AbortSignal.timeout(15_000),
-        headers: { authorization: 'Bearer ' + token } });
+        headers: { authorization: 'Bearer ' + token, ...(input && { 'content-type': 'application/json' }) },
+        ...(input && { method: 'POST', body: JSON.stringify(input) }) });
       assert.ok(response.ok, 'Could not capture portfolio evidence for ' + target + '/' + workflow + ' (HTTP ' + response.status + ')');
       return response.json();
     }
-    const session = await get('/api/v1/session');
+    const session = await request('/api/v1/session');
     assert.ok(session.role === 'reviewer' && session.targets?.some(item => item.id === target),
       'Use a reviewer credential scoped to ' + target);
     const path = '/api/v1/trust-workflows/' + target + '/' + workflow;
-    const [health, incidentWindow] = await Promise.all([
-      get(path + '/health-export'), get(path + '/incident-window?' + windowQuery),
+    const [health, incidentWindow, transition] = await Promise.all([
+      request(path + '/health-export'), request(path + '/incident-window?' + windowQuery),
+      transitionRequest && request('/api/v1/trust-settings/' + target + '/transitions', transitionRequest).then(report => {
+        assert.ok(report.evidence, 'The coordinator did not return signed transition evidence for ' + target + '/' + workflow);
+        return report.evidence;
+      }),
     ]);
     const window = verifyTrustExport(incidentWindow, incidentWindowKind, scope);
     assert.ok(window.workflow === workflow && window.from === from && window.to === to && window.includesEarlierSessions,
@@ -338,9 +353,9 @@ async function captureWorkflowPortfolio(input, roster, readEvidence) {
     const incidents = [];
     for (const incident of window.incidents) {
       const query = new URLSearchParams({ id: incident.id });
-      incidents.push(await get(path + '/incident-export?' + query));
+      incidents.push(await request(path + '/incident-export?' + query));
     }
-    return { ...entry, health, incidentWindow, incidents };
+    return { ...entry, health, incidentWindow, incidents, ...(transition && { transition }) };
   }));
   const packet = { ...header, workflows, ...(includeHandoffs && { includeResponseHandoffs: true }) };
   verifyWorkflowPortfolio(packet, Date.now(), { roster, requireEarlierSessions: true });
