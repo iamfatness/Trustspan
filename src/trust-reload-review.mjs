@@ -44,14 +44,48 @@ function runtimeCheckpoint(row, context, kind, previousDigest, replacementDigest
     ...(previous && { declaredPrevious: previous.declared }) };
 }
 
+function consumerOutcome(row, health, context, scope) {
+  const { loaded, exercised } = row.stages;
+  const { path, vantage, issuer, distribution, runtime } = row.rule;
+  const unverified = reason => ({ status: 'unverified', reason });
+  if (!['loaded', 'exercised'].every(stage => currentConsumerStage(row, stage, context))) {
+    return unverified('The replacement load and use evidence is stale at workflow verification');
+  }
+  const { operationSha256 } = exercised.event;
+  if (!operationSha256) return unverified('The replacement use receipt requires a signed operation reference');
+  const required = health.paths.find(item => item.path.id === path);
+  const check = required && pathChecks(required).find(item => (item.vantage ?? null) === vantage);
+  const { outcome } = check ?? {};
+  if (check?.operationSha256 !== operationSha256) return unverified('The signed workflow check refers to a different operation');
+  if (!check.evidence || check.trust !== 'accepted' || !(check.expiresAt > context.at) || outcome?.provenance !== 'application' ||
+      !outcome.evidence || !(outcome.expiresAt > context.at) || outcome.observedAt < loaded.event.stateAt ||
+      !['passed', 'failed'].includes(outcome.status) || (outcome.status === 'passed' && check.status !== 'healthy')) {
+    return unverified('The same operation requires a fresh passing signed application outcome under the replacement');
+  }
+  const { signer: probeSigner } = openSignedEnvelope(check.evidence, 'workflow-check', scope.trust.evidenceKeys);
+  const { signer: outcomeSigner } = openSignedEnvelope(outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
+  const consumerSigners = [issuer, distribution, runtime];
+  if (consumerSigners.includes(probeSigner) || consumerSigners.includes(outcomeSigner)) {
+    return unverified('Application and probe evidence require signers separate from the enrolled consumer evidence keys');
+  }
+  const proof = { operationSha256, assertion: outcome.assertion, observedAt: outcome.observedAt,
+    probeSha256: hash(check.evidence), outcomeSha256: hash(outcome.evidence), useSha256: hash(exercised.evidence) };
+  return { status: outcome.status, proof,
+    ...(outcome.status === 'failed' && { reason: 'The signed application outcome failed under the replacement' }) };
+}
+
 export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
+  const cohortOutcomes = plan?.schemaVersion === 2;
   requireShape(plan, ['schemaVersion', 'workflow', 'version', 'policy', 'consumer', 'previousDigest', 'replacementDigest',
-    ...(Object.hasOwn(plan, 'requireWorkflowOutcome') ? ['requireWorkflowOutcome'] : [])]);
+    ...(cohortOutcomes ? ['requireCohortOutcomes'] :
+      Object.hasOwn(plan, 'requireWorkflowOutcome') ? ['requireWorkflowOutcome'] : [])]);
   requireShape(evidence, ['before', 'after', 'beforeImpact', 'afterImpact',
     ...(Object.hasOwn(evidence, 'workflowHealth') ? ['workflowHealth'] : [])]);
   if (Object.hasOwn(plan, 'requireWorkflowOutcome')) assert.equal(typeof plan.requireWorkflowOutcome, 'boolean');
-  if (plan.requireWorkflowOutcome) assert.ok(evidence.workflowHealth, 'Supply signed workflow health for the operation that exercised the replacement');
-  assert.equal(plan.schemaVersion, 1);
+  assert.ok(plan.schemaVersion === 1 || cohortOutcomes, 'Unsupported reload review plan version');
+  if (cohortOutcomes) assert.equal(plan.requireCohortOutcomes, true, 'Version 2 reviews require signed cohort outcomes');
+  if (cohortOutcomes || plan.requireWorkflowOutcome) assert.ok(evidence.workflowHealth,
+    'Supply signed workflow health for the operation that exercised the replacement');
   for (const field of ['workflow', 'consumer']) assert.match(plan[field], identifier);
   for (const field of ['version', 'policy', 'previousDigest', 'replacementDigest']) assert.match(plan[field], sha256);
   assert.notEqual(plan.previousDigest, plan.replacementDigest, 'Select distinct previous and replacement digests');
@@ -76,17 +110,25 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
   const current = consumer(after, plan.consumer);
   assert.ok(previous && current, 'The selected consumer is missing from a signed checkpoint');
   assert.equal(previous.status, 'loaded-different-digest', 'The earlier checkpoint must show a distributed replacement awaiting load');
-  assert.equal(current.status, 'ready', 'The replacement must be issued, distributed, loaded and exercised');
+  if (!cohortOutcomes) assert.equal(current.status, 'ready', 'The replacement must be issued, distributed, loaded and exercised');
   for (const stage of ['issued', 'distributed']) {
     assert.equal(previous.stages[stage].event.digest, plan.replacementDigest);
+    assert.equal(current.stages[stage].event?.digest, plan.replacementDigest);
     assert.equal(previous.stages[stage].event.stateAt, current.stages[stage].event.stateAt,
       'The before and after reports describe different deliveries');
   }
   assert.equal(previous.stages.loaded.event.digest, plan.previousDigest);
-  for (const { event } of Object.values(current.stages)) assert.equal(event.digest, plan.replacementDigest);
   const { issued, distributed, loaded, exercised } = current.stages;
-  assert.ok(loaded.event.stateAt >= before.at && exercised.event.stateAt >= loaded.event.stateAt,
-    'Replacement load and use must follow the earlier checkpoint');
+  if (!cohortOutcomes) {
+    assert.equal(loaded.event.digest, plan.replacementDigest);
+    assert.equal(exercised.event.digest, plan.replacementDigest);
+  }
+  if (loaded.event?.digest === plan.replacementDigest) {
+    assert.ok(loaded.event.stateAt >= before.at, 'Replacement load must follow the earlier checkpoint');
+  }
+  if (loaded.event?.digest === plan.replacementDigest && exercised.event?.digest === plan.replacementDigest) {
+    assert.ok(exercised.event.stateAt >= loaded.event.stateAt, 'Replacement use must follow load');
+  }
 
   const kind = current.rule.store === 'certificate-pin' ? 'certificate' : 'consumer-digest';
   function verifyImpact(document, checkpoint) {
@@ -117,43 +159,34 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
   }
   const oldImpact = verifyImpact(evidence.beforeImpact, before);
   const newImpact = verifyImpact(evidence.afterImpact, after);
-  assert.ok(oldImpact.at <= loaded.event.stateAt, 'The earlier impact export must precede replacement load');
+  if (loaded.event?.digest === plan.replacementDigest) {
+    assert.ok(oldImpact.at <= loaded.event.stateAt, 'The earlier impact export must precede replacement load');
+  }
   assert.equal(consumerAssociation(previous, plan.previousDigest, { ...before, at: oldImpact.at }, kind)?.observed, true,
     'The previous digest must still be observed before reload');
-  assert.ok(!consumerAssociation(current, plan.previousDigest, { ...after, at: newImpact.at }, kind)?.observed,
+  if (!cohortOutcomes) assert.ok(!consumerAssociation(current, plan.previousDigest, { ...after, at: newImpact.at }, kind)?.observed,
     'The previous digest is still observed after reload');
 
   let workflowOutcome;
+  let health;
   if (Object.hasOwn(evidence, 'workflowHealth')) {
-    const health = open(evidence.workflowHealth, 'workflow-health');
+    health = open(evidence.workflowHealth, 'workflow-health');
     for (const field of ['workflow', 'version', 'policy', 'since', 'maxAgeSeconds']) {
       assert.equal(health[field], after[field], 'Workflow health belongs to another reload scope or monitoring session');
     }
     assert.ok(health.at >= after.at, 'Capture signed workflow health after the replacement use checkpoint');
-    const at = health.at > newImpact.at ? health.at : newImpact.at;
-    const context = { ...after, at };
-    assert.ok(['loaded', 'exercised'].every(stage => currentConsumerStage(current, stage, context)),
-      'The replacement load and use evidence is stale at workflow verification');
-    const { operationSha256 } = exercised.event;
-    assert.ok(operationSha256, 'The replacement use receipt requires a signed operation reference');
-    const path = health.paths.find(item => item.path.id === current.rule.path);
-    const check = path && pathChecks(path).find(item => (item.vantage ?? null) === current.rule.vantage);
-    assert.equal(check?.operationSha256, operationSha256, 'The signed workflow check refers to a different operation');
-    assert.ok(check.evidence && check.status === 'healthy' && check.trust === 'accepted' && check.expiresAt > at &&
-      check.outcome?.status === 'passed' && check.outcome.provenance === 'application' &&
-      check.outcome.evidence && check.outcome.expiresAt > at && check.outcome.observedAt >= loaded.event.stateAt,
-    'The same operation requires a fresh passing signed application outcome under the replacement');
-    const { signer: probeSigner } = openSignedEnvelope(check.evidence, 'workflow-check', scope.trust.evidenceKeys);
-    const { signer: outcomeSigner } = openSignedEnvelope(check.outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
-    const consumerSigners = new Set([current.rule.issuer, current.rule.distribution, current.rule.runtime]);
-    assert.ok(!consumerSigners.has(probeSigner) && !consumerSigners.has(outcomeSigner),
-      'Application and probe evidence require signers separate from the enrolled consumer evidence keys');
-    workflowOutcome = { operationSha256, assertion: check.outcome.assertion, observedAt: check.outcome.observedAt,
-      probeSha256: hash(check.evidence), outcomeSha256: hash(check.outcome.evidence), useSha256: hash(exercised.evidence) };
+    if (!cohortOutcomes) {
+      const context = { ...after, at: health.at > newImpact.at ? health.at : newImpact.at };
+      const result = consumerOutcome(current, health, context, scope);
+      assert.ok(result.status === 'passed', result.reason);
+      workflowOutcome = result.proof;
+    }
   }
 
   const beforeContext = { ...before, at: oldImpact.at };
   const afterContext = { ...after, at: newImpact.at };
+  const assessedAt = cohortOutcomes && health.at > newImpact.at ? health.at : newImpact.at;
+  const assessmentContext = { ...after, at: assessedAt };
   const afterById = new Map(after.consumers.map(row => [row.rule.id, row]));
   const location = (path, observer) => JSON.stringify([path, observer ?? null]);
   const supportGroups = new Map([...oldImpact.matches, ...newImpact.matches].map(match =>
@@ -163,20 +196,32 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
     consumerAssociation(afterById.get(row.rule.id), plan.previousDigest, afterContext, kind))
     .map(row => {
       const { id, path, vantage, store, refresh } = row.rule;
+      const currentRow = afterById.get(id);
+      const checkpoint = runtimeCheckpoint(currentRow, assessmentContext, kind, plan.previousDigest, plan.replacementDigest);
+      if (cohortOutcomes) {
+        checkpoint.applicationOutcome = checkpoint.status !== 'replacement-verified' ?
+          { status: 'unverified', reason: 'The replacement needs current load and use evidence' } :
+          health.requiredOutcomes?.[path] ? consumerOutcome(currentRow, health, assessmentContext, scope) :
+            { status: 'not-enrolled', reason: 'The consumer path has no enrolled application outcome' };
+      }
       return { id, path, observer: vantage, store, refresh, supportGroup: supportGroups.get(location(path, vantage)) ?? null,
         before: runtimeCheckpoint(row, beforeContext, kind, plan.previousDigest, plan.replacementDigest),
-        after: runtimeCheckpoint(afterById.get(id), afterContext, kind, plan.previousDigest, plan.replacementDigest) };
+        after: checkpoint };
     });
+  const ready = consumerProgress.every(row => row.after.status === 'replacement-verified' &&
+    (!cohortOutcomes || row.after.applicationOutcome.status === 'passed'));
   const lag = (start, end) => Date.parse(end.event.stateAt) - Date.parse(start.event.stateAt);
+  const timing = cohortOutcomes ? consumerProgress.find(row => row.id === plan.consumer).after.replacementTiming :
+    { distributionMs: lag(issued, distributed), reloadMs: lag(distributed, loaded), firstUseMs: lag(loaded, exercised) };
   return { targetSha256: scope.selected.targetSha256, environment: scope.selected.environment,
     workflow: plan.workflow, version: plan.version, policy: plan.policy, consumer: plan.consumer,
     path: current.rule.path, observer: current.rule.vantage, freshnessSeconds: after.maxAgeSeconds,
     previousDigest: plan.previousDigest, replacementDigest: plan.replacementDigest,
-    distributionMs: lag(issued, distributed), reloadMs: lag(distributed, loaded), firstUseMs: lag(loaded, exercised),
-    ...(workflowOutcome && { workflowOutcome }),
+    distributionMs: timing.distributionMs, reloadMs: timing.reloadMs, firstUseMs: timing.firstUseMs,
+    ...(workflowOutcome && { workflowOutcome }), ...(cohortOutcomes && { assessedAt }),
     impactRevision: { before: oldImpact.revision, after: newImpact.revision },
     consumerProgress,
-    consumerReadiness: consumerProgress.every(row => row.after.status === 'replacement-verified') ? 'verified' : 'held',
+    consumerReadiness: ready ? 'verified' : 'held',
     remainingImpact: newImpact.matches.map(({ path, vantage, owner, confidence, consumerAssociations = [] }) => ({
       path: path.id, observer: vantage ?? null, supportGroup: owner?.id ?? null, confidence,
       consumers: consumerAssociations.map(({ id, load, use }) => ({ id, load, use })),
@@ -192,10 +237,13 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       (flag === undefined || flag === '--workflow-health' && health),
     'Usage: node src/trust-reload-review.mjs reload-plan.json verification.json before.json after.json before-impact.json after-impact.json [--workflow-health health.json]');
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
-    console.log(JSON.stringify(verifyReloadReview(read(plan), {
+    const reviewPlan = read(plan);
+    const result = verifyReloadReview(reviewPlan, {
       before: read(before), after: read(after), beforeImpact: read(beforeImpact), afterImpact: read(afterImpact),
       ...(health && { workflowHealth: read(health) }),
-    }, verificationScope(read(verification)))));
+    }, verificationScope(read(verification)));
+    console.log(JSON.stringify(result));
+    if (reviewPlan.schemaVersion === 2 && result.consumerReadiness === 'held') process.exitCode = 1;
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;
