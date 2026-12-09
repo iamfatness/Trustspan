@@ -7,7 +7,7 @@ import { openTransitionApproval, rolloutTransitionBlocker, rolloutTransitionWind
 import { transitionReport } from './trust-transitions.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, RotationApprovals, rotationExposures,
   rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
-import { completionReceiptHold } from './trust-wave-hold.mjs';
+import { completionConsumerOutcomeHold, completionReceiptHold } from './trust-wave-hold.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const parsed = row => row ? JSON.parse(row.document) : null;
@@ -575,18 +575,21 @@ export class TrustRollouts {
         assert.ok(!dispatches || dispatches.every(Boolean), 'Signed dispatch evidence is missing for a verified wave');
         if (plan.emergency) {
           rotationLive = plan.waves.map((wave, index) => this.#waveProof(plan, wave, 'live', histories[index].timeline.at(-1).at, now, includeEvidence));
-          const blockedOutcome = rotationLive.map(proof => this.#consumerOutcomeBlocker(plan, proof)).find(Boolean);
+          const blockedOutcome = plan.requireConsumerOutcomes && completionConsumerOutcomeHold(rotationLive, target => this.trust.scope(target));
           retired = !blockedOutcome && rotationLive.every((proof, index) => compliantRotationLive(proof, plan.waves[index].rotation));
           if (retired) status = 'verified';
-          else blockedReason = blockedOutcome ?? 'Fresh replacement and retired-identity rejection are required in every wave target';
+          else {
+            blockedReason = blockedOutcome?.reason ?? 'Fresh replacement and retired-identity rejection are required in every wave target';
+            if (blockedOutcome) status = 'held';
+          }
         } else if (plan.waves[0].workflowBinding) {
           waveLive = plan.waves.map((wave, index) => this.#waveProof(plan, wave, 'live', histories[index].timeline.at(-1).at, now, includeEvidence));
           const blocked = waveLive.find((proof, index) => !compliantRotationLive(proof, plan.waves[index].workflowBinding));
-          const blockedOutcome = waveLive.map(proof => this.#consumerOutcomeBlocker(plan, proof)).find(Boolean);
+          const blockedOutcome = plan.requireConsumerOutcomes && completionConsumerOutcomeHold(waveLive, target => this.trust.scope(target));
           const blockedTransition = waveLive.map(proof => this.#transitionBlocker(plan, proof)).find(Boolean);
           if (blocked || blockedOutcome || blockedTransition) {
-            blockedReason = blockedOutcome ?? (blocked ? 'Fresh post-cutover evidence is required in ' + blocked.target : blockedTransition);
-            if (!blocked && !blockedOutcome) status = 'held';
+            blockedReason = blockedOutcome?.reason ?? (blocked ? 'Fresh post-cutover evidence is required in ' + blocked.target : blockedTransition);
+            if (blockedOutcome || !blocked) status = 'held';
           } else {
             retired = plan.retiredIdentity !== null;
             status = 'verified';

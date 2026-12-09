@@ -603,6 +603,18 @@ try {
   checkout(west, 'rehearsal');
   apply(west);
   assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover/);
+  const emergencyOutcomeHolds = {};
+  for (const [name, result, expected] of [['missing', null, 'unverified'], ['failed', 'failed', 'failed']]) {
+    checkout(west, 'live', { result });
+    assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover/);
+    const { evidence, review } = rollouts.reviewEvidence(plan.id, operator, now);
+    assert.equal(review.status, 'held');
+    assert.equal(review.hold.gate, 'completion');
+    assert.equal(review.hold.criterion, 'consumer-outcome');
+    assert.equal(review.hold.target, west.id);
+    assert.equal(review.hold.unresolvedConsumers[0].applicationOutcome, expected);
+    emergencyOutcomeHolds[name] = evidence;
+  }
   checkoutWithEarlyReceipt(west, 'live', 'application');
   assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover/);
   emergencyReceiptTiming.completion = exportConsumerReceiptHold(plan, scopes, 'completion', west, west, 'application-receipt-outside-window');
@@ -643,7 +655,7 @@ try {
       expected: 'Hold the next wave until required paths verify replacement use and reject the retired identity.',
       verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory source-commit --require-signed-cbom --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch' },
     verification: fixture.map(ctx => ctx.config), before, graphProof, held, expiredException, interveningHold, response, completed, after,
-    consumerReceiptTiming: { emergency: emergencyReceiptTiming },
+    consumerReceiptTiming: { emergency: emergencyReceiptTiming }, emergencyOutcomeHolds,
   };
   const { payload: mismatchedCbom } = openSignedEnvelope(after[0].cbom, 'trust-cbom', [east.scope.coordinator]);
   const certificate = mismatchedCbom.bom.components.find(item =>
@@ -776,8 +788,22 @@ try {
   checkout(west, 'live');
   checkout(west, 'live', { correlate: false });
   assert.throws(() => rollouts.complete(planned.id, operator, now), /Fresh post-cutover/);
-  const unrelatedOperation = rollouts.export(planned.id, operator, now);
+  const { evidence: unrelatedOperation, review: wrongOrder } = rollouts.reviewEvidence(planned.id, operator, now);
+  assert.equal(wrongOrder.status, 'held');
+  assert.equal(wrongOrder.hold.gate, 'completion');
+  assert.equal(wrongOrder.hold.criterion, 'consumer-outcome');
+  assert.equal(wrongOrder.hold.destination, west.id);
+  const [affected] = wrongOrder.hold.unresolvedConsumers;
+  assert.equal(affected.consumer, west.names[0]);
+  assert.equal(affected.path, west.path);
+  assert.equal(affected.supportGroup.id, 'platform');
+  assert.match(affected.reason, /different operation/);
   const forgedCompletion = openSignedEnvelope(unrelatedOperation, 'trust-rollout', [east.scope.coordinator]).payload;
+  const legacyHold = seal({ ...forgedCompletion, status: 'awaiting-final-evidence' }, east.scope.privateKey);
+  assert.deepEqual(verifyTrustExport(legacyHold, 'trust-rollout', east.scope, scopes, now).hold, wrongOrder.hold);
+  const forgedReason = seal({ ...forgedCompletion, blockedReason: 'The replacement is still loading' }, east.scope.privateKey);
+  assert.throws(() => verifyTrustExport(forgedReason, 'trust-rollout', east.scope, scopes, now),
+    /Completion outcome hold differs from signed live evidence/);
   forgedCompletion.status = 'verified';
   forgedCompletion.retired = true;
   assert.throws(() => verifyTrustExport(seal(forgedCompletion, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),

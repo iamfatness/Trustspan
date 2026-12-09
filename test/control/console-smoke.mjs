@@ -3233,7 +3233,7 @@ try {
       reason: 'The signed workflow check refers to a different operation',
       pairs: [{ path: eastWorkflow.paths[0].id, observer: 'east-client', status: 'verified', supportGroup: { id: 'payments', name: 'Payments' } }],
       unresolvedConsumers: [{ consumer: 'checkout-bundle', vantage: 'east-client', status: 'application-outcome-unverified',
-        supportGroup: { id: 'payments', name: 'Payments' }, receiptHold: { operationSha256: hash('signed order'), probeReceivedAt: null } }],
+        applicationOutcome: 'unverified', supportGroup: { id: 'payments', name: 'Payments' }, receiptHold: { operationSha256: hash('signed order'), probeReceivedAt: null } }],
     };
     return route.fulfill({ json: { evidence: signedRollout, review: { status: 'held', workflow: 'checkout', at: rolloutCheckpointAt,
       hold: { ...proof, gate: 'promotion', destination: westTarget, target: selected.targetId },

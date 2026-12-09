@@ -109,6 +109,19 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
   assert.equal(intervening.retired, false);
   assert.equal(intervening.rotationLive[0].consumerProof.find(row => row.rule.id === reload).status, 'loaded-different-digest');
   assert.equal(completed.retired, true);
+  if (report.emergencyOutcomeHolds) {
+    for (const [name, outcome] of [['missing', 'unverified'], ['failed', 'failed']]) {
+      const { rollout, result } = verifiedRollout(report.emergencyOutcomeHolds[name]);
+      assert.equal(rollout.id, completed.id);
+      assert.ok(intervening.at < rollout.at && rollout.at < completed.at);
+      assert.equal(result.status, 'held');
+      assert.equal(result.hold.gate, 'completion');
+      assert.equal(result.hold.criterion, 'consumer-outcome');
+      assert.equal(result.hold.target, manifest.targets[1]);
+      assert.ok(result.hold.unresolvedConsumers.length &&
+        result.hold.unresolvedConsumers.every(row => row.applicationOutcome === outcome));
+    }
+  }
   if (requireEmergencyDispatch) assert.ok(report.expiredException, 'Current package requires an expired emergency exception checkpoint');
   if (report.expiredException) {
     const expired = verifiedRollout(report.expiredException);
@@ -276,7 +289,11 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
       const held = verifiedRollout(unrelatedOperation);
       assert.equal(held.rollout.id, final.rollout.id);
       assert.ok(cutover.rollout.at < held.rollout.at && held.rollout.at < final.rollout.at);
-      assert.equal(held.result.status, 'awaiting-final-evidence');
+      assert.ok(['held', 'awaiting-final-evidence'].includes(held.result.status));
+      assert.equal(held.result.hold.gate, 'completion');
+      assert.equal(held.result.hold.criterion, 'consumer-outcome');
+      assert.equal(held.result.hold.target, manifest.targets[1]);
+      assert.ok(held.result.hold.unresolvedConsumers.every(row => row.applicationOutcome === 'unverified'));
       const west = held.rollout.waveLive[1];
       const measurements = verifyRetirementMetrics(unrelatedOperation, first, scopes);
       assert.equal(measurements.retirementVerified, false);
@@ -463,6 +480,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
   return { scenario: report.scenario, targets: manifest.targets, retirementVerified: true, externalGapRecorded: true,
     ...(requireRetirementReceiptTiming && { retirementReceiptTimingVerified: true }),
     ...(report.consumerReceiptTiming && { consumerReceiptChronologyVerified: true }),
+    ...(report.emergencyOutcomeHolds && { emergencyCompletionOutcomeHoldsVerified: true }),
     signedInventoriesVerified: report.schemaVersion === 2 ? report.before.length + report.after.length : 0,
     ...(report.expiredException && { emergencyWaveDispatchesVerified: manifest.targets.length, expiredExceptionWithdrawalVerified: true }),
     ...(report.plannedRollout && { plannedWaveTargetsVerified: manifest.targets.length }),
