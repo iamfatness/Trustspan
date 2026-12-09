@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createServer } from 'node:https';
-import { seal } from '../../src/operator-evidence.mjs';
+import { digest, seal } from '../../src/operator-evidence.mjs';
 import { hash, sha256 } from '../../src/release-state.mjs';
-import { incidentBackupRouteId } from '../../src/trust-notification-status.mjs';
+import { incidentBackupRouteId, incidentDestinationFingerprint } from '../../src/trust-notification-status.mjs';
 
 const [jwksFile, certificateFile, serverKeyFile, receiptKeyFile, port = '8443', ...extra] = process.argv.slice(2);
 assert.ok(jwksFile && certificateFile && serverKeyFile && receiptKeyFile && !extra.length, 'Supply the test receiver files');
@@ -15,6 +16,8 @@ if (sourceRevision) {
   assert.match(receiverPod, /^[a-f0-9-]{36}$/);
 }
 const receiptKey = readFileSync(receiptKeyFile);
+const serverCertificate = readFileSync(certificateFile);
+const tlsCertificateSha256 = digest(new X509Certificate(serverCertificate).raw);
 const identityStage = process.env.TRUSTSPAN_IDENTITY_STAGE ?? 'initial';
 assert.ok(['initial', 'overlap', 'retired'].includes(identityStage));
 const jwks = readFileSync(identityStage === 'initial' ? jwksFile : join(dirname(jwksFile), 'jwks-' + identityStage + '.json'));
@@ -41,7 +44,7 @@ function json(response, data) {
   response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(data));
 }
 
-createServer({ cert: readFileSync(certificateFile), key: readFileSync(serverKeyFile) }, async (request, response) => {
+createServer({ cert: serverCertificate, key: readFileSync(serverKeyFile) }, async (request, response) => {
   if (request.method === 'GET' && request.url === '/jwks.json') {
     response.writeHead(200, { 'content-type': 'application/json' }).end(jwks);
     return;
@@ -87,6 +90,25 @@ createServer({ cert: readFileSync(certificateFile), key: readFileSync(serverKeyF
     const event = await readBody(request);
     assert.equal(event.target, 'fixture');
     assert.equal(event.workflow, 'checkout');
+    if (event.kind === 'trust-risk-recommendation') {
+      assert.ok(successor && ownershipChanged);
+      assert.deepEqual(event.recipients, [routing.successorGroup]);
+      assert.equal(event.advisory.id, 'staging-ec-leaf');
+      assert.match(event.id, sha256);
+      const deliveryId = hash({ event: event.id, destination: 'webhook:stage-on-call' });
+      assert.equal(request.headers['idempotency-key'], deliveryId);
+      if (accepted.has(deliveryId)) return response.writeHead(204).end();
+      const status = deferred.has(deliveryId) ? 204 : 503;
+      if (status === 204) accepted.add(deliveryId);
+      else deferred.add(deliveryId);
+      const endpointSha256 = incidentDestinationFingerprint('https://' + request.headers.host + request.url);
+      console.log(JSON.stringify(seal({ schemaVersion: 1, kind: 'staging-advisory-dispatch-receipt', sourceRevision, receiverPod,
+        target: event.target, workflow: event.workflow, notification: event.id, advisorySha256: hash(event.advisory),
+        workflowRevision: event.workflowRevision, policy: event.policy, monitoringSince: event.monitoringSince,
+        route: 'stage-on-call', group: routing.successorGroup, endpointSha256, tlsCertificateSha256, deliveryId,
+        httpStatus: status, at: new Date().toISOString() }, receiptKey)));
+      return response.writeHead(status).end();
+    }
     assert.ok(['trust-incident-opened', 'trust-incident-recovered', 'trust-incident-reassigned'].includes(event.kind));
     assert.match(event.id, sha256);
     const handoff = event.kind === 'trust-incident-reassigned';

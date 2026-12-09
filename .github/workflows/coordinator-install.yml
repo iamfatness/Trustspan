@@ -27,6 +27,7 @@ jobs:
       - name: Verify HTTPS identity, incident routing, and adapter expiry on the Helm install
         env:
           TRUSTSPAN_ROUTING_EVIDENCE: ${{ runner.temp }}/staging-incident-routing.json
+          TRUSTSPAN_ADVISORY_EVIDENCE: ${{ runner.temp }}/staging-advisory-dispatch.json
           TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE: ${{ runner.temp }}/installed-adapter-lifecycle
           TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE: ${{ runner.temp }}/installed-identity-rotation.json
           TRUSTSPAN_FAILED_UPGRADE_EVIDENCE: ${{ runner.temp }}/installed-failed-upgrade.json
@@ -37,10 +38,16 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           bash test/coordinator-install.sh "$RUNNER_TEMP/trustspan-install"
           node test/control/staging-incident-routing.mjs verify "$TRUSTSPAN_ROUTING_EVIDENCE" "$GITHUB_SHA" --require-pending-response
+          node test/control/staging-advisory-dispatch.mjs verify "$TRUSTSPAN_ADVISORY_EVIDENCE" "$GITHUB_SHA"
           node test/control/staging-identity-rotation.mjs verify "$TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE" "$GITHUB_SHA"
           node test/control/coordinator-upgrade.mjs verify-rollback "$TRUSTSPAN_FAILED_UPGRADE_EVIDENCE" "$GITHUB_SHA"
           node test/control/staging-monitoring-restore.mjs verify-footprint "$TRUSTSPAN_PVC_RESTORE_EVIDENCE" "$GITHUB_SHA"
           node test/control/staging-transition-outcome.mjs verify "$TRUSTSPAN_TRANSITION_EVIDENCE" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-advisory-dispatch
+          path: ${{ runner.temp }}/staging-advisory-dispatch.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-staging-transition-outcome

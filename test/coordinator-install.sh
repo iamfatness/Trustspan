@@ -245,6 +245,18 @@ if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
   fi
 fi
 
+if [[ -n "${TRUSTSPAN_ADVISORY_EVIDENCE:-}" ]]; then
+  test -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}"
+  (
+    "${kube[@]}" port-forward --address 127.0.0.1 service/issuer 28793:443 > "$state/advisory-forward.log" 2>&1 &
+    advisory_forward=$!
+    trap 'kill "$advisory_forward" 2>/dev/null || true; wait "$advisory_forward" 2>/dev/null || true' EXIT
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-advisory-dispatch.mjs capture "$state"
+  )
+  "${kube[@]}" logs deployment/issuer > "$state/advisory-receiver-receipts.jsonl"
+  node test/control/staging-advisory-dispatch.mjs assemble "$state" "$GITHUB_SHA" > "$TRUSTSPAN_ADVISORY_EVIDENCE"
+fi
+
 if [[ -n "${TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE:-}" ]]; then
   identity_drill() {
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-identity-rotation.mjs "$1" "$state" "$GITHUB_SHA"
