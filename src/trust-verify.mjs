@@ -854,6 +854,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(consumerReceiptTimingRequired === true && requireConsumerOutcomes === true,
       'Consumer receipt timing requires a rollout outcome gate');
   }
+  if (Object.hasOwn(payload, 'completionReceiptScan')) {
+    assert.ok(requireConsumerOutcomes && payload.completionReceiptScan === 'all-consumers', 'Invalid completion receipt scan');
+  }
   if (probeReceiptTimingRequired !== undefined) assert.equal(probeReceiptTimingRequired, true, 'Invalid rollout probe receipt requirement');
   if (requireLatestTransition !== undefined) {
     assert.ok(requireLatestTransition === true && scopedWaves && !payload.emergency && payload.dispatchApprovalRequired === true,
@@ -1281,7 +1284,12 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     const recorded = new Set();
     for (const document of payload.completionHolds) {
       const { payload: entry } = openSignedEnvelope(document, 'trust-rollout-completion-hold', [scope.coordinator]);
-      requireShape(entry, ['schemaVersion', 'kind', 'rollout', 'at', 'actor', 'waves', 'release', 'proposalSha256', 'criterion', 'reason', 'proof']);
+      requireShape(entry, ['schemaVersion', 'kind', 'rollout', 'at', 'actor', 'waves', 'release', 'proposalSha256', 'criterion', 'reason', 'proof',
+        ...(Object.hasOwn(entry, 'completionReceiptScan') ? ['completionReceiptScan'] : [])]);
+      if (Object.hasOwn(entry, 'completionReceiptScan')) {
+        assert.equal(entry.completionReceiptScan, 'all-consumers', 'Invalid recorded completion receipt scan');
+        assert.equal(entry.completionReceiptScan, payload.completionReceiptScan, 'Recorded completion receipt scan differs from the rollout');
+      }
       assert.equal(entry.schemaVersion, 1);
       assert.equal(entry.rollout, payload.id);
       assert.match(entry.actor, identifier);
@@ -1304,7 +1312,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       assert.equal(entry.proposalSha256, wave.proposalSha256, 'Recorded completion hold belongs to a different proposal');
       const transitionReason = verifyWaveProof(entry.proof, wave, entry.at, 'live', verifiedAt.get(entry.release));
       const scopeForTarget = target => waveScopes.get(target);
-      const hold = completionReceiptHold([entry.proof], scopeForTarget) ??
+      const hold = completionReceiptHold([entry.proof], scopeForTarget, { scanAllConsumers: entry.completionReceiptScan === 'all-consumers' }) ??
         (requireConsumerOutcomes ? completionConsumerOutcomeHold([entry.proof], scopeForTarget) : null) ??
         (transitionReason && compliantRotationLive(entry.proof, wave.workflowBinding) &&
           { criterion: 'latest-transition', reason: transitionReason });
@@ -1325,7 +1333,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   function verifyCompletionHold(proofs = []) {
     if (!released.every(release => release.status === 'verified')) return;
     const scopeForTarget = target => waveScopes.get(target);
-    const receiptHold = completionReceiptHold(proofs, scopeForTarget);
+    const receiptHold = completionReceiptHold(proofs, scopeForTarget, { scanAllConsumers: payload.completionReceiptScan === 'all-consumers' });
     if (receiptHold) {
       assert.equal(payload.status, 'held', 'Completion requires eligible probe and consumer receipt times');
       assert.equal(payload.blockedReason, receiptHold.reason, 'Completion receipt hold differs from signed live evidence');

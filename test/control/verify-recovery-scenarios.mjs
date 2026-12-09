@@ -414,6 +414,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
       assert.equal(hold.criterion, 'latest-transition');
     }
   }
+  let mixedConsumerCompletionHoldVerified = false;
   if (requireConsumerReceiptChronology) assert.ok(report.consumerReceiptTiming, 'Current package requires signed consumer receipt chronology holds');
   if (report.consumerReceiptTiming) {
     for (const type of ['planned', 'emergency']) {
@@ -451,6 +452,16 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
           .find(row => (row.vantage ?? null) === issue.vantage);
         assert.equal(check.operationSha256, issue.receiptHold.operationSha256);
         assert.equal(check.outcome.status, 'passed');
+        if (type === 'planned' && gate === 'completion' && rollout.completionReceiptScan === 'all-consumers') {
+          const [wrongOrder, receipt] = result.hold.unresolvedConsumers;
+          assert.equal(wrongOrder.consumer, 'west-runtime');
+          assert.match(wrongOrder.reason, /different operation/);
+          assert.equal(receipt.consumer, 'west-signer');
+          assert.equal(receipt, issue);
+          assert.match(result.hold.reason, /west-signer.*probe receipt falls outside/);
+          assert.deepEqual(completion.result.completionHoldHistory.at(-1), result.completionHoldHistory.at(-1));
+          mixedConsumerCompletionHoldVerified = true;
+        }
         if (gate === 'dispatch') {
           const recorded = result.dispatchHoldHistory.find(item => item.reason === result.hold.reason &&
             item.operationId === rollout.queuedWithdrawal.operationId);
@@ -511,6 +522,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     ...(requireRetirementReceiptTiming && { retirementReceiptTimingVerified: true }),
     ...(requireRecordedCompletionHolds && { recordedCompletionHoldsVerified: true }),
     ...(report.consumerReceiptTiming && { consumerReceiptChronologyVerified: true }),
+    ...(mixedConsumerCompletionHoldVerified && { mixedConsumerCompletionHoldVerified }),
     ...(report.emergencyOutcomeHolds && { emergencyCompletionOutcomeHoldsVerified: true }),
     signedInventoriesVerified: report.schemaVersion === 2 ? report.before.length + report.after.length : 0,
     ...(report.expiredException && { emergencyWaveDispatchesVerified: manifest.targets.length, expiredExceptionWithdrawalVerified: true }),

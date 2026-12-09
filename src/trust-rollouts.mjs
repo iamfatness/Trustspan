@@ -629,6 +629,7 @@ export class TrustRollouts {
       }
     }
     const result = { ...plan, waves, status, blockedReason, retired, ...(monitoringSince && { monitoringSince }),
+      ...(plan.requireConsumerOutcomes && { completionReceiptScan: 'all-consumers' }),
       ...(pendingDispatch && { queuedWithdrawal: { release: waves[next].id, operationId: histories[next].state.intent.operationId } }), ...(consumerReadiness && { consumerReadiness }),
       ...(rotationLive && { rotationLive }), ...(waveLive && includeEvidence && { waveLive }) };
     if (plan.emergency) {
@@ -711,7 +712,8 @@ export class TrustRollouts {
     const { proof, criterion, reason } = hold;
     const waves = plan.waves.map(wave => ({ release: wave.id, sequence: this.store.read(wave.id).timeline.at(-1).sequence }));
     const entry = { schemaVersion: 1, kind: 'trust-rollout-completion-hold', rollout: plan.id, at: proof.at,
-      actor, waves, release: wave.id, proposalSha256: wave.proposalSha256, criterion, reason, proof };
+      actor, waves, release: wave.id, proposalSha256: wave.proposalSha256, criterion, reason, proof,
+      ...(current.completionReceiptScan && { completionReceiptScan: current.completionReceiptScan }) };
     const document = seal(entry, this.trust.scope(plan.target).privateKey);
     this.db.prepare('INSERT OR IGNORE INTO trust_rollout_completion_holds VALUES (?,?,?,?)')
       .run(plan.id, completionHoldId(entry), entry.at, JSON.stringify(document));
