@@ -3239,8 +3239,8 @@ try {
   const archivePath = hash({ from: archiveCall.from.ref, to: archive.ref });
   const ingestArchivePath = async (version, coverage) => {
     const submission = signAdapterSnapshot({ ...qualificationSnapshot, version, observedAt: new Date().toISOString(), coverage, edges: [archiveCall] });
-    const bundle = await submitAdapterSnapshot(submission);
-    assert.equal(verifyGraphSourceIngestion(bundle, verifying).disposition, 'applied');
+    const result = await read(collectorAccess, adapterEndpoint, submission);
+    assert.equal(verifyGraphSourceIngestion({ ...result, submission }, verifying).disposition, 'applied');
   };
   const operatorWorkflow = async () => (await api('')).workflows.find(item => item.id === partnerWorkflowId);
   const queryArchiveScope = async () => {

@@ -3448,7 +3448,43 @@ try {
   await riskSection.getByRole('button', { name: 'Download signed notification evidence' }).click();
   assert.match((await earlierDownload).suggestedFilename(), /^risk-notification-.*\.json$/);
   assert.ok(reviewed && notified);
-  console.log('Chrome verified trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
+
+  const adapterVersion = await fetch(graphUrl, { headers: { authorization: 'Bearer ' + roles.operator } })
+    .then(response => response.json());
+  const adapterEndpoint = base + '/api/v1/trust-workflows/' + selected.targetId + '/checkout/graph-source';
+  const adapterArchive = { kind: 'service', ref: 'settlement-archive', name: 'Settlement archive' };
+  const adapterCall = { from: checkoutGraph, to: adapterArchive, relation: 'calls' };
+  const optionalPathId = hash({ from: checkoutGraph.ref, to: adapterArchive.ref });
+  const refreshAdapterCall = async version => {
+    const snapshot = signGraphSnapshot({ ...adapterSnapshot, version, observedAt: new Date().toISOString(),
+      edges: [...adapterSnapshot.edges, adapterCall] }, graphObserver.privateKey);
+    const response = await fetch(adapterEndpoint, { method: 'POST',
+      headers: { authorization: 'Bearer ' + roles.collector, 'content-type': 'application/json' }, body: JSON.stringify(snapshot) });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).disposition, 'applied');
+  };
+  await refreshAdapterCall(adapterVersion.version);
+  await openView(page, 'Trust health');
+  await page.locator('summary').getByText('Checkout', { exact: true }).click();
+  const reviewPath = page.getByRole('checkbox', { name: 'Review as optional · Checkout gateway → Settlement archive' });
+  await reviewPath.waitFor();
+  assert.equal(await reviewPath.isChecked(), false);
+  await reviewPath.check();
+  const reviewedPathResponse = confirmPaths();
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  const reviewedPathResult = await reviewedPathResponse;
+  const reviewedPath = await reviewedPathResult.json();
+  assert.equal(reviewedPathResult.status(), 200, reviewedPath.error);
+  assert.notEqual(reviewedPath.version, adapterVersion.version);
+  assert.deepEqual(reviewedPath.reviewedGraphPaths, [optionalPathId]);
+  assert.ok(!reviewedPath.paths.some(path => path.id === optionalPathId));
+  await refreshAdapterCall(reviewedPath.version);
+  await page.locator('#refresh-trust-health').click();
+  const reviewStatus = page.getByText('Checkout gateway → Settlement archive · Reviewed as optional', { exact: true });
+  await reviewStatus.waitFor({ state: 'attached' });
+  assert.equal(await reviewPath.count(), 0);
+
+  console.log('Chrome verified optional adapter path review, trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();
   server.kill();
