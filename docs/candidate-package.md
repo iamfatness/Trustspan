@@ -357,6 +357,8 @@ The `trustspan-staging-vault-renewal` artifact covers the packaged coordinator a
 node test/control/verify-staging-vault-renewal.mjs staging-vault-renewal.json "$(cat SOURCE_COMMIT)"
 ```
 
+The drill also restarts the coordinator while the second acknowledgment is pending, using the same SQLite database and key configuration. The restarted coordinator retains the job, the exact issuer result and the application hold. Retrying the same action leaves the Vault serial inventory unchanged. Offline review compares the retained client checks and verifies that issuance added exactly one serial and the retry added none. [Scheduled renewal exit criteria](certificate-deployment-plan.md#delivery-sequence)
+
 ## Measure emergency retirement offline
 
 Use the signed rollout export and the trusted verification configuration for each target. Pass the coordinator that signed the rollout first.
