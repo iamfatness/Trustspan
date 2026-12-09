@@ -640,8 +640,13 @@ extendedKeyUsage = serverAuth
   aheadProbe.observedAt = new Date(Date.parse(completedPayload.at) + 1000).toISOString();
   check.observedAt = aheadProbe.observedAt;
   check.evidence = seal(aheadProbe, probeKey.privateKey);
-  const clockSkewed = seal({ ...completedPayload, issuerEvidence: seal(aheadClock, coordinator.privateKey) }, coordinator.privateKey);
-  const skewedTiming = verifyTrustExport(clockSkewed, 'certificate-renewal-completion', scope).timing;
+  const clockSkewed = () => seal({ ...completedPayload, issuerEvidence: seal(aheadClock, coordinator.privateKey) }, coordinator.privateKey);
+  assert.throws(() => verifyTrustExport(clockSkewed(), 'certificate-renewal-completion', scope),
+    /Probe observation is after the workflow evidence cutoff/);
+  // Legacy issuer proofs could carry clock skew without recording receipt timing.
+  delete aheadClock.observations[0].probeReceiptCutoff;
+  delete check.probeReceivedAt;
+  const skewedTiming = verifyTrustExport(clockSkewed(), 'certificate-renewal-completion', scope).timing;
   assert.equal(skewedTiming.issuerToFirstRetainedProbeMs, null);
   assert.equal(skewedTiming.issuerToLatestRequiredEvidenceMs, null);
   assert.equal(skewedTiming.issuerToScheduleAdvancementMs, timing.issuerToScheduleAdvancementMs);

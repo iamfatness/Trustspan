@@ -366,9 +366,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     '--require-pilot-bundle', '--require-approved-destinations', '--require-pilot-ci-ownership', '--require-authorized-pilot-order',
     '--require-coordinator-build', '--require-pilot-incident-window', '--require-control-outcome', '--require-preflight-capture',
     '--require-connector-origins', '--require-partner-relationship', '--require-pilot-export-builds', '--require-workflow-cbom', '--require-bound-cbom',
-    '--require-bound-https-endpoints'];
+    '--require-bound-https-endpoints', '--require-probe-receipt-timing'];
   assert.ok(report && flags.every(flag => ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints]');
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints] [--require-probe-receipt-timing]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = flags.some(flag => pilotFlags.includes(flag));
   if (flags.includes('--require-graph') || requirePilotEvidence) {
@@ -398,7 +398,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (requireIncidentWindow) assert.ok(result.pilotIncidentWindowVerified, 'Missing signed pilot incident window');
   const requireCiOwnership = requireApprovedOrder || flags.includes('--require-pilot-ci-ownership');
   const requireDestinations = requireCiOwnership || flags.includes('--require-approved-destinations');
-  const requireBundle = requireDestinations || flags.includes('--require-pilot-bundle');
+  const requireBundle = requireDestinations || flags.includes('--require-pilot-bundle') || flags.includes('--require-probe-receipt-timing');
   const requireResponse = requireBundle || flags.includes('--require-incident-response');
   const requireEnrollment = requireResponse || flags.includes('--require-signed-enrollment');
   if (flags.includes('--require-pending-graph') || requireEnrollment) {
@@ -433,6 +433,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     }, scope);
     const bundleReview = verifyPilotReviewBundle(bundle, scope);
     result.pilotBundleVerified = bundleReview.completeBundleVerified;
+    if (flags.includes('--require-probe-receipt-timing')) {
+      assert.equal(bundleReview.probeTimingVerified, true, 'Pilot checkpoints must verify signed probe receipt timing');
+      result.probeTimingVerified = true;
+    }
     if (requirePreflightCapture) assert.equal(bundleReview.connectorReview.captureVerified, true);
     if (requireConnectorOrigins) assert.equal(bundleReview.connectorOriginsVerified, true);
     if (requirePartnerRelationship) assert.equal(bundleReview.partnerRelationship.provenance, 'signed-manual');

@@ -12,14 +12,18 @@ export function measureWorkflowCoverage(snapshot, at) {
   const sampledAt = Date.parse(at);
   const freshnessSeconds = snapshot.maxAgeSeconds;
   const freshnessMs = freshnessSeconds * 1000;
+  const receiptCutoff = snapshot.probeReceiptCutoff === true;
   function receiptStatus(kind, receipt) {
     const observedAt = receipt.evidence ? Date.parse(receipt.observedAt) : NaN;
     const age = sampledAt - observedAt;
-    const freshness = !Number.isFinite(age) ? 'missing' : age < 0 ? 'future' : age >= freshnessMs ? 'stale' : 'current';
+    const receivedAt = receiptCutoff && receipt.evidence ? (kind === 'probe' ? receipt.probeReceivedAt : receipt.receivedAt) : null;
+    const timing = receiptCutoff && receipt.evidence && (!receivedAt ? 'unknown' : receivedAt > at ? 'after-cutoff' : 'known');
+    const freshness = !Number.isFinite(age) ? 'missing' : age < 0 || timing === 'after-cutoff' ? 'future' :
+      age >= freshnessMs ? 'stale' : 'current';
     const expiresAt = Number.isFinite(observedAt) ? new Date(observedAt + freshnessMs).toISOString() : null;
     const coverageDeadline = kind === 'probe' ? expiresAt ?? receipt.expiresAt ?? null : receipt.coverageExpiresAt ?? expiresAt;
     return { kind, ...(receipt.purpose && { purpose: receipt.purpose }), observedAt: expiresAt ? receipt.observedAt : null,
-      expiresAt, coverageDeadline, freshness };
+      expiresAt, coverageDeadline, freshness, ...(timing && { receivedAt: receivedAt ?? null, receiptTiming: timing }) };
   }
   const pairs = snapshot.paths.flatMap(({ path, owner, ownerSource, ownershipIssue, ...item }) => pathChecks(item).map(check => {
     const receipts = [receiptStatus('probe', check), ...(check.outcome ? [receiptStatus('application-outcome', check.outcome)] : []),
@@ -29,11 +33,13 @@ export function measureWorkflowCoverage(snapshot, at) {
     const missingEvidence = receipts.some(receipt => ['missing', 'future'].includes(receipt.freshness));
     const staleAt = receipts.filter(receipt => receipt.freshness === 'stale').map(receipt => receipt.expiresAt).sort()[0] ?? null;
     const staleEvidence = staleAt !== null;
-    const inconclusive = !missingEvidence && !staleEvidence && check.status === 'unverified';
+    const unknownReceiptTime = receipts.some(receipt => receipt.receiptTiming === 'unknown');
+    const inconclusive = !missingEvidence && !staleEvidence && (check.status === 'unverified' || unknownReceiptTime);
     return { path: path.id, observer: check.vantage ?? null, status: check.status, ownerRecorded, ownerFallback,
       supportGroup: ownerRecorded ? { id: owner.id, name: owner.name ?? null } : null,
       ownerSource: ownerRecorded ? ownerSource ?? null : null,
-      ...(ownershipIssue && { ownershipIssue }), missingEvidence, staleEvidence, staleAt, inconclusive, receipts };
+      ...(ownershipIssue && { ownershipIssue }), missingEvidence, staleEvidence, staleAt, inconclusive, receipts,
+      ...(receiptCutoff && { unknownReceiptTime }) };
   }));
   const coveredPairs = pairs.filter(pair => pair.ownerRecorded && !pair.missingEvidence && !pair.staleEvidence && !pair.inconclusive).length;
   return {
@@ -45,6 +51,7 @@ export function measureWorkflowCoverage(snapshot, at) {
     missingEvidencePairs: pairs.filter(pair => pair.missingEvidence).length,
     staleEvidencePairs: pairs.filter(pair => pair.staleEvidence).length,
     inconclusivePairs: pairs.filter(pair => pair.inconclusive).length,
+    ...(receiptCutoff && { unknownReceiptTimePairs: pairs.filter(pair => pair.unknownReceiptTime).length }),
     pairs,
   };
 }
@@ -61,7 +68,7 @@ export function verifyWorkflowCoverage(document, scope, now = Date.now(), { wind
   const measured = measureWorkflowCoverage(payload, windowEnd ?? payload.at);
   if (windowEnd !== undefined) {
     for (const pair of measured.pairs) {
-      if (pair.missingEvidence || pair.staleEvidence) pair.status = 'unverified';
+      if (pair.missingEvidence || pair.staleEvidence || pair.unknownReceiptTime) pair.status = 'unverified';
     }
   }
   return {

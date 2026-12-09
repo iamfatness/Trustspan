@@ -163,6 +163,10 @@ function verifyOutcome(item, path, probe, rule, scope, expected) {
 }
 
 function verifyPaths(paths, scope, expected) {
+  const cutoff = Object.hasOwn(expected, 'probeReceiptCutoff');
+  if (cutoff) assert.equal(expected.probeReceiptCutoff, true, 'Invalid workflow probe receipt policy');
+  let probeReceiptTimesVerified = 0;
+  let probeReceiptTimeUnknown = 0;
   assert.ok(paths.length && new Set(paths.map(item => item.path.id)).size === paths.length,
     'Export must contain distinct required paths');
   const vantages = expected.requiredLocations ? validateVantages(expected.requiredLocations, paths.map(item => item.path), scope.trust.evidenceKeys) : {};
@@ -177,7 +181,10 @@ function verifyPaths(paths, scope, expected) {
   }
   function verifyCheck(item, path, location) {
     assert.equal(item.vantage, location?.id, 'Location projection differs from the required location');
+    const hasReceiptTime = Object.hasOwn(item, 'probeReceivedAt');
+    if (cutoff) assert.ok(hasReceiptTime, 'Workflow coverage omitted a probe receipt time');
     if (!item.evidence) {
+      if (hasReceiptTime) assert.equal(item.probeReceivedAt, null, 'A missing probe cannot have a receipt time');
       assert.equal(item.status, 'unverified');
       verifyOutcome(item, path, null, outcomes[path.id], scope, expected);
       verifyDecisions(item, null, decisions[path.id], scope, expected);
@@ -204,6 +211,17 @@ function verifyPaths(paths, scope, expected) {
     assert.equal(payload.policy, expected.policy);
     assert.equal(payload.lane, expected.lane);
     assert.equal(payload.observedAt, item.observedAt);
+    if (hasReceiptTime) {
+      assert.ok(payload.observedAt <= expected.at, 'Probe observation is after the workflow evidence cutoff');
+      if (item.probeReceivedAt === null) probeReceiptTimeUnknown++;
+      else {
+        const received = Date.parse(item.probeReceivedAt);
+        assert.ok(Number.isFinite(received) && item.probeReceivedAt === new Date(received).toISOString() &&
+          item.probeReceivedAt <= expected.at && Date.parse(payload.observedAt) <= received + 5000,
+        'Probe receipt is outside the workflow evidence cutoff');
+        probeReceiptTimesVerified++;
+      }
+    }
     if (Object.hasOwn(item, 'trust')) assert.equal(payload.trust, item.trust, 'Trust status differs from the signed probe');
     if (Object.hasOwn(item, 'identitySha256')) {
       assert.equal(payload.identitySha256 ?? null, item.identitySha256 ?? null, 'Certificate identity differs from the signed probe');
@@ -257,7 +275,10 @@ function verifyPaths(paths, scope, expected) {
       'Export must include every required observer location');
     for (const [index, check] of item.locations.entries()) verifyCheck(check, item.path, required[index]);
     assert.equal(item.status, summaryState(item.locations), 'Path summary disagrees with its observer locations');
+    if (cutoff) assert.equal(item.probeReceivedAt, item.locations.find(check => check.status === item.status).probeReceivedAt,
+      'Path summary receipt time differs from its observer');
   }
+  return cutoff ? { probeReceiptTimesVerified, probeReceiptTimeUnknown } : null;
 }
 
 export function verifyTrustExport(document, kind, scope, waveScopes = new Map(), now = Date.now()) {
@@ -503,6 +524,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     }
     let previous = '';
     let openingCutoffVerified = false;
+    let recoveryProbeTiming;
     const affectedPairs = new Map();
     const tracksIncidentScope = payload.events.filter(event => event.open).every(event => Array.isArray(event.affected));
     for (const [index, event] of payload.events.entries()) {
@@ -513,7 +535,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       previous = event.at;
       const check = payload.checks[index];
       if (check) {
-        verifyPaths(check.paths, scope, { ...check, workflow: payload.workflow, lane: 'live', at: event.at });
+        const timing = verifyPaths(check.paths, scope, { ...check, workflow: payload.workflow, lane: 'live', at: event.at });
+        if (!event.open && timing) recoveryProbeTiming = { ...timing,
+          recoveryProbeTimingVerified: timing.probeReceiptTimesVerified > 0 && timing.probeReceiptTimeUnknown === 0 };
         if (event.open && Array.isArray(event.affected) && (index === 0 || tracksIncidentScope)) {
           verifyIncidentFailureCutoffs(event, check, affectedPairs);
           if (index === 0) openingCutoffVerified = true;
@@ -551,6 +575,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       recoveryVerified: closed && Boolean(payload.checks.at(-1)), openingCutoffVerified, actions: payload.actions.length,
       ...(openingOwners.length && { openingOwners }),
       ...(responseAssignments.length && { responseAssignments }),
+      ...recoveryProbeTiming,
       missingEvidenceEvents: payload.checks.filter(item => !item).length, at: payload.at };
   }
   if (kind === 'trust-impact') {
@@ -695,9 +720,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   if (kind === 'workflow-rehearsal') {
     if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
     assert.equal(payload.targetSha256, scope.selected.targetSha256);
-    verifyPaths(payload.paths, scope, { ...payload, lane: 'rehearsal' });
+    const timing = verifyPaths(payload.paths, scope, { ...payload, lane: 'rehearsal' });
     if (payload.state === 'healthy') assert.ok(payload.paths.every(item => item.status === 'healthy'), 'A required rehearsal path did not pass');
-    return { kind, workflow: payload.workflow, status: payload.state, at: payload.at };
+    return { kind, workflow: payload.workflow, status: payload.state, at: payload.at, ...timing };
   }
   if (kind === 'workflow-health') {
     if (Object.hasOwn(payload, 'reviewedPathsSha256')) assert.match(payload.reviewedPathsSha256, sha256);
@@ -708,13 +733,13 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.match(payload.policy, /^[a-f0-9]{64}$/);
     assert.ok(Number.isFinite(Date.parse(payload.since)) && payload.since <= payload.at &&
       Number.isSafeInteger(payload.maxAgeSeconds) && payload.maxAgeSeconds >= 60 && payload.maxAgeSeconds <= 86400);
-    verifyPaths(payload.paths, scope, { ...payload, lane: 'live' });
+    const timing = verifyPaths(payload.paths, scope, { ...payload, lane: 'live' });
     assert.equal(payload.state, summaryState(payload.paths), 'Workflow health disagrees with the required paths');
     if (payload.incident !== null) {
       assert.match(payload.incident.id, /^[a-f0-9]{64}$/);
       assert.equal(typeof payload.incident.open, 'boolean');
     }
-    return { kind, workflow: payload.workflow, status: payload.state, incident: payload.incident, at: payload.at };
+    return { kind, workflow: payload.workflow, status: payload.state, incident: payload.incident, at: payload.at, ...timing };
   }
   assert.equal(payload.scope, scope.selected.targetSha256);
   const scopedWaves = payload.waves.some(wave => wave.workflowBinding);
@@ -793,7 +818,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(Number.isSafeInteger(proof.maxAgeSeconds) && proof.maxAgeSeconds >= 60 && proof.maxAgeSeconds <= 86400);
     const { evidence, consumerProof } = proof;
     const context = { ...proof, requiredLocations: evidence.requiredLocations,
-      requiredDecisions: evidence.requiredDecisions, requiredOutcomes: evidence.requiredOutcomes };
+      requiredDecisions: evidence.requiredDecisions, requiredOutcomes: evidence.requiredOutcomes,
+      ...(Object.hasOwn(evidence, 'probeReceiptCutoff') && { probeReceiptCutoff: evidence.probeReceiptCutoff }) };
     verifyPaths(evidence.paths, enrolled, context);
     assert.equal(evidence.state, summaryState(evidence.paths), 'Wave workflow state disagrees with path evidence');
     if (!baseline && Object.keys(binding.consumerTargets).length) {
@@ -1180,6 +1206,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     const since = Object.hasOwn(payload, 'monitoringSince') ? liveEvidenceSince(payload.monitoringSince, deploymentAt, payload.at) : deploymentAt;
     const context = { ...payload, requiredLocations: payload.evidence.requiredLocations,
       requiredOutcomes: payload.evidence.requiredOutcomes, requiredDecisions: payload.evidence.requiredDecisions,
+      ...(Object.hasOwn(payload.evidence, 'probeReceiptCutoff') && { probeReceiptCutoff: payload.evidence.probeReceiptCutoff }),
       workflow: payload.workflowId, lane: 'live', consumerProof: payload.consumerReadiness, since };
     verifyPaths(payload.evidence.paths, scope, context);
     if (payload.consumerTargets) verifyConsumerProof(payload.consumerReadiness, payload.consumerTargets, payload.evidence.paths, scope, context);

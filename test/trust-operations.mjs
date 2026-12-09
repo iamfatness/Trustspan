@@ -347,11 +347,31 @@ assert.equal(healthAt(11).incident.findings[0].vantage, 'west-client');
 assert.equal(coverageAt(11).coveredPercent, 100, 'Fresh failure evidence still supplies coverage');
 report(payment.id, 12, eastCheck);
 assert.ok(healthAt(13).incident.open);
-report(payment.id, 14, westCheck);
-const firstRecovery = healthAt(15).incident;
+const beforeRecoveryReceipt = located.healthReport(target, 'checkout', now + 15);
+report(payment.id, 14, { ...westCheck, received: 18 });
+assert.deepEqual(located.healthReport(target, 'checkout', now + 15), beforeRecoveryReceipt,
+  'A later recovery event must not appear in the prior signed health checkpoint');
+const firstRecovery = healthAt(19).incident;
 assert.equal(firstRecovery.open, false);
-assert.equal(verifyTrustExport(located.exportIncident(target, 'checkout', firstRecovery.id, now + 15), 'trust-incident',
-  locationScope, new Map(), now + 15).recoveryVerified, true);
+const finalReceipt = located.exportIncident(target, 'checkout', firstRecovery.id, now + 19);
+const verifiedReceipt = verifyTrustExport(finalReceipt, 'trust-incident', locationScope, new Map(), now + 19);
+assert.equal(verifiedReceipt.recoveryVerified, true);
+assert.equal(verifiedReceipt.recoveryProbeTimingVerified, true);
+const { payload: alteredReceipt } = openSignedEnvelope(finalReceipt, 'trust-incident', [coordinator.publicKey]);
+const closedCheckpoint = alteredReceipt.checks.at(-1);
+const recoveredWest = closedCheckpoint.paths.find(item => item.path.id === payment.id).locations.find(check => check.vantage === 'west-client');
+assert.equal(recoveredWest.observedAt, time(14));
+assert.equal(recoveredWest.probeReceivedAt, time(18));
+recoveredWest.probeReceivedAt = time(19);
+assert.throws(() => verifyTrustExport(seal(alteredReceipt, coordinator.privateKey), 'trust-incident', locationScope, new Map(), now + 19),
+  /Probe receipt is outside the workflow evidence cutoff/);
+const afterRecoveryReceipt = located.healthReport(target, 'checkout', now + 19);
+const atCutoff = verifyWorkflowCoverage(afterRecoveryReceipt, locationScope, now + 19, { windowEnd: time(15) });
+const westAtCutoff = atCutoff.pairs.find(pair => pair.observer === 'west-client');
+assert.equal(westAtCutoff.status, 'unverified');
+assert.equal(westAtCutoff.receipts[0].observedAt, time(14));
+assert.equal(westAtCutoff.receipts[0].receiptTiming, 'after-cutoff');
+assert.equal(westAtCutoff.receipts[0].receivedAt, time(18));
 for (const path of requiredPaths) report(path, 59990, path === payment.id ? { ...eastCheck, group: 'X25519MLKEM768' } : {});
 located.tick(target, now + 60014);
 const stale = healthAt(60014).health.paths.find(item => item.path.id === payment.id).locations[1];

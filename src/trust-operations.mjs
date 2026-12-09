@@ -674,7 +674,7 @@ export class TrustOperations {
     const snapshot = this.snapshot(target);
     const discovery = snapshot?.workflows.find(draft => draft.id === workflow.id);
     const ownershipIssues = new Map((snapshot?.unmatched ?? []).map(item => [item.id, item.reason]));
-    const check = this.db.prepare('SELECT document FROM trust_checks WHERE scope=? AND workflow=? AND version=? AND path=?' +
+    const check = this.db.prepare('SELECT document,received_at FROM trust_checks WHERE scope=? AND workflow=? AND version=? AND path=?' +
       ' AND policy=? AND observed_at>=? AND observed_at<=? AND (received_at IS NULL OR received_at<=?) ORDER BY observed_at DESC LIMIT 2');
     const paths = workflow.paths.map(path => {
       const enrollment = this.topology?.dnsEnrollment(target, workflow.id, path.id);
@@ -692,7 +692,7 @@ export class TrustOperations {
         const observations = policy ? check.all(scope.selected.targetSha256, workflow.id, workflow.version, path.id,
           checkStream(policy, lane, location?.id), since, at, at).map(row => {
           const document = parsed(row);
-          return { document, ...openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys).payload };
+          return { document, ...openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys).payload, receivedAt: row.received_at };
         }) : [];
         const [latest, previous] = observations;
         const outcome = outcomeRule ? this.outcomes.assess(latest, outcomeRule, scope.trust.evidenceKeys, now, since, workflow.maxAgeSeconds) : null;
@@ -713,7 +713,8 @@ export class TrustOperations {
           confirmedFailure: status === 'policy-violation' || Boolean(failedDecision) || outcome?.status === 'failed' ||
             (status === 'broken' && state(previous) === 'broken'),
           expiresAt: Number.isFinite(deadline) ? date(deadline) : null,
-          observedAt: latest?.observedAt ?? null, identitySha256: latest?.identitySha256 ?? null, trust: latest?.trust ?? null,
+          observedAt: latest?.observedAt ?? null, probeReceivedAt: latest?.receivedAt ?? null,
+          identitySha256: latest?.identitySha256 ?? null, trust: latest?.trust ?? null,
           detail: verifierDetail ?? outcomeDetail ?? latest?.detail ?? null, dns: latest?.dns ?? null, retirement: latest?.retirement ?? null,
           ...(latest?.operationSha256 && { operationSha256: latest.operationSha256 }),
           ...(latest?.endpoint && { endpoint: latest.endpoint }), ...(latest?.ssh && { ssh: latest.ssh }),
@@ -733,7 +734,7 @@ export class TrustOperations {
       return { ...summary, path, owner, ownerSource: edgeOwner ? 'path' : 'workflow-fallback', currentOwnership,
         ...(ownershipIssue && { ownershipIssue }), ...(locations && { locations }) };
     });
-    return { state: summaryState(paths), paths, ...(workflow.vantages && { requiredLocations: workflow.vantages }),
+    return { state: summaryState(paths), paths, probeReceiptCutoff: true, ...(workflow.vantages && { requiredLocations: workflow.vantages }),
       ...(workflow.outcomes && { requiredOutcomes: workflow.outcomes }), ...(workflow.decisions && { requiredDecisions: workflow.decisions }) };
   }
 
@@ -1096,10 +1097,11 @@ export class TrustOperations {
     const workflow = this.workflow(target, id);
     assert.ok(workflow.policy && workflow.monitoringSince, 'Enable live monitoring before exporting workflow health');
     const scope = this.scope(target);
-    const incident = parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?')
-      .get(scope.selected.targetSha256, id));
+    const at = date(now);
+    const incident = parsed(this.db.prepare("SELECT document FROM trust_incident_events WHERE scope=? AND workflow=? AND json_extract(document,'$.at')<=?" +
+      " ORDER BY json_extract(document,'$.at') DESC,rowid DESC LIMIT 1").get(scope.selected.targetSha256, id, at));
     return seal({ schemaVersion: 1, kind: 'workflow-health', targetSha256: scope.selected.targetSha256,
-      workflow: id, version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, at: date(now),
+      workflow: id, version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, at,
       maxAgeSeconds: workflow.maxAgeSeconds, successCriterion: workflow.successCriterion,
       reviewedPathsSha256: hash(reviewedWorkflowPaths(workflow)),
       ...(workflow.reviewedGraphPathDetails && { reviewedGraphPathDetailsSha256: hash(workflow.reviewedGraphPathDetails) }),

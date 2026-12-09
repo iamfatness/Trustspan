@@ -2300,9 +2300,15 @@ try {
   probeAfter.expiresAt = new Date(Date.parse(pendingAfter) + pendingPayload.maxAgeSeconds * 1000).toISOString();
   probeAfter.evidence = seal({ ...signedProbe, observedAt: pendingAfter }, observer.privateKey);
   const futureTransportHealth = seal(futureTransport, coordinator.privateKey);
-  assert.equal(verifyHealth(futureTransportHealth).status, 'unverified');
+  assert.throws(() => verifyHealth(futureTransportHealth), /Probe observation is after the workflow evidence cutoff/);
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, pending: futureTransportHealth }, verifying),
-    /pending transport observation must be current and fall between incident opening and the pending checkpoint/);
+    /Probe observation is after the workflow evidence cutoff/);
+  const lateProbeReceipt = structuredClone(pendingPayload);
+  observation(lateProbeReceipt, partnerPath).probeReceivedAt = pendingAfter;
+  const lateProbeHealth = seal(lateProbeReceipt, coordinator.privateKey);
+  assert.throws(() => verifyHealth(lateProbeHealth), /Probe receipt is outside the workflow evidence cutoff/);
+  assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, pending: lateProbeHealth }, verifying),
+    /Probe receipt is outside the workflow evidence cutoff/);
   const differentAcknowledgment = structuredClone(pendingPayload);
   differentAcknowledgment.requiredOutcomes[partnerPath.id].assertion = 'different-order-assertion';
   observation(differentAcknowledgment, partnerPath).outcome.assertion = 'different-order-assertion';
