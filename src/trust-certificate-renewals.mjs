@@ -264,6 +264,21 @@ export class CertificateRenewals {
     return job.completion.evidence;
   }
 
+  progress(target, id, now = Date.now()) {
+    assert.match(id, sha256, 'Choose a renewal job');
+    const targetSha256 = this.setup.scope(target);
+    const job = this.#job(targetSha256, id);
+    assert.ok(job, 'Unknown renewal job for this target');
+    const schedule = this.#policy(targetSha256, job.lineage);
+    assert.ok(schedule?.fingerprint === job.fingerprint && schedule.expiresAt === job.expiresAt && !job.completion,
+      'Choose a current renewal awaiting schedule advancement');
+    const action = this.#action(target, job);
+    assert.equal(action?.status, 'provider-applied', 'Renewal progress requires a confirmed issuance');
+    const { evidence: issuerEvidence } = this.actions.report(target, action.proposal.id, now);
+    return seal({ schemaVersion: 1, kind: 'certificate-renewal-progress', targetSha256, at: iso(now), jobId: id,
+      schedule, issuerEvidence }, this.trust.scope(target).privateKey);
+  }
+
   async propose(target, principal, id, input, now = Date.now()) {
     assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
     assert.equal(principal.role, 'operator', 'Operator access is required');

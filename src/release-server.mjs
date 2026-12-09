@@ -441,6 +441,9 @@ async function handle(req, res) {
       if (action === 'issuer-renewal' && url.searchParams.get('operation') === 'evidence') {
         return json(res, 200, certificateRenewals.evidence(target, url.searchParams.get('id')));
       }
+      if (action === 'issuer-renewal' && url.searchParams.get('operation') === 'progress') {
+        return json(res, 200, certificateRenewals.progress(target, url.searchParams.get('id')));
+      }
       if (action === 'adcs-action') return json(res, 200, adcsActions.report(target, url.searchParams.get('id')));
     }
     if (req.method === 'POST') {

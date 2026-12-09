@@ -422,6 +422,15 @@ extendedKeyUsage = serverAuth
   const failedCheckout = await probe(servers[1]);
   assert.equal(failedCheckout.identitySha256, successorFingerprint);
   const blockedByApplication = actions.report(target, requested.proposal.id);
+  const failedProgress = renewals.progress(target, job.id);
+  const failedProgressReview = verifyTrustExport(failedProgress, 'certificate-renewal-progress', scope);
+  assert.equal(failedProgressReview.status, 'issued-awaiting-client');
+  assert.equal(failedProgressReview.client, 'unverified');
+  assert.equal(failedProgressReview.replacementLifetimeLimitMet, true);
+  assert.equal(failedProgressReview.clientChecks.length, 1);
+  assert.equal(failedProgressReview.clientChecks[0].replacementObserved, true);
+  assert.equal(failedProgressReview.clientChecks[0].pathStatus, 'broken');
+  assert.equal(failedProgressReview.scheduleRevision, renewalPolicy.revision);
   assert.equal(renewals.view(target).jobs[0].status, 'issued-awaiting-client');
   assert.throws(() => renewals.configure(target, operator, advance), /Verify the renewed leaf/);
   assert.throws(() => renewals.evidence(target, job.id), /no signed renewal completion record/);
@@ -457,14 +466,30 @@ extendedKeyUsage = serverAuth
   }
   assert.equal(renewals.view(target).jobs[0].status, 'replacement-lifetime-exceeded');
   assert.equal(renewals.view(target).jobs[0].escalation, 'urgent');
+  const limitedProgress = renewals.progress(target, job.id);
+  const limitedProgressReview = verifyTrustExport(limitedProgress, 'certificate-renewal-progress', scope);
+  assert.equal(limitedProgressReview.status, 'replacement-lifetime-exceeded');
+  assert.equal(limitedProgressReview.client, 'verified');
+  assert.equal(limitedProgressReview.maximumReplacementLifetimeHours, 12);
+  assert.equal(limitedProgressReview.replacementLifetimeLimitMet, false);
+  const { payload: progress } = openSignedEnvelope(limitedProgress, 'certificate-renewal-progress', [scope.coordinator]);
+  assert.throws(() => verifyTrustExport(seal({ ...progress, issuerEvidence: failedProgress }, coordinator.privateKey),
+    'certificate-renewal-progress', scope), /issuer-action-report/);
+  assert.throws(() => verifyTrustExport(seal({ ...progress, schedule: { ...progress.schedule, fingerprint: hash('unrelated leaf') } },
+    coordinator.privateKey), 'certificate-renewal-progress', scope), /belongs to another predecessor/);
   assert.throws(() => renewals.configure(target, operator, { ...advance, revision: shorterPolicy.revision }),
     /issued leaf exceeds the enrolled replacement lifetime limit/);
   assert.throws(() => renewals.configure(target, operator, { ...advance, maximumReplacementLifetimeHours: null, revision: shorterPolicy.revision }),
     /Save a lifetime limit change before advancing/);
   assert.throws(() => renewals.evidence(target, job.id), /no signed renewal completion record/);
   const reviewedPolicy = renewals.configure(target, operator, renewalPolicyConfig(shorterPolicy));
+  const readyProgress = renewals.progress(target, job.id);
+  const readyProgressReview = verifyTrustExport(readyProgress, 'certificate-renewal-progress', scope);
+  assert.equal(readyProgressReview.status, 'client-verified');
+  assert.equal(readyProgressReview.replacementLifetimeLimitMet, true);
   const nextSchedule = renewals.configure(target, operator, { ...advance, revision: reviewedPolicy.revision });
   const completion = renewals.evidence(target, job.id);
+  assert.throws(() => renewals.progress(target, job.id), /awaiting schedule advancement/);
   const verifiedCompletion = JSON.parse(execFileSync(process.execPath, ['src/trust-verify.mjs', 'certificate-renewal-completion',
     write('renewal-completion.json', JSON.stringify(completion)), write('verification.json', JSON.stringify(verification)),
   ], { encoding: 'utf8' }));
@@ -537,6 +562,7 @@ extendedKeyUsage = serverAuth
     sourceRevision: process.env.GITHUB_SHA ?? execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
     verification, manifest: { workflow: workflow.id, version: workflow.version, path: edge.id, policy, target },
     providerOnly: priorDeploy.evidence, applicationFailed: blockedByApplication.evidence, completion,
+    progress: { application: failedProgress, lifetime: limitedProgress, ready: readyProgress },
   }, null, 2) + '\n');
   assert.doesNotMatch(JSON.stringify([renewed, revoked]), /fixture-actions|fixture-inventory|PRIVATE KEY|BEGIN CERTIFICATE REQUEST/);
   if (process.env.TRUSTSPAN_ISSUER_ACTION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ISSUER_ACTION_EVIDENCE, JSON.stringify({

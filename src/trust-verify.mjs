@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { replay, verificationScope, verifyReleaseExport } from './release-journal.mjs';
-import { hash, requireShape, validateApproval } from './release-state.mjs';
+import { hash, requireShape, sha256, validateApproval } from './release-state.mjs';
 import { pathChecks, summaryState, validateHttpsEndpointPin, validateRetiredCaControls, validateVantages, verifiedRetirement,
   verifyHttpsEndpointPin } from './trust-vantages.mjs';
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
@@ -59,6 +59,17 @@ function renewalTiming({ at, approval, providerResult, proposal, observations })
     approvalToIssuerConfirmationMs: approvalAccepted <= issuerConfirmed ? issuerConfirmed - approvalAccepted : null,
     issuerToFirstRetainedProbeMs: sinceIssuer(firstRetainedProbeAt),
     issuerToLatestRequiredEvidenceMs: sinceIssuer(latestRequiredEvidenceAt), issuerToScheduleAdvancementMs: sinceIssuer(at) };
+}
+
+function verifyRenewalScheduleWindow(schedule) {
+  const expiry = Date.parse(schedule.expiresAt);
+  const { leadHours, escalationHours } = schedule;
+  assert.ok(Number.isSafeInteger(leadHours) && leadHours >= 2 && leadHours <= 2160 &&
+    Number.isSafeInteger(escalationHours) && escalationHours >= 1 && escalationHours < leadHours,
+    'Invalid renewal schedule window');
+  assert.equal(schedule.dueAt, new Date(expiry - leadHours * 3_600_000).toISOString(), 'Renewal due time differs from scheduled lead time');
+  assert.equal(schedule.escalationAt, new Date(expiry - escalationHours * 3_600_000).toISOString(),
+    'Renewal escalation differs from the scheduled window');
 }
 
 function verifyDecisions(item, probe, rule, scope, expected) {
@@ -222,7 +233,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   assert.ok(['workflow-rehearsal', 'workflow-health', 'trust-rollout', 'trust-impact', 'trust-incident', 'trust-transition', 'trust-runtime-report',
     'trust-consumer-report', 'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report',
     'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report', 'certificate-transparency-report', 'google-ca-report',
-    'trust-cbom', 'certificate-renewal-completion', incidentWindowKind, graphSourceReceiptKind, discoveryHealthKind, integrationHistoryKind,
+    'trust-cbom', 'certificate-renewal-completion', 'certificate-renewal-progress', incidentWindowKind, graphSourceReceiptKind, discoveryHealthKind, integrationHistoryKind,
     accessSessionKind].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
@@ -239,12 +250,56 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   if (kind === 'trust-consumer-report') return verifyConsumerReport(payload, scope);
   if (kind === graphSourceReceiptKind) return verifyGraphSourceReceipt(payload, scope);
   if (kind === 'trust-graph-impact') return verifyGraphImpact(payload, scope);
-  if (kind === 'certificate-renewal-completion') {
-    requireShape(payload, ['schemaVersion', 'kind', 'at', 'targetSha256', 'jobId', 'priorSchedule', 'nextSchedule', 'issuerEvidence']);
-    const { at, jobId, priorSchedule: prior, nextSchedule: next, issuerEvidence, targetSha256 } = payload;
+  if (kind === 'certificate-renewal-completion' || kind === 'certificate-renewal-progress') {
+    const completed = kind === 'certificate-renewal-completion';
+    requireShape(payload, ['schemaVersion', 'kind', 'at', 'targetSha256', 'jobId', 'issuerEvidence',
+      ...(completed ? ['priorSchedule', 'nextSchedule'] : ['schedule'])]);
+    const { at, jobId, nextSchedule: next, issuerEvidence, targetSha256 } = payload;
+    const prior = completed ? payload.priorSchedule : payload.schedule;
     assert.equal(payload.schemaVersion, 1);
     assert.equal(targetSha256, scope.selected.targetSha256);
     assert.equal(jobId, hash({ scope: targetSha256, lineage: prior.lineage, expiresAt: prior.expiresAt }));
+    const verified = verifyTrustExport(issuerEvidence, 'issuer-action-report', scope, waveScopes, now);
+    const { payload: issuance } = openSignedEnvelope(issuerEvidence, 'issuer-action-report', [scope.coordinator]);
+    const { proposal, providerResult } = issuance;
+    assert.ok(verified.action === 'renew' && verified.issuer === 'provider-applied' && verified.at === at,
+      'Renewal evidence requires a confirmed issuance at the captured checkpoint');
+    assert.equal(proposal.provider, prior.provider, 'The verified action belongs to another issuer');
+    assert.equal(proposal.operator, prior.owner, 'The verified action belongs to another operator');
+    assert.equal(proposal.fingerprint, prior.fingerprint, 'The verified action belongs to another predecessor');
+    const predecessor = new X509Certificate(providerResult.originalCertificate);
+    const replacement = new X509Certificate(providerResult.certificate);
+    const replacementValiditySeconds = certificateLifetimeSeconds(replacement);
+    const maximumReplacementLifetimeHours = prior.maximumReplacementLifetimeHours;
+    validateRenewalLifetimeLimit(maximumReplacementLifetimeHours);
+    const replacementLifetimeLimitMet = maximumReplacementLifetimeHours === undefined ? undefined :
+      replacementValiditySeconds <= maximumReplacementLifetimeHours * 3600;
+    const predecessorExpiresAt = predecessor.validToDate.toISOString();
+    const replacementExpiresAt = replacement.validToDate.toISOString();
+    assert.equal(prior.expiresAt, predecessorExpiresAt, 'Predecessor schedule expiry differs from the signed certificate');
+    verifyRenewalScheduleWindow(prior);
+    const summary = { kind, jobId, lineage: prior.lineage, owner: prior.owner, issuerActionId: proposal.id,
+      predecessorFingerprint: prior.fingerprint, replacementFingerprint: providerResult.fingerprint, predecessorExpiresAt,
+      replacementExpiresAt,
+      predecessorValiditySeconds: certificateLifetimeSeconds(predecessor), replacementValiditySeconds,
+      ...(maximumReplacementLifetimeHours !== undefined && { maximumReplacementLifetimeHours, replacementLifetimeLimitMet }) };
+    if (!completed) {
+      assert.equal(at, new Date(at).toISOString(), 'Invalid renewal progress capture time');
+      assert.match(prior.revision, sha256, 'Invalid renewal schedule revision');
+      const status = replacementLifetimeLimitMet === false ? 'replacement-lifetime-exceeded' :
+        verified.client === 'verified' ? 'client-verified' : 'issued-awaiting-client';
+      const clientChecks = proposal.impact.map(item => {
+        const check = issuerImpactCheck(item, issuance.observations);
+        return { workflow: item.workflow, path: item.path, observer: item.vantage, supportGroup: item.owner,
+          pathStatus: check?.status ?? 'unverified', observedAt: check?.observedAt ?? null,
+          probeSha256: check?.evidence ? hash(check.evidence) : null,
+          replacementObserved: Boolean(check?.evidence && check.identitySha256 === providerResult.fingerprint &&
+            check.observedAt > providerResult.at && check.observedAt <= at && check.expiresAt > at),
+          applicationOutcome: check?.outcome?.status ?? null };
+      });
+      return { ...summary, status, client: verified.client, at, scheduleRevision: prior.revision, clientChecks };
+    }
+    assert.equal(verified.client, 'verified', 'Renewal completion requires verified replacement use at schedule advancement');
     const { revision, ...value } = next;
     assert.equal(revision, hash({ value, prior: prior.revision }), 'Renewal schedule revision does not follow its predecessor');
     for (const field of ['lineage', 'provider', 'owner']) {
@@ -253,46 +308,13 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.ok(next.fingerprint !== prior.fingerprint &&
       Date.parse(next.expiresAt) > Math.max(Date.parse(prior.expiresAt), Date.parse(at)),
       'Renewal completion requires a replacement that extends the expiry');
-    const verified = verifyTrustExport(issuerEvidence, 'issuer-action-report', scope, waveScopes, now);
-    const { payload: issuance } = openSignedEnvelope(issuerEvidence, 'issuer-action-report', [scope.coordinator]);
-    const { proposal, providerResult } = issuance;
-    assert.ok(verified.action === 'renew' && verified.client === 'verified' && verified.at === at,
-      'Renewal completion requires verified replacement use at schedule advancement');
-    assert.equal(proposal.provider, prior.provider, 'The verified action belongs to another issuer');
-    assert.equal(proposal.operator, prior.owner, 'The verified action belongs to another operator');
-    assert.equal(proposal.fingerprint, prior.fingerprint, 'The verified action belongs to another predecessor');
     assert.equal(providerResult.fingerprint, next.fingerprint, 'The verified action issued a different replacement');
-    const predecessor = new X509Certificate(providerResult.originalCertificate);
-    const replacement = new X509Certificate(providerResult.certificate);
-    const replacementValiditySeconds = certificateLifetimeSeconds(replacement);
-    const maximumReplacementLifetimeHours = prior.maximumReplacementLifetimeHours;
-    validateRenewalLifetimeLimit(maximumReplacementLifetimeHours);
     assert.equal(next.maximumReplacementLifetimeHours, maximumReplacementLifetimeHours,
       'Renewal completion changed the enrolled replacement lifetime limit');
-    if (maximumReplacementLifetimeHours !== undefined) {
-      assert.ok(replacementValiditySeconds <= maximumReplacementLifetimeHours * 3600,
-        'Signed replacement exceeds the enrolled replacement lifetime limit');
-    }
-    const predecessorExpiresAt = predecessor.validToDate.toISOString();
-    const replacementExpiresAt = replacement.validToDate.toISOString();
-    assert.equal(prior.expiresAt, predecessorExpiresAt, 'Predecessor schedule expiry differs from the signed certificate');
+    assert.ok(replacementLifetimeLimitMet !== false, 'Signed replacement exceeds the enrolled replacement lifetime limit');
     assert.equal(next.expiresAt, replacementExpiresAt, 'Replacement schedule expiry differs from the signed certificate');
-    for (const schedule of [prior, next]) {
-      const expiry = Date.parse(schedule.expiresAt);
-      const { leadHours, escalationHours } = schedule;
-      assert.ok(Number.isSafeInteger(leadHours) && leadHours >= 2 && leadHours <= 2160 &&
-        Number.isSafeInteger(escalationHours) && escalationHours >= 1 && escalationHours < leadHours,
-      'Invalid renewal schedule window');
-      assert.equal(schedule.dueAt, new Date(expiry - leadHours * 3_600_000).toISOString(), 'Renewal due time differs from scheduled lead time');
-      assert.equal(schedule.escalationAt, new Date(expiry - escalationHours * 3_600_000).toISOString(),
-        'Renewal escalation differs from the scheduled window');
-    }
-    return { kind, jobId, lineage: prior.lineage, owner: prior.owner, issuerActionId: proposal.id,
-      predecessorFingerprint: prior.fingerprint, replacementFingerprint: next.fingerprint, predecessorExpiresAt,
-      replacementExpiresAt,
-      predecessorValiditySeconds: certificateLifetimeSeconds(predecessor),
-      replacementValiditySeconds,
-      ...(maximumReplacementLifetimeHours !== undefined && { maximumReplacementLifetimeHours, replacementLifetimeLimitMet: true }),
+    verifyRenewalScheduleWindow(next);
+    return { ...summary,
       completedAt: at, deadlineMet: Date.parse(at) < Date.parse(predecessorExpiresAt), nextScheduleRevision: revision,
       timing: renewalTiming(issuance) };
   }
