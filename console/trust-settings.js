@@ -514,7 +514,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
         for (const item of results) {
           const group = report.workflows ? node(output, 'details', '', 'trust-draft') : output;
-          if (report.workflows) node(group, 'summary', item.name + ' · ' + item.matches.length + ' relationships');
+          if (report.workflows) node(group, 'summary', item.name + ' · ' + item.matches.length +
+            (item.matches.length === 1 ? ' relationship' : ' relationships'));
           const members = item.nodes ? new Map(item.nodes.map(record => [record.id, record])) : nodes;
           const links = item.edges ? new Map(item.edges.map(record => [record.id, record])) : edges;
           if (item.rootAffected) node(group, 'p', 'Reaches the workflow entry.', 'meta');

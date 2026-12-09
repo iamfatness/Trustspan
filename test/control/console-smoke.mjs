@@ -2053,6 +2053,7 @@ try {
   await page.getByLabel('Search scope', { exact: true }).selectOption('target');
   await page.getByRole('button', { name: 'Trace trust relationships' }).click();
   await page.getByText('2 workflows searched · 1 workflow entry reached', { exact: true }).waitFor();
+  await page.getByText('Checkout · 1 relationship', { exact: true }).waitFor();
   const unknownTls = page.getByRole('heading', { name: 'Unknown TLS coverage' });
   await unknownTls.waitFor();
   const returnsCoverage = page.locator('summary').getByText('Returns and partner refunds', { exact: true });
