@@ -8,7 +8,7 @@ import { verificationScope } from './release-journal.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
 import { createPilotReviewBundle, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
-  verifyPilotBaselineGraph, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
+  verifyPilotBaselineGraph, verifyPilotCheckpointOwnership, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
   verifyPilotGraphEndpoints, verifyPilotPendingGraph, verifyPilotPendingIncident } from './trust-pilot-review.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
@@ -38,7 +38,8 @@ function captureChecks(reviewed, scope) {
     }
     if (coordinatorBuild) assert.deepEqual(health.coordinatorBuild, coordinatorBuild, 'Workflow health differs from the approved coordinator build');
     const route = pilotWorkflowRoute(health, enrollment);
-    verifyPilotConnectorPaths(route, enrollment, reviewed.connectorReview, reviewed.evidenceClass);
+    const { pathOwnership } = verifyPilotConnectorPaths(route, enrollment, reviewed.connectorReview, reviewed.evidenceClass);
+    verifyPilotCheckpointOwnership(health, enrollment, pathOwnership, reviewed.requireCurrentOwnership);
     verifyPilotControlCheckpoint({ snapshot: health, at: health.at, checkpoint: name }, enrollment,
       approvedOrder?.operationSha256, approvedOrder?.failureOperationSha256);
     return health;
@@ -132,6 +133,7 @@ function verifyCheckpoint(stage, prior, { enrollment, authorization, preflights 
     policy: initial.policy, monitoringSince: initial.since, enrollmentSha256: reviewed.enrollmentSha256,
     checkpointSha256: hash(prior), baseline: { at: initial.at, dependencies: baselineDependencies },
     ...(reviewed.coordinatorBuild && { coordinatorBuild: reviewed.coordinatorBuild }),
+    ...(reviewed.requireCurrentOwnership && { currentOwnershipVerified: true }),
     ...(waiting && { pending: { at: waiting.at, incident: waiting.incident.id, applicationOutcome: 'missing',
       ...(reviewed.approvedOrder && { operationSha256: reviewed.approvedOrder.operationSha256 }),
       response: pendingIncident.response, traceCoverage: pendingDependencies.traceCoverage } }),

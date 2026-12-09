@@ -143,7 +143,7 @@ jobs:
           for stage in baseline pending; do
             sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" "verify-$stage" \
               rehearsal/pilot-capture/checkpoints.json "rehearsal/pilot-capture/$stage.json" \
-              | jq -e --arg revision "$GITHUB_SHA" '.evidenceClass == "fixture" and .coordinatorBuild.sourceRevision == $revision'
+              | jq -e --arg revision "$GITHUB_SHA" '.evidenceClass == "fixture" and .coordinatorBuild.sourceRevision == $revision and .currentOwnershipVerified'
           done
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review.mjs" verify-bundle \
             rehearsal/pilot-capture/bundle.json rehearsal/pilot-capture/verification.json \
@@ -361,6 +361,14 @@ jobs:
                 for stage in baseline pending; do
                   node src/trust-pilot-capture.mjs "verify-$stage" "/proof/$capture/checkpoints.json" "/proof/$capture/$stage.json"
                 done
+                if reason=$(node src/trust-pilot-capture.mjs verify-baseline "/proof/$capture/checkpoints.json" "/proof/$capture/baseline-ownership-drift.json" 2>&1); then
+                  echo "Changed ServiceNow ownership unexpectedly passed baseline review"
+                  exit 1
+                fi
+                case "$reason" in
+                  *"Current ServiceNow ownership differs for the partner path (ownerId)"*) ;;
+                  *) echo "$reason"; exit 1 ;;
+                esac
                 node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/bundle.json" "/proof/$capture/verification.json" \
                   --require-baseline-graph --require-pending-response --source-commit "$1"
                 node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/approved-handoff-bundle.json" "/proof/$capture/verification.json" \

@@ -12,6 +12,7 @@ import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { verifyPeerAssociation } from './trust-telemetry.mjs';
 import { discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
+import { validateCurrentOwnership } from './trust-discovery.mjs';
 import graphSourceSchema from './trust-graph-source.v1.schema.json' with { type: 'json' };
 
 const { endpoint: endpointSchema, edge: edgeSchema } = graphSourceSchema.$defs;
@@ -481,11 +482,13 @@ export class TrustGraph {
     const gaps = [];
     const unresolvedOwners = new Map(workflow.health.paths.filter(item => item.ownerSource === 'workflow-fallback' &&
       Object.hasOwn(ownershipGapReasons, item.ownershipIssue)).map(item => [item.path.to.id, item.ownershipIssue]));
+    const currentOwnership = new Map(workflow.health.paths.map(item => [item.path.to.id, item.currentOwnership ?? null]));
     function node(value, owner = null) {
       const id = nodeId(value);
       if (nodes.has(id) && !owner) return id;
       const ownershipIssue = value.kind === 'service' && unresolvedOwners.get(value.ref);
-      nodes.set(id, { ...value, id, owner: ownershipIssue ? null : owner, ...(ownershipIssue && { ownershipIssue }) });
+      nodes.set(id, { ...value, id, owner: ownershipIssue ? null : owner, ...(ownershipIssue && { ownershipIssue }),
+        ...(value.kind === 'service' && currentOwnership.has(value.ref) && { currentOwnership: currentOwnership.get(value.ref) }) });
       return id;
     }
     function attach(edge, source, owners = [], document = null) {
@@ -987,6 +990,11 @@ export function verifyGraphImpact(payload, scope) {
   const nodes = new Map(graph.nodes.map(node => {
     assert.equal(node.id, nodeId(node));
     assert.ok(nodeKinds.includes(node.kind));
+    if (Object.hasOwn(node, 'currentOwnership')) {
+      assert.equal(node.kind, 'service', 'Current CI ownership belongs to a service');
+      validateCurrentOwnership(node.currentOwnership);
+      if (node.ownershipIssue === 'ambiguous-ci') assert.equal(node.currentOwnership, null, 'Ambiguous service ownership cannot resolve a CI');
+    }
     return [node.id, node];
   }));
   assert.ok(nodes.size === graph.nodes.length && nodes.has(graph.root));

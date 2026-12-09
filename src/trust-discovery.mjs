@@ -9,6 +9,15 @@ const fieldName = /^[a-z][a-z0-9_]{0,63}$/;
 const services = '/api/now/table/';
 const grail = '/platform/storage/query/v1/query:';
 
+export function validateCurrentOwnership(value) {
+  if (value === null) return;
+  requireShape(value, ['ciId', 'ownerId', 'supportGroupId']);
+  assert.ok(typeof value.ciId === 'string' && value.ciId.length > 0, 'Current discovery ownership requires a CI identifier');
+  for (const id of [value.ownerId, value.supportGroupId]) {
+    assert.ok(id === null || typeof id === 'string' && id.length > 0, 'Invalid current discovery owner or support group');
+  }
+}
+
 const serviceCorrelation = value => typeof value === 'string' && smartscapeService.test(value) ? value.toUpperCase() : value;
 
 class IncompleteGrailResult extends Error {

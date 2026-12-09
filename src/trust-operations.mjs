@@ -683,9 +683,12 @@ export class TrustOperations {
       const summary = locations ? locations.find(check => check.status === summaryState(locations)) : assess();
       const currentPath = discovery?.edges.find(edge => edge.id === path.id);
       const ownershipIssue = ownershipIssues.get(path.to.id);
+      const currentCi = ownershipIssue === 'ambiguous-ci' ? null : currentPath?.to.ci;
+      const currentOwnership = currentCi?.id ? { ciId: currentCi.id, ownerId: currentCi.owner?.id ?? null,
+        supportGroupId: currentCi.support?.id ?? null } : null;
       const edgeOwner = ownershipIssue === 'ambiguous-ci' ? null : (currentPath ?? path).to.ci?.support;
       const owner = edgeOwner ?? discovery?.entry.ci?.support ?? workflow.entry.ci.support;
-      return { ...summary, path, owner, ownerSource: edgeOwner ? 'path' : 'workflow-fallback',
+      return { ...summary, path, owner, ownerSource: edgeOwner ? 'path' : 'workflow-fallback', currentOwnership,
         ...(ownershipIssue && { ownershipIssue }), ...(locations && { locations }) };
     });
     return { state: summaryState(paths), paths, ...(workflow.vantages && { requiredLocations: workflow.vantages }),
