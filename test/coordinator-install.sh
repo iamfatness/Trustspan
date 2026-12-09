@@ -48,7 +48,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { digest, target } from './src/operator-evidence.mjs';
+import { digest, evidenceKeyId, target } from './src/operator-evidence.mjs';
 
 const state = process.env.TRUSTSPAN_FIXTURE;
 const issuer = process.env.TRUSTSPAN_ISSUER;
@@ -60,6 +60,7 @@ const observer = key();
 const application = key();
 const signer = key();
 const receiver = key();
+const receiptSigner = evidenceKeyId(receiver.publicKey);
 const adapter = key();
 const transitionObserver = process.env.TRUSTSPAN_TRANSITION_EVIDENCE ? key() : null;
 const federationVerifier = process.env.TRUSTSPAN_FEDERATION_EVIDENCE ? key() : null;
@@ -85,9 +86,9 @@ write('trust-integrations.json', JSON.stringify({ schemaVersion: 1, targets: {
     dynatrace: { origin: issuer, tokenEnv: 'FIXTURE_DISCOVERY_TOKEN', topologyQuery: 'fixture-topology', traceQuery: 'fixture-traces' },
     serviceNow: { origin: issuer, tokenEnv: 'FIXTURE_DISCOVERY_TOKEN', ciIds: [routing.ci] },
     notifications: { routes: [
-      { id: 'stage-support', type: 'webhook', group: routing.primaryGroup, url: issuer + '/incident-notifications' },
-      { id: 'stage-backup', type: 'webhook', backup: true, url: issuer + '/incident-backup' },
-      { id: 'stage-on-call', type: 'webhook', group: routing.successorGroup, url: issuer + '/incident-on-call' },
+      { id: 'stage-support', type: 'webhook', group: routing.primaryGroup, url: issuer + '/incident-notifications', receiptSigner },
+      { id: 'stage-backup', type: 'webhook', backup: true, url: issuer + '/incident-backup', receiptSigner },
+      { id: 'stage-on-call', type: 'webhook', group: routing.successorGroup, url: issuer + '/incident-on-call', receiptSigner },
     ] },
   },
 } }));
@@ -98,7 +99,7 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
   targets: [{ coordinatorKeyPath: '/etc/trustspan/config/coordinator-signing.key', argo: null,
     verification: { manifest, trust: { schemaVersion: 1, environment: manifest.environment,
       targetSha256: target(manifest).targetSha256, maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
-      evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey,
+      evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey, receiver.publicKey,
         ...(transitionObserver ? [transitionObserver.publicKey] : []), ...(federationVerifier ? [federationVerifier.publicKey] : []),
         ...manualPinKeys.map(pair => pair.publicKey)],
       approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,

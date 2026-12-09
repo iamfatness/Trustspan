@@ -24,7 +24,7 @@ function verify(packet, revision) {
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const receiver = createPublicKey(packet.receiverPublicKey);
-  assert.ok(![scope.coordinator, ...scope.trust.evidenceKeys, ...scope.trust.approvalKeys].map(evidenceKeyId).includes(evidenceKeyId(receiver)));
+  assert.ok(![scope.coordinator, ...scope.trust.approvalKeys].map(evidenceKeyId).includes(evidenceKeyId(receiver)));
   const rejected = verifyRiskNotification(packet.rejected, scope);
   const delivered = verifyRiskNotification(packet.delivered, scope);
   const { payload } = openSignedEnvelope(packet.delivered, 'trust-risk-notification', [scope.coordinator]);

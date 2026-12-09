@@ -26,6 +26,8 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
   const metrics = verifyIncidentMetrics(drill.incident, scope);
   assertPilotIncidentResponse(metrics);
   const { payload: incident } = openSignedEnvelope(drill.incident, 'trust-incident', [scope.coordinator]);
+  const receiptSigner = evidenceKeyId(receiver);
+  const receiverEnrolled = scope.trust.evidenceKeys.some(key => evidenceKeyId(key) === receiptSigner);
   const pendingSummary = verifyTrustExport(drill.pending, 'workflow-health', scope);
   const { payload: pending } = openSignedEnvelope(drill.pending, 'workflow-health', [scope.coordinator]);
   assert.deepEqual(pendingSummary.incident, { id: incident.id, open: true });
@@ -71,6 +73,12 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
     assert.equal(receipt.deliveryId, deliveryId);
     assert.ok(Number.isFinite(Date.parse(receipt.at)) && new Date(receipt.at).toISOString() === receipt.at);
   }
+  function verifyEmbeddedReceipt(destination, receipt) {
+    if (!receiverEnrolled) return;
+    assert.equal(destination.receiptSigner, receiptSigner);
+    const { payload } = openSignedEnvelope(destination.receiverReceipt, 'trust-webhook-acceptance', [receiver]);
+    assert.equal(payload.receivedAt, receipt.at, 'The incident must retain the independently logged acceptance');
+  }
   const confirmed = notices.map((kind, index) => {
     const deliveries = incident.deliveries.filter(item => item.kind === kind);
     assert.equal(deliveries.length, 1, 'Expected one coordinator notification per incident transition');
@@ -83,6 +91,7 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
     const expectedRejections = rejections.filter(receipt => receipt.notice === kind);
     const receipt = receipts.find(item => item.deliveryId === destination.deliveryId);
     verifyReceipt(receipt, delivery, destination.deliveryId, false);
+    verifyEmbeddedReceipt(destination, receipt);
     assert.ok(destination.attemptedAt <= receipt.at && receipt.at <= destination.acceptedAt,
       'Receiver acceptance is outside the coordinator delivery interval');
     const noticeType = index === 0 ? 'opening' : 'recovery';
@@ -141,6 +150,7 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
       const receipt = receipts.find(item => item.deliveryId === destination.deliveryId);
       assert.ok(receipt, 'Missing the assigned team receiver signature');
       verifyReceipt(receipt, delivery, destination.deliveryId, false);
+      verifyEmbeddedReceipt(destination, receipt);
       assert.ok(destination.attemptedAt <= receipt.at && receipt.at <= destination.acceptedAt);
       return { route, acceptedAt: receipt.at, deliveryId: receipt.deliveryId };
     };
@@ -173,6 +183,7 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
   }
   return { workflow: incident.workflow, recoveryVerified: true, recoveryVerifiedAt: metrics.verifiedRecoveryAt,
     incident: incident.id, receiverPod, receipts: confirmed,
+    ...(receiverEnrolled && { embeddedReceiverReceiptsVerified: true }),
     ...(group !== 'checkout-support' && { openedAt: incident.events[0].at, path: affected.path.id, version: pending.version,
       policy: pending.policy, monitoringSince: pending.since }),
     operation: affected.operationSha256, build: pending.coordinatorBuild, cutoffNoticeTimingVerified: true,
@@ -223,7 +234,7 @@ function verifyOwnershipChange(change, primary, fallback, scope, receiver, sourc
 function verify(packet, sourceRevision, flag) {
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
   assert.equal(packet.sourceRevision, sourceRevision);
-  assert.ok([1, 2, 3, 4].includes(packet.schemaVersion));
+  assert.ok([1, 2, 3, 4, 5].includes(packet.schemaVersion));
   const handoff = packet.schemaVersion >= 2;
   assert.ok(['owned-staging', 'fixture'].includes(packet.evidenceClass));
   if (flag || handoff) assert.ok(packet.fallback, 'Installed routing evidence must include the fallback drill');
@@ -246,8 +257,11 @@ function verify(packet, sourceRevision, flag) {
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const receiver = createPublicKey(packet.receiverPublicKey);
-  assert.ok(![scope.coordinator, ...scope.trust.evidenceKeys, ...scope.trust.approvalKeys]
-    .map(evidenceKeyId).includes(evidenceKeyId(receiver)), 'The destination must use a separate signing key');
+  const receiverId = evidenceKeyId(receiver);
+  assert.ok(![scope.coordinator, ...scope.trust.approvalKeys].map(evidenceKeyId).includes(receiverId),
+    'The destination must use a separate signing key');
+  if (packet.schemaVersion >= 5) assert.ok(scope.trust.evidenceKeys.some(key => evidenceKeyId(key) === receiverId),
+    'Installed receipt verification requires the enrolled receiver key');
   const group = packet.ownershipChange ? routing.primaryGroup : 'checkout-support';
   const primary = verifyCase(packet, scope, receiver, sourceRevision, { group });
   const fallback = packet.fallback && verifyCase(packet.fallback, scope, receiver, sourceRevision, { group, backup: true });
@@ -366,7 +380,7 @@ if (mode === 'wait') {
     return { incident, pending: read(join(directory, 'workflow-pending.json')),
       pendingIncident: read(join(directory, 'workflow-pending-incident.json')), receipts: collect(acceptance), rejections: collect(rejection) };
   }
-  const packet = { schemaVersion: flag ? 2 : 4, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
+  const packet = { schemaVersion: flag ? 2 : 5, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
     receiverPublicKey, ...readCase(join(file, 'routing-primary')), fallback: readCase(join(file, 'routing-fallback')),
     incidentWindow: read(join(file, 'workflow-incident-window.json')),
     ...(!flag && { cbomEvidence: read(join(file, 'workflow-cbom-evidence.json')) }),

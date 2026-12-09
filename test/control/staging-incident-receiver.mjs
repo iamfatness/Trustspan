@@ -23,6 +23,7 @@ assert.ok(['initial', 'overlap', 'retired'].includes(identityStage));
 const jwks = readFileSync(identityStage === 'initial' ? jwksFile : join(dirname(jwksFile), 'jwks-' + identityStage + '.json'));
 const routing = JSON.parse(readFileSync(new URL('./staging-incident-routing.v1.json', import.meta.url), 'utf8'));
 const accepted = new Set();
+const signedAcceptances = new Map();
 const deferred = new Set();
 const ownershipReports = new Set();
 const reassigned = new Set();
@@ -136,12 +137,21 @@ createServer({ cert: serverCertificate, key: readFileSync(serverKeyFile) }, asyn
       response.writeHead(503).end();
       return;
     }
+    const encodedContext = request.headers['x-trustspan-receipt-context'];
+    if (encodedContext && !signedAcceptances.has(deliveryId)) {
+      const context = JSON.parse(Buffer.from(encodedContext, 'base64url').toString());
+      assert.match(context.targetSha256, sha256);
+      assert.deepEqual(context, { schemaVersion: 1, kind: 'trust-webhook-acceptance', targetSha256: context.targetSha256,
+        notificationSha256, deliveryId, endpointSha256: incidentDestinationFingerprint('https://' + request.headers.host + request.url) });
+      const envelope = seal({ ...context, receivedAt: receipt.at }, receiptKey);
+      signedAcceptances.set(deliveryId, Buffer.from(JSON.stringify(envelope)).toString('base64url'));
+    }
     if (!accepted.has(deliveryId)) {
       accepted.add(deliveryId);
       console.log(JSON.stringify(seal({ ...receipt, kind: 'staging-incident-acceptance' }, receiptKey)));
     }
     if (backup && event.kind === 'trust-incident-recovered') ownershipChanged = true;
-    response.writeHead(204).end();
+    response.writeHead(204, signedAcceptances.has(deliveryId) ? { 'x-trustspan-receipt': signedAcceptances.get(deliveryId) } : {}).end();
   } catch {
     response.writeHead(400).end();
   }
