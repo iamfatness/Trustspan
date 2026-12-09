@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { runtimeOperationRef, summarizeRuntimeCorrelation, verifyRuntimeCorrelations } from './trust-runtime-correlation.mjs';
@@ -577,6 +578,7 @@ export function verifyRuntimeReport(report, scope) {
   assert.match(report.workflow, identifier);
   assert.match(report.version, sha256);
   assert.ok(validTime(report.at) && Array.isArray(report.sources) && report.sources.length <= 50);
+  const coordinatorBuild = Object.hasOwn(report, 'coordinatorBuild') ? validateCoordinatorBuild(report.coordinatorBuild) : null;
   if (report.policy === null) {
     assert.equal(report.since, null);
     assert.equal(report.sources.length, 0);
@@ -685,6 +687,7 @@ export function verifyRuntimeReport(report, scope) {
   const correlations = hasCorrelations ? verifyRuntimeCorrelations(report, scope, windowCoverage) : null;
   return { kind: report.kind, workflow: report.workflow, cohorts: sources.size,
     degraded: report.sources.filter(row => row.status === 'degraded').length, at: report.at, sourceCompromises,
+    ...(coordinatorBuild && { coordinatorBuild }),
     ...(includesCoverage && { sourcesWithReceipts }), ...(includesSignalLatency && { signalLatency, unmeasuredAnomalies }),
     ...(includesWindow && { windowCoverage }), ...(includesHeartbeatWindow && { heartbeatCoverage }), ...correlations };
 }
