@@ -171,7 +171,7 @@ jobs:
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review-receipt.mjs" verify \
             rehearsal/pilot-capture/late-path-bundle.json rehearsal/pilot-capture/verification.json \
             rehearsal/pilot-capture/held-review-receipt.json rehearsal/pilot-capture/reviewer-public.pem \
-            --require-notice-sequence --source-commit "$GITHUB_SHA" | jq -e '.evidenceClass == "fixture" and .review.pathReview.status == "hold"'
+            --require-notice-sequence --require-discovery-checkpoints --source-commit "$GITHUB_SHA" | jq -e '.evidenceClass == "fixture" and .review.pathReview.status == "hold"'
           (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json pinned-cohort-reload.json unknown-predecessor-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json graph-alternative.json https-trust-anchor.json graph-source-qualification graph-source-lifecycle discovery-health workflow-portfolio advisory-routing \
             ssh-workflow.json ssh-host-ca.json ldaps-workflow.json target-ca-coverage.json pilot-capture)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
@@ -414,7 +414,7 @@ jobs:
                     --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$1"
                 done
                 node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/late-path-bundle.json" "/proof/$capture/verification.json" \
-                  "/proof/$capture/held-review-receipt.json" "/proof/$capture/reviewer-public.pem" --require-notice-sequence --source-commit "$1"
+                  "/proof/$capture/held-review-receipt.json" "/proof/$capture/reviewer-public.pem" --require-notice-sequence --require-discovery-checkpoints --source-commit "$1"
                 if reason=$(node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/late-path-bundle.json" "/proof/$capture/verification.json" \
                   "/proof/$capture/held-review-receipt.json" "/proof/$capture/reviewer-public.pem" --require-reviewed-paths --source-commit "$1" 2>&1); then
                   echo "Review receipt with an open scope hold unexpectedly qualified the pilot"

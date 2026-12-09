@@ -2103,7 +2103,7 @@ try {
     verifyPilotReviewReceipt(document, bundle, scope, reviewerKey, requirements);
   assert.deepEqual(verifyReceipt(reviewReceipt, automatedBundle).review, automatedReview);
   assert.deepEqual(verifyReceipt(handoffReviewReceipt, handoffBundle).review, handoffReview);
-  const heldRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null };
+  const heldRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null, requireDiscoveryCheckpoints: true };
   const heldReviewReceipt = signPilotReviewReceipt(latePathBundle, verifying, pilotReviewer.privateKey, heldRequirements);
   assert.equal(verifyReceipt(heldReviewReceipt, latePathBundle, verifying, pilotReviewer.publicKey, heldRequirements).review.pathReview.status, 'hold');
   assert.throws(() => verifyReceipt(heldReviewReceipt, latePathBundle), /receipt did not require reviewed workflow paths/);
@@ -2113,6 +2113,10 @@ try {
   qualifiedHold.requirements.requireReviewedPaths = true;
   assert.throws(() => verifyReceipt(seal(qualifiedHold, pilotReviewer.privateKey), latePathBundle),
     /Review discovered and hidden required paths before qualifying the pilot/);
+  const olderReceipt = signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, {
+    requireNoticeSequence: true, requireReviewedPaths: true, sourceCommit: expectedRevision ?? null,
+  });
+  assert.throws(() => verifyReceipt(olderReceipt, automatedBundle), /receipt did not require connector discovery checkpoints/);
   assert.throws(() => verifyReceipt(reviewReceipt, handoffBundle), /Pilot bundle differs from the signed review receipt/);
   assert.throws(() => verifyReceipt(reviewReceipt, automatedBundle, verificationScope(otherVerification)),
     /Target verification differs from the signed review receipt/);
