@@ -1880,6 +1880,7 @@ try {
   assert.equal((await send('approver', 'telemetry', telemetry)).status, 403);
   assert.equal((await send('collector', 'monitor', { version: enrolled.workflows[0].version, policy })).status, 403);
   assert.equal((await fetch(base + '/api/v1/releases', { headers: { authorization: 'Bearer ' + roles.collector } })).status, 403);
+  await wait(25);
   assert.equal((await send('collector', 'telemetry', telemetry)).status, 200);
   await openView(page, 'Trust health');
   const consumerStatus = page.getByText('checkout-bundle · east-client · loaded different digest', { exact: true });
@@ -1905,7 +1906,11 @@ try {
   await runtimeDetails.locator('summary').click();
   await runtimeDetails.getByText('edge-listener · east-client · degraded').waitFor();
   await runtimeDetails.getByRole('button', { name: 'View recent runtime events' }).click();
-  await runtimeDetails.getByRole('listitem').getByText(/failed · handshake rejected/).waitFor();
+  const runtimeFailure = runtimeDetails.getByRole('listitem').filter({ hasText: 'failed · handshake rejected' });
+  await runtimeFailure.getByText(/Coordinator receipt/).waitFor();
+  const [displayedObservation, displayedReceipt] = await runtimeFailure.locator('time').evaluateAll(items => items.map(item => item.dateTime));
+  assert.equal(displayedObservation, telemetryTime);
+  assert.ok(displayedReceipt > displayedObservation, 'The console shows the recorded receipt rather than the observation time');
   const { payload: signedTelemetry } = openSignedEnvelope(telemetry, 'workflow-telemetry', verificationScope(verification).trust.evidenceKeys);
   const incompleteTelemetry = signTelemetry({ ...signedTelemetry, observedAt: new Date().toISOString(), coverage: 'unavailable',
     coverageReason: 'grail-access-denied', batchSha256: hash('fixture coverage heartbeat'), events: [] }, telemetryObserver.privateKey);
@@ -1922,6 +1927,9 @@ try {
   const runtimeFile = await runtimeDownload;
   assert.equal(runtimeFile.suggestedFilename(), 'checkout-runtime.json');
   const runtimeReport = JSON.parse(readFileSync(await runtimeFile.path(), 'utf8'));
+  const checkedReceipt = verifyTrustExport(runtimeReport, 'trust-runtime-report', verificationScope(verification))
+    .runtimeEventReceipts.find(item => item.eventSha256 === hash('fixture TLS rejection'));
+  assert.equal(checkedReceipt.receivedAt, displayedReceipt);
   const runtimeReview = verifyTrustExport(runtimeReport, 'trust-runtime-report', verificationScope(verification));
   assert.ok(runtimeReview.heartbeatCoverage.some(row => row.source === 'edge-listener' && row.status === 'receipt-verified'));
   assert.equal(runtimeReview.sourceCoverage.find(row => row.source === 'edge-listener').collectionIssues[0].reason, 'grail-authentication-unavailable');
