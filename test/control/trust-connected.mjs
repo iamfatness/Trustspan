@@ -396,6 +396,8 @@ try {
   await startCoordinator();
   const root = '/api/v1/trust-workflows/' + manifest.targetId;
   async function request(token, path, data) {
+    const endpoint = path.split('?')[0];
+    const readOnly = data === undefined || (endpoint.startsWith('/api/v1/trust-settings/') && endpoint.endsWith('/graph-impact'));
     const options = { headers: { authorization: 'Bearer ' + token, connection: 'close' } };
     if (data !== undefined) {
       options.method = 'POST';
@@ -406,8 +408,8 @@ try {
       try {
         return await fetch(base + path, options);
       } catch (error) {
-        if (data === undefined && child.exitCode === null && error.cause?.code === 'UND_ERR_SOCKET') {
-          // A synchronous verifier can outlast the server's idle connection timeout.
+        if (readOnly && child.exitCode === null && ['UND_ERR_SOCKET', 'ECONNRESET'].includes(error.cause?.code)) {
+          // A synchronous verifier can outlast an idle connection, including before a graph query.
           return fetch(base + path, options);
         }
         throw error;
@@ -416,7 +418,6 @@ try {
     try {
       return await send();
     } catch (error) {
-      const endpoint = path.split('?')[0];
       const exited = child.exitCode === null ? '' : ' (coordinator exited ' + child.exitCode + ')';
       throw new Error((options.method ?? 'GET') + ' ' + endpoint + ' could not reach the coordinator' + exited, { cause: error });
     }
