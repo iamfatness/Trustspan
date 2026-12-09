@@ -324,6 +324,12 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       if (signature) certificate.cryptoProperties.certificateProperties.signatureAlgorithmRef = signature['bom-ref'];
       app.properties.push(property('source', 'signed-live-client-check'), property('observed-at', check.observedAt));
       addUses(pathRef, [certificateRef, ...assets.map(component => component['bom-ref'])]);
+      if (transport.trustAnchorSha256) {
+        const anchorRef = ref('certificate', transport.trustAnchorSha256);
+        if (!components.has(anchorRef)) addCertificate({ sha256: transport.trustAnchorSha256 });
+        app.properties.push(property('tls-trust-anchor', anchorRef));
+        addUses(pathRef, [anchorRef]);
+      }
     }
   }
   const artifactPath = ({ id, version, path }) => ref('workflow-path', { id, version, path });

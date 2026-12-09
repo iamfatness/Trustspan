@@ -226,6 +226,16 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
       tokenSignatures });
     const tlsUses = uses.filter(reference => reference.startsWith('urn:trustspan:tls:') ||
       components.get(reference)?.cryptoProperties?.protocolProperties?.type === 'tls');
+    const anchorSha256 = transport?.trustAnchorSha256;
+    const anchorRef = anchorSha256 && ref('certificate', anchorSha256);
+    assert.deepEqual(service.properties.filter(item => item.name === 'trustspan:tls-trust-anchor').map(item => item.value),
+      anchorRef ? [anchorRef] : [], 'CBOM trust anchor differs from signed health');
+    if (anchorRef) {
+      const anchor = components.get(anchorRef);
+      assert.ok(uses.includes(anchorRef) && anchor?.cryptoProperties?.assetType === 'certificate' &&
+        anchor.hashes?.some(item => item.alg === 'SHA-256' && item.content === anchorSha256),
+      'CBOM path is missing the signed TLS trust anchor');
+    }
     if (transport) {
       assert.equal(property('source'), 'signed-live-client-check', 'CBOM TLS source does not identify the signed probe');
       assert.equal(property('observed-at'), check.observedAt, 'CBOM TLS timestamp differs from signed health');

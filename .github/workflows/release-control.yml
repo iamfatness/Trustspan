@@ -114,6 +114,7 @@ jobs:
           node test/trust-graph.mjs
           node test/control/graph-alternative.mjs
           node test/control/verify-graph-alternative.mjs "$TRUSTSPAN_ALTERNATIVE_EVIDENCE" "$GITHUB_SHA"
+          node test/control/https-trust-anchor.mjs --generate "$RUNNER_TEMP/recovery-scenarios/https-trust-anchor.json" "$GITHUB_SHA"
           node test/control/verify-graph-source-refresh.mjs "$TRUSTSPAN_GRAPH_SOURCE_EVIDENCE" "$GITHUB_SHA" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
           node src/trust-graph-source-review.mjs --verify-lifecycle "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/verification.json" "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/lifecycle.json"
       - run: node test/trust-probe.mjs

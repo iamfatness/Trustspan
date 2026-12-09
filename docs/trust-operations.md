@@ -710,7 +710,7 @@ node src/trust-graph-alternative-review.mjs approve plan.json impact.json verifi
 node src/trust-graph-alternative-review.mjs verify review.json verification.json
 ~~~
 
-The review checks that the alternate relationship and consumer remain observed, the enrolled observer captured the approved operation under the candidate policy, and the application signed a passing outcome for that operation. Evidence can identify the exact HTTPS peer certificate, negotiated TLS selection, or a credential, issuer, identity, or token signature in the enrolled verifier decision. A revocation review also requires scoped rejection of the retired peer certificate or verifier credential. Other forms of revocation stay held when direct rejection evidence is unavailable. The output retains Unknown consumers, observed coverage gaps, and query truncation. The command returns 0 for verified approved checks, 1 for held, and 2 for invalid evidence. [Must-have acceptance](must-have-features.md) · [Packaged alternative fixture](candidate-package.md#verify-an-alternate-trust-path-offline)
+The review checks that the alternate relationship and consumer remain observed, the enrolled observer captured the approved operation under the candidate policy, and the application signed a passing outcome for that operation. Evidence can identify the exact HTTPS peer certificate, a client-pinned HTTPS trust anchor, a negotiated TLS selection, or a credential, issuer, identity, or token signature in the enrolled verifier decision. A revocation review also requires scoped rejection of the retired peer certificate or verifier credential. CA revocation stays held pending scoped CA rejection evidence. The output retains Unknown consumers, observed coverage gaps, and query truncation. The command returns 0 for verified approved checks, 1 for held, and 2 for invalid evidence. [Must-have acceptance](must-have-features.md) · [Packaged alternative fixture](candidate-package.md#verify-an-alternate-trust-path-offline)
 
 ### Exercise an independently implemented graph source
 
@@ -1065,6 +1065,12 @@ A probe config has these fields:
 ~~~
 
 Omit optional fields when unused. Add clientCertFile and clientKeyFile together for mTLS. Add retiredChallenge with url and identitySha256 for the negative control. Use the approved policy artifact's SHA-256 as policy. The probe credential must be an operator scoped to its enrolled target. Keep review credentials separate. Refresh short-lived coordinator and ServiceNow credentials through the deployment's approved credential mechanism.
+
+### Record the HTTPS trust anchor
+
+For a single-CA HTTPS observer, enter the public CA certificate's lowercase SHA-256 fingerprint as `trustAnchorSha256` and point `caFile` to a PEM containing just that CA. The probe allows the pinned CA to be a root or intermediate, uses it as its sole trust anchor, and records its fingerprint after a fresh, authorized handshake and a complete response. The served peer certificate fingerprint is recorded separately. Use a separate observer when testing another CA. A general-purpose bundle can still be used for HTTPS checks. Exact CA use remains Unknown for that bundle. [Node TLS secure context options](https://nodejs.org/api/tls.html#tlscreatesecurecontextoptions)
+
+The signed observation adds a `trusts` edge from the calling service to the CA. Query that CA under **Workflow impact** or **Directed trust graph → Consumers**. The workflow-scoped CBOM links the required path and observer to the CA. For a replacement rehearsal, use a signed application outcome for the same operation and the approved alternate graph edge. Evidence is scoped to the enrolled observer. [Alternate trust path review](#verify-a-rehearsal-with-an-alternate-trust-path) · [TO-13 and TO-14](trust-observability-spec.md#functional-requirements)
 
 ### Require a signed application outcome
 

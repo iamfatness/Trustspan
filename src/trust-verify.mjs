@@ -31,6 +31,7 @@ import { verifyWindowsFleetReport } from './trust-windows-fleet.mjs';
 import { verifyWindowsDnsReport } from './trust-windows-dns.mjs';
 import { iisDeploymentClient, verifyIisDeployment } from './trust-iis-deployment.mjs';
 import { validateEffectiveCaa, validateZoneAudit } from './trust-dns.mjs';
+import { validateTlsAnchorObservation } from './trust-bundles.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentWindowKind, verifyIncidentWindow } from './trust-incident-window.mjs';
 import { incidentPairKey, verifyIncidentFailureCutoffs } from './trust-incident-scope.mjs';
@@ -173,6 +174,7 @@ function verifyPaths(paths, scope, expected) {
     if (payload.dns?.effectiveCaa) validateEffectiveCaa(payload.dns.effectiveCaa, payload.dns.name);
     if (payload.dns?.zoneAudit) validateZoneAudit(payload.dns.zoneAudit, payload.dns.zone, payload.observedAt, payload.dns);
     assert.equal(hash(payload.transport ?? null), hash(item.transport ?? null), 'TLS metadata differs from the signed probe');
+    validateTlsAnchorObservation(payload);
     assert.equal(hash(payload.endpoint ?? null), hash(item.endpoint ?? null),
       location?.endpoint ? 'Enrolled endpoint differs from the signed probe' : 'HTTPS endpoint differs from the signed probe');
     assert.equal(hash(payload.ssh ?? null), hash(item.ssh ?? null), 'SSH evidence differs from the signed probe');
@@ -538,6 +540,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
           assert.ok(match.runtimeAssociations?.length && match.chain.fromEntry && match.evidence === null);
           runtimeObserved++;
         }
+        const hasAnchorRole = Object.hasOwn(match, 'certificateRole');
+        if (hasAnchorRole) assert.ok(payload.subject.kind === 'certificate' && match.confidence === 'observed' &&
+          match.certificateRole === 'trust-anchor' && match.basis.includes('tls-trust-anchor'), 'Invalid certificate impact role');
         if (match.confidence !== 'observed') continue;
         const { payload: check, signer: probeSigner } = openSignedEnvelope(match.evidence, 'workflow-check', scope.trust.evidenceKeys);
         assert.equal(check.targetSha256, payload.targetSha256);
@@ -549,7 +554,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         assert.equal(check.observedAt, match.observedAt);
         assert.ok(Date.parse(check.observedAt) <= Date.parse(payload.at) + 5000);
         if (payload.subject.kind === 'certificate') {
-          assert.equal(check.identitySha256, payload.subject.id);
+          validateTlsAnchorObservation(check);
+          assert.equal(hasAnchorRole ? check.transport?.trustAnchorSha256 : check.identitySha256, payload.subject.id);
           assert.equal(check.trust, 'accepted');
         }
         if (payload.subject.kind === 'dns') assert.equal(check.dns?.name, payload.subject.id);
