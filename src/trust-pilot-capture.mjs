@@ -105,6 +105,36 @@ function captureChecks(reviewed, scope) {
     return verified;
   }
 
+  function verifyRecoveredIncident(document, waiting) {
+    const recovered = verifyTrustExport(document, 'trust-incident', scope);
+    assert.ok(recovered.recoveryVerified && recovered.incident === waiting.incident.id && recovered.workflow === enrollment.workflow,
+      'Wait for verified recovery of the recorded pilot incident');
+    if (reviewed.requireNoticeSequence) assert.equal(recovered.noticeSequence?.firstRecorded, 1,
+      'Recovered pilot evidence requires a complete signed incident notice sequence');
+    return openSignedEnvelope(document, 'trust-incident', [scope.coordinator]).payload;
+  }
+
+  function verifyRecoveredWebhook(document, incident, waiting, pendingWebhook) {
+    const closure = incident.events.at(-1);
+    const check = incident.checks.at(-1);
+    const partner = pilotPathCheck(check, enrollment.paths.partner);
+    assert.ok(check.version === enrollment.version && check.policy === enrollment.policy && check.since === waiting.since &&
+      waiting.at <= closure.at && closure.at <= approvedOrder.to, 'Webhook recovery belongs to another monitoring session or order window');
+    if (coordinatorBuild) assert.deepEqual(check.coordinatorBuild, coordinatorBuild, 'Recovery differs from the approved coordinator build');
+    assert.ok(partner.outcome?.status === 'passed' && partner.outcome.assertion === enrollment.outcome &&
+      partner.outcome.provenance === 'application' && partner.outcome.observedAt >= waiting.at &&
+      partner.outcome.observedAt <= closure.at, 'Webhook recovery requires the approved signed application acknowledgment');
+    verifyPilotControlCheckpoint({ snapshot: check, at: closure.at, checkpoint: 'incident-recovered' }, enrollment,
+      approvedOrder.operationSha256, approvedOrder.failureOperationSha256);
+    const { application } = verifyPilotOrderReceipts(approvedOrder, partner, 'Recovery', waiting.at);
+    assert.ok(pendingWebhook.at <= application.receivedAt && pendingWebhook.at < closure.at,
+      'Capture the pending webhook runtime before the order acknowledgment and recovery');
+    const proof = verifyPilotWebhookCheckpoint(document, reviewed,
+      { check: partner, at: closure.at, since: waiting.since, outcome: 'passed' }, scope);
+    assert.deepEqual(pendingWebhook.receipt, proof.receipt, 'Pending and recovered reports disagree on the retained pilot webhook batch receipt');
+    return { incident: incident.id, recoveryVerifiedAt: closure.at, application, webhookRuntime: proof };
+  }
+
   function verifySaved(prior, stage) {
     assert.ok([1, 2, 3].includes(prior?.schemaVersion), 'Unsupported pilot capture version');
     const hasBaselineGraph = prior.schemaVersion >= 2;
@@ -113,7 +143,8 @@ function captureChecks(reviewed, scope) {
       ...(Object.hasOwn(prior, 'baselineRouting') ? ['baselineRouting'] : []),
       ...(stage === 'pending' ? ['pending', 'pendingGraph'] : []), ...(hasPendingIncident ? ['pendingIncident'] : []),
       ...(stage === 'pending' && reviewed.webhookRuntimeSource ? ['pendingWebhookRuntime',
-        ...(Object.hasOwn(prior, 'recoveredWebhookRuntime') ? ['recoveredWebhookRuntime'] : [])] : [])]);
+        ...(Object.hasOwn(prior, 'recoveredWebhookRuntime') ? ['recoveredWebhookRuntime'] : []),
+        ...(Object.hasOwn(prior, 'recoveredIncident') ? ['recoveredIncident'] : [])] : [])]);
     assert.equal(prior.kind, captureKind);
     assert.equal(prior.enrollmentSha256, enrollmentSha256, 'Capture belongs to another signed pilot approval');
     if (reviewed.evidenceClass === 'live-customer') {
@@ -137,15 +168,24 @@ function captureChecks(reviewed, scope) {
       routingPreflight, pendingWebhook };
   }
 
-  return { signed, checkpoint, baselineHealth, verifyBaselineRouting, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse, verifySaved };
+  return { signed, checkpoint, baselineHealth, verifyBaselineRouting, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse,
+    verifyRecoveredIncident, verifyRecoveredWebhook, verifySaved };
 }
 
 function verifyCheckpoint(stage, prior, { enrollment, authorization, preflights }, scope, requireLive) {
   const reviewed = verifyPilotEnrollment(enrollment, authorization, preflights, scope, requireLive);
+  const { verifySaved, verifyRecoveredIncident, verifyRecoveredWebhook } = captureChecks(reviewed, scope);
   const { initial, waiting, baselineDependencies, pendingDependencies, pendingIncident, routingPreflight, pendingWebhook } =
-    captureChecks(reviewed, scope).verifySaved(prior, stage);
+    verifySaved(prior, stage === 'recovery' ? 'pending' : stage);
   assert.ok(baselineDependencies, 'Checkpoint review requires the signed baseline dependency graph');
-  if (stage === 'pending') assert.ok(pendingIncident, 'Checkpoint review requires the signed pending incident response');
+  if (stage !== 'baseline') assert.ok(pendingIncident, 'Checkpoint review requires the signed pending incident response');
+  let recovery;
+  if (stage === 'recovery') {
+    assert.ok(pendingWebhook && prior.recoveredIncident && prior.recoveredWebhookRuntime,
+      'Recovery checkpoint review requires the signed recovered incident and webhook runtime');
+    recovery = verifyRecoveredWebhook(prior.recoveredWebhookRuntime, verifyRecoveredIncident(prior.recoveredIncident, waiting),
+      waiting, pendingWebhook);
+  }
   return {
     schemaVersion: 1, kind: 'trust-pilot-checkpoint-review', stage, evidenceClass: reviewed.evidenceClass,
     targetSha256: reviewed.enrollment.targetSha256, workflow: initial.workflow, workflowRevision: initial.version,
@@ -161,6 +201,7 @@ function verifyCheckpoint(stage, prior, { enrollment, authorization, preflights 
       response: pendingIncident.response, traceCoverage: pendingDependencies.traceCoverage,
       ...(pendingWebhook && { webhookRuntime: pendingWebhook }),
       ...(pendingDependencies.dependencies.pathReview && { pathReview: pendingDependencies.dependencies.pathReview }) } }),
+    ...(recovery && { recovery }),
   };
 }
 
@@ -220,7 +261,7 @@ export function verifyPilotReapproval(previous, replacement, scope, requireLive 
 
 export async function capturePilot(mode, { origin, token, enrollment: approval, authorization, preflights }, scope,
   { prior, requireLive = false, fetcher = fetch } = {}) {
-  assert.ok(modes.includes(mode), 'Choose baseline, pending, or complete');
+  assert.ok(modes.includes(mode), 'Choose baseline, pending, recovery, or complete');
   const site = captureOrigin(origin);
   assert.ok(typeof token === 'string' && /^[\x21-\x7e]+$/.test(token), 'Use a scoped reviewer token');
   assert.ok(authorization && preflights?.dynatrace && preflights.serviceNow, 'Supply the authorization and both connector preflights');
@@ -230,8 +271,8 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
   const workflow = '/api/v1/trust-workflows/' + target + '/' + enrollment.workflow;
   const settings = '/api/v1/trust-settings/' + target;
   const query = new URLSearchParams({ workflow: enrollment.workflow });
-  const { signed, checkpoint, baselineHealth, verifyBaselineRouting, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse, verifySaved } =
-    captureChecks(reviewed, scope);
+  const { signed, checkpoint, baselineHealth, verifyBaselineRouting, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse,
+    verifyRecoveredIncident, verifyRecoveredWebhook, verifySaved } = captureChecks(reviewed, scope);
 
   async function request(endpoint, label, body) {
     const response = await fetcher(new URL(endpoint, site), { redirect: 'error', signal: AbortSignal.timeout(15_000),
@@ -304,22 +345,19 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
   }
   if (requireNoticeSequence) assert.ok(hasPendingIncident, 'Sequenced pilot capture requires the signed pending incident response');
   const recovery = await incidentExport(waiting.incident.id, 'signed recovered incident');
-  const recovered = verifyTrustExport(recovery, 'trust-incident', scope);
-  assert.ok(recovered.recoveryVerified && recovered.incident === waiting.incident.id && recovered.workflow === enrollment.workflow,
-    'Wait for verified recovery of the recorded pilot incident');
-  if (requireNoticeSequence) assert.equal(recovered.noticeSequence?.firstRecorded, 1,
-    'Recovered pilot evidence requires a complete signed incident notice sequence');
-  const { payload: incident } = openSignedEnvelope(recovery, 'trust-incident', [scope.coordinator]);
+  const incident = verifyRecoveredIncident(recovery, waiting);
   const closure = incident.events.at(-1);
-  const recoveredPartner = pilotPathCheck(incident.checks.at(-1), enrollment.paths.partner);
-  if (reviewed.requireOrderReceiptWindow) verifyPilotOrderReceipts(reviewed.approvedOrder, recoveredPartner, 'Recovery', waiting.at);
   const recoveredWebhookRuntime = reviewed.webhookRuntimeSource ? prior.recoveredWebhookRuntime ?? await captureWebhookRuntime() : null;
   if (reviewed.webhookRuntimeSource) {
-    const recoveredWebhook = verifyPilotWebhookCheckpoint(recoveredWebhookRuntime, reviewed,
-      { check: recoveredPartner, at: closure.at, since: initial.since, outcome: 'passed' }, scope);
-    assert.deepEqual(pendingWebhook.receipt, recoveredWebhook.receipt, 'Pending and recovered reports disagree on the retained pilot webhook batch receipt');
+    const current = verifyRecoveredWebhook(recoveredWebhookRuntime, incident, waiting, pendingWebhook);
+    if (prior.recoveredIncident) {
+      const saved = verifyRecoveredWebhook(recoveredWebhookRuntime, verifyRecoveredIncident(prior.recoveredIncident, waiting), waiting, pendingWebhook);
+      assert.deepEqual(current, saved, 'The final pilot incident differs from the saved recovery checkpoint');
+    }
+  } else if (reviewed.requireOrderReceiptWindow) {
+    verifyPilotOrderReceipts(approvedOrder, pilotPathCheck(incident.checks.at(-1), enrollment.paths.partner), 'Recovery', waiting.at);
   }
-  if (mode === 'recovery') return { ...prior, recoveredWebhookRuntime };
+  if (mode === 'recovery') return { ...prior, recoveredWebhookRuntime, recoveredIncident: recovery };
   if (approvedDestinations) {
     const deliveries = pilotDestinationReceipts(incident, approvedDestinations, enrollment.supportGroup);
     assert.ok(deliveries.recovery.length, 'Wait for an approved destination to accept the recovery notice');
@@ -382,13 +420,13 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   try {
     const { positionals: [mode, filename, checkpoint, ...extra], values } = parseArgs({ allowPositionals: true,
       options: { 'require-live-evidence': { type: 'boolean' }, output: { type: 'string' } } });
-    const offlineStage = ['verify-baseline', 'verify-pending'].includes(mode) ? mode.slice(7) : undefined;
+    const offlineStage = ['verify-baseline', 'verify-pending', 'verify-recovery'].includes(mode) ? mode.slice(7) : undefined;
     const reapproval = mode === 'verify-reapproval';
     assert.ok((modes.includes(mode) || offlineStage || reapproval) && filename &&
       Boolean(checkpoint) === (mode !== 'baseline') && extra.length === (reapproval ? 2 : 0),
       'Usage: node src/trust-pilot-capture.mjs baseline|pending|recovery|complete capture-config.json [prior-capture.json] ' +
       '[--require-live-evidence] [--output new-capture.json]\n' +
-      '       node src/trust-pilot-capture.mjs verify-baseline|verify-pending review-config.json saved-capture.json ' +
+      '       node src/trust-pilot-capture.mjs verify-baseline|verify-pending|verify-recovery review-config.json saved-capture.json ' +
       '[--require-live-evidence] [--output review.json]\n' +
       '       node src/trust-pilot-capture.mjs verify-reapproval previous-config.json previous-baseline.json ' +
       'replacement-config.json replacement-baseline.json [--require-live-evidence] [--output review.json]');

@@ -443,6 +443,7 @@ jobs:
                     "/proof/$capture/${pair#*:}.json" "/proof/$capture/reviewer-public.pem" \
                     --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$1"
                 done
+                node src/trust-pilot-capture.mjs verify-recovery "/proof/$capture/webhook-checkpoint-config.json" "/proof/$capture/webhook-recovery.json"
                 node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/webhook-bundle.json" "/proof/$capture/verification.json" \
                   "/proof/$capture/webhook-review-receipt.json" "/proof/$capture/reviewer-public.pem" \
                   --require-webhook-runtime --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$1"

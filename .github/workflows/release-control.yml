@@ -183,6 +183,8 @@ jobs:
               "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/${pair#*:}.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/reviewer-public.pem" \
               --require-notice-sequence --source-commit "$GITHUB_SHA"
           done
+          sudo unshare --net -- "$(command -v node)" src/trust-pilot-capture.mjs verify-recovery \
+            "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/webhook-checkpoint-config.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/webhook-recovery.json"
           sudo unshare --net -- "$(command -v node)" src/trust-pilot-review-receipt.mjs verify \
             "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/webhook-bundle.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/verification.json" \
             "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/webhook-review-receipt.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/reviewer-public.pem" \

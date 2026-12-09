@@ -2054,6 +2054,23 @@ try {
   const webhookRecovered = await runWebhookCapture('recovery', webhookPendingFile, '--output', webhookRecoveryFile);
   assert.deepEqual(webhookRecovered.pendingWebhookRuntime, webhookPending.pendingWebhookRuntime);
   await assert.rejects(runWebhookCapture('recovery', webhookRecoveryFile), /already contains signed webhook runtime/);
+  const webhookReviewConfig = files('webhook-pilot-review-config.json', {
+    ...JSON.parse(readFileSync(reviewConfig, 'utf8')), enrollment: JSON.parse(readFileSync(webhookConfig, 'utf8')).enrollment,
+  });
+  const earlyReview = JSON.parse(execFileSync(process.execPath,
+    ['src/trust-pilot-capture.mjs', 'verify-recovery', webhookReviewConfig, webhookRecoveryFile], { encoding: 'utf8' }));
+  assert.equal(earlyReview.stage, 'recovery');
+  assert.equal(earlyReview.pending.applicationOutcome, 'missing');
+  assert.equal(earlyReview.recovery.webhookRuntime.outcome, 'passed');
+  assert.deepEqual(earlyReview.pending.webhookRuntime.receipt, earlyReview.recovery.webhookRuntime.receipt);
+  const missingIncidentFile = files('webhook-no-closure.json', { ...webhookRecovered, recoveredIncident: undefined });
+  const borrowedIncidentFile = files('webhook-open-incident.json', { ...webhookRecovered, recoveredIncident: webhookRecovered.pendingIncident });
+  for (const [file, reason] of [[missingIncidentFile, /requires the signed recovered incident/],
+    [borrowedIncidentFile, /Wait for verified recovery of the recorded pilot incident/]]) {
+    const denied = spawnSync(process.execPath, ['src/trust-pilot-capture.mjs', 'verify-recovery', webhookReviewConfig, file], { encoding: 'utf8' });
+    assert.equal(denied.status, 2, denied.stderr);
+    assert.match(denied.stderr, reason);
+  }
   assert.equal(recoveredRuntimeOperation.eventSha256, pendingRuntimeOperation.eventSha256);
   assert.equal(recoveredRuntimeOperation.probeReceiptSha256, pendingRuntimeOperation.probeReceiptSha256);
   assert.equal(recoveredRuntimeOperation.verifierReceiptSha256, pendingRuntimeOperation.verifierReceiptSha256);
@@ -2297,6 +2314,10 @@ try {
     packageFile('routing-pending.json', JSON.stringify(routingPending) + '\n');
     packageFile('held-review-receipt.json', JSON.stringify(heldReviewReceipt) + '\n');
     packageFile('reviewer-public.pem', pilotReviewer.publicKey);
+    packageFile('webhook-checkpoint-config.json', JSON.stringify({ schemaVersion: 1, verification: 'verification.json',
+      enrollment: 'webhook-enrollment.json', authorization: 'authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' }) + '\n');
+    packageFile('webhook-enrollment.json', JSON.stringify(webhookEnrollment) + '\n');
+    packageFile('webhook-recovery.json', JSON.stringify(webhookRecovered) + '\n');
     packageFile('webhook-bundle.json', JSON.stringify(webhookBundle) + '\n');
     packageFile('webhook-review-receipt.json', JSON.stringify(webhookReviewReceipt) + '\n');
     packageFile('verification.json', JSON.stringify(verification) + '\n');
