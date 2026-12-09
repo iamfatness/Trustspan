@@ -86,7 +86,39 @@ export function summaryState(items) {
   return ['policy-violation', 'broken', 'unverified', 'healthy'].find(value => items.some(item => item.status === value));
 }
 
-export function verifiedRetirement(paths, identity) {
-  return paths.every(path => pathChecks(path).every(check => check.status === 'healthy' &&
-    check.retirement?.identitySha256 === identity && check.retirement.outcome === 'rejected'));
+export function matchesRetiredCaControl(observed, approved) {
+  return Boolean(observed && approved && observed.endpointSha256 === approved.endpointSha256 && observed.leafSha256 === approved.leafSha256);
+}
+
+const retirementPair = (path, observer) => JSON.stringify([path, observer ?? null]);
+
+export function validateRetiredCaControls(controls, identity) {
+  assert.match(identity, sha256, 'Specify the retired CA fingerprint');
+  assert.ok(Array.isArray(controls) && controls.length > 0 && controls.length <= 1200, 'Approve bounded CA controls for the required observers');
+  const result = new Map();
+  for (const control of controls) {
+    requireShape(control, ['path', 'observer', 'endpointSha256', 'leafSha256']);
+    for (const field of ['path', 'endpointSha256', 'leafSha256']) assert.match(control[field], sha256);
+    if (control.observer !== null) assert.match(control.observer, identifier);
+    assert.notEqual(control.leafSha256, identity, 'Approve the served leaf for the retired CA control');
+    const key = retirementPair(control.path, control.observer);
+    assert.ok(!result.has(key), 'Approve one CA control per required path and observer');
+    result.set(key, control);
+  }
+  return result;
+}
+
+export function verifiedPathRetirement(check, identity, approvedCaControl) {
+  const retirement = check.retirement;
+  return check.status === 'healthy' && retirement?.identitySha256 === identity && retirement.outcome === 'rejected' &&
+    (approvedCaControl ? matchesRetiredCaControl(retirement.anchorControl, approvedCaControl) : !retirement.anchorControl);
+}
+
+export function verifiedRetirement(paths, identity, retiredCaControls) {
+  const controls = retiredCaControls && validateRetiredCaControls(retiredCaControls, identity);
+  const pairs = paths.flatMap(item => pathChecks(item).map(check => [item.path.id, check]));
+  return (!controls || controls.size === pairs.length) && pairs.every(([path, check]) => {
+    const approved = controls?.get(retirementPair(path, check.vantage));
+    return (!controls || approved) && verifiedPathRetirement(check, identity, approved);
+  });
 }

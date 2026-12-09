@@ -6,7 +6,7 @@ import { digest, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { probeAlgorithms } from './trust-graph.mjs';
-import { httpsProbeAuthority, httpsProbeUrl, pathChecks } from './trust-vantages.mjs';
+import { httpsProbeAuthority, httpsProbeUrl, matchesRetiredCaControl, pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const approvalKind = 'trust-alternative-rehearsal-approval';
@@ -123,8 +123,7 @@ function retiredUse(subject, check, role, approvedControl, capturedAt, assessedA
         Boolean(retirement.anchorControl) !== (role === 'tls-trust-anchor')) return { status: 'unverified' };
     if (role === 'tls-trust-anchor') {
       if (!approvedControl) return { status: 'unverified', reason: 'retired-ca-control-unapproved' };
-      if (retirement.anchorControl.endpointSha256 !== approvedControl.endpointSha256 ||
-          retirement.anchorControl.leafSha256 !== approvedControl.leafSha256) {
+      if (!matchesRetiredCaControl(retirement.anchorControl, approvedControl)) {
         return { status: 'unverified', reason: 'retired-ca-control-mismatch' };
       }
     }

@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { replay, verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, requireShape, validateApproval } from './release-state.mjs';
-import { pathChecks, summaryState, validateHttpsEndpointPin, validateVantages, verifiedRetirement,
+import { pathChecks, summaryState, validateHttpsEndpointPin, validateRetiredCaControls, validateVantages, verifiedRetirement,
   verifyHttpsEndpointPin } from './trust-vantages.mjs';
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
@@ -20,7 +20,8 @@ import { incidentBackupRouteId, isIncidentCheckpointNotice, isIncidentNotice, va
 import { verifyIncidentActions, verifyOpeningOwnership } from './trust-incident-assignment.mjs';
 import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, consumerOutcomeBlocker, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
-import { compliantRotationLive, exceptionRequest, orderRequest, rotationExposures, verifyRotationAuthorization } from './trust-emergency.mjs';
+import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, rotationExposures,
+  verifyRotationAuthorization } from './trust-emergency.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { azureVersionClients, issuerClientState, issuerImpactCheck, verifyIssuerApproval } from './trust-issuer-actions.mjs';
@@ -615,13 +616,16 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   }
   assert.equal(payload.scope, scope.selected.targetSha256);
   const scopedWaves = payload.waves.some(wave => wave.workflowBinding);
+  const caControlRollout = payload.waves.some(wave => Object.hasOwn(wave.rotation ?? wave.workflowBinding ?? {}, 'retiredCaControls'));
   const { requireConsumerOutcomes } = payload;
+  if (caControlRollout) assert.ok(payload.dispatchApprovalRequired === true && payload.dispatchEvidence === true &&
+    (scopedWaves || payload.emergency), 'Approved CA controls require scoped waves with signed dispatch rechecks');
   if (requireConsumerOutcomes !== undefined) {
     assert.ok(requireConsumerOutcomes === true && (scopedWaves || payload.emergency) && payload.dispatchApprovalRequired === true,
       'Consumer outcome gates require bound releases and signed dispatch rechecks');
   }
   if (scopedWaves) {
-    assert.ok(!payload.emergency && payload.waves.length >= (requireConsumerOutcomes ? 1 : 2) &&
+    assert.ok(!payload.emergency && payload.waves.length >= (requireConsumerOutcomes || caControlRollout ? 1 : 2) &&
       new Set(payload.waves.map(wave => wave.target)).size === payload.waves.length);
     assert.equal(payload.target, payload.waves[0].target);
     assert.equal(payload.version, payload.waves[0].workflowBinding?.version);
@@ -638,11 +642,14 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   const confirmed = [];
   const usedExceptions = [];
   function verifyBoundWave(wave, enrolled) {
-    if (requireConsumerOutcomes) assert.ok(Object.keys((wave.rotation ?? wave.workflowBinding)?.consumerTargets ?? {}).length,
+    const binding = wave.rotation ?? wave.workflowBinding;
+    if (requireConsumerOutcomes) assert.ok(Object.keys(binding?.consumerTargets ?? {}).length,
       'Consumer outcome gates require enrolled replacements on each wave');
+    if (caControlRollout) validateRetiredCaControls(binding?.retiredCaControls, binding?.retiredIdentity);
+    else assert.ok(!Object.hasOwn(binding ?? {}, 'retiredCaControls'), 'Archived CA controls require a scoped CA rollout');
     if (!scopedWaves) return;
-    const binding = wave.workflowBinding;
-    requireShape(binding, ['targetSha256', 'version', 'policy', 'retiredIdentity', 'consumerTargets']);
+    requireShape(binding, ['targetSha256', 'version', 'policy', 'retiredIdentity', 'consumerTargets',
+      ...(caControlRollout ? ['retiredCaControls'] : [])]);
     assert.equal(binding.targetSha256, enrolled.selected.targetSha256);
     assert.match(binding.version, /^[a-f0-9]{64}$/);
     assert.equal(binding.policy, payload.policy);
@@ -700,8 +707,13 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     verifyWaveProof(decision.shadow, wave, decision.at, 'rehearsal', since);
     assert.equal(decision.shadow.evidence.state, 'healthy', 'Destination rehearsal failed');
     verifyConsumerOutcomes(decision.shadow);
-    const retired = (wave.rotation ?? wave.workflowBinding).retiredIdentity;
-    if (retired !== null) assert.ok(verifiedRetirement(decision.shadow.evidence.paths, retired),
+    const { retiredIdentity, retiredCaControls } = wave.rotation ?? wave.workflowBinding;
+    if (retiredCaControls) {
+      assert.ok(decision.approvedCaControl && decision.approvedCaControl.actor !== payload.actor,
+        'CA control approval must be independent');
+      verifyRotationAuthorization(decision.approvedCaControl, caControlRequest(payload, wave), scope, decision.at);
+    } else assert.ok(!Object.hasOwn(decision, 'approvedCaControl'), 'Unexpected CA control approval');
+    if (retiredIdentity !== null) assert.ok(verifiedRetirement(decision.shadow.evidence.paths, retiredIdentity, retiredCaControls),
       'Destination rehearsal retirement test failed');
     if (decision.baseline) {
       verifyWaveProof(decision.baseline, wave, decision.at, 'live', decision.baseline.since, true);
@@ -713,7 +725,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       const previous = payload.waves[index];
       assert.equal(earlier.status, 'verified');
       verifyWaveProof(proof, previous, decision.at, 'live', earlier.timeline.at(-1).at);
-      assert.ok(compliantRotationLive(proof, (previous.rotation ?? previous.workflowBinding).retiredIdentity),
+      assert.ok(compliantRotationLive(proof, previous.rotation ?? previous.workflowBinding),
         'Preceding recovery or retirement is unverified');
       verifyConsumerOutcomes(proof);
     }
@@ -807,6 +819,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(decision.lane, wave.position === 0 ? 'rehearsal' : 'live');
     verifyPaths(decision.paths, scope, decision);
     assert.ok(decision.paths.every(path => path.status === 'healthy'), 'A required wave check did not pass');
+    assert.ok(payload.retiredIdentity === null || !decision.paths.some(item => pathChecks(item).some(check =>
+      check.retirement?.identitySha256 === payload.retiredIdentity && check.retirement?.anchorControl)),
+    'Typed CA retirement requires approved controls in a scoped wave');
     if (payload.consumerTargets) {
       verifyConsumerProof(decision.consumerProof, payload.consumerTargets, decision.paths, scope, decision);
       assert.ok(decision.consumerProof.every(row => row.status === 'ready'), 'A required consumer did not verify the replacement');
@@ -863,8 +878,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     const lane = index < next ? 'live' : 'rehearsal';
     verifyWaveProof(proof, wave, payload.at, lane, since);
     if (lane === 'live') {
-      const retired = (wave.rotation ?? wave.workflowBinding).retiredIdentity;
-      assert.ok(compliantRotationLive(proof, retired), 'Preceding consumer outcome hold requires verified replacement and retirement');
+      assert.ok(compliantRotationLive(proof, wave.rotation ?? wave.workflowBinding),
+        'Preceding consumer outcome hold requires verified replacement and retirement');
     } else assert.equal(proof.evidence.state, 'healthy', 'Consumer outcome hold requires otherwise passing rehearsal checks');
     const reason = consumerOutcomeBlocker(proof, waveScopes.get(proof.target));
     assert.ok(reason && payload.blockedReason === 'Rollout held: ' + proof.target + ' · ' + reason,
@@ -913,13 +928,14 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     }
     if (payload.status === 'verified') {
       assert.ok(payload.retired && payload.rotationLive?.length === released.length &&
-        payload.rotationLive.every((proof, index) => compliantRotationLive(proof, payload.waves[index].rotation.retiredIdentity)),
+        payload.rotationLive.every((proof, index) => compliantRotationLive(proof, payload.waves[index].rotation)),
         'Emergency retirement requires current verified live evidence in every wave target');
       payload.rotationLive.forEach(verifyConsumerOutcomes);
     } else assert.equal(payload.retired, false, 'Emergency retirement is unverified');
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
       ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
-      ...(payload.status === 'verified' && payload.dispatchEvidence && { waveDispatchesVerified: payload.waves.length }) };
+      ...(payload.status === 'verified' && payload.dispatchEvidence && { waveDispatchesVerified: payload.waves.length,
+        ...(caControlRollout && { caRetirementControlsVerified: true }) }) };
   }
   if (scopedWaves) {
     if (payload.waveLive) {
@@ -930,7 +946,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       }
     }
     if (payload.status === 'verified') {
-      assert.ok(payload.waveLive?.every((proof, index) => compliantRotationLive(proof, payload.waves[index].workflowBinding.retiredIdentity)),
+      assert.ok(payload.waveLive?.every((proof, index) => compliantRotationLive(proof, payload.waves[index].workflowBinding)),
         'Completion requires current verified live evidence in every wave target');
       payload.waveLive.forEach(verifyConsumerOutcomes);
     }
@@ -938,6 +954,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
       ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
       ...(payload.status === 'verified' && { waveTargetsVerified: payload.waves.length,
+        ...(caControlRollout && { caRetirementControlsVerified: true }),
         ...(payload.dispatchEvidence && { waveDispatchesVerified: payload.waves.length }) }) };
   }
   if (payload.evidence) {

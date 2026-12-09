@@ -6,7 +6,7 @@ import { replay, verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
 import { consumerOutcome } from './trust-consumers.mjs';
 import { compliantRotationLive } from './trust-emergency.mjs';
-import { pathChecks, verifiedRetirement } from './trust-vantages.mjs';
+import { pathChecks, verifiedPathRetirement } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const latestTime = times => times.filter(Boolean).sort().at(-1) ?? null;
@@ -27,7 +27,8 @@ function measureWave(rollout, wave, index, scope, waveScope) {
   const paths = (proof ?? rehearsal)?.evidence.paths;
   const pairs = paths?.flatMap(({ path, ...item }) => pathChecks(item).map(check => {
     if (!proof) return { path: path.id, observer: check.vantage ?? null, status: 'awaiting-live-evidence', observedAt: null };
-    const retired = verifiedRetirement([check], rotation.retiredIdentity);
+    const approved = rotation.retiredCaControls?.find(control => control.path === path.id && control.observer === (check.vantage ?? null));
+    const retired = (!rotation.retiredCaControls || approved) && verifiedPathRetirement(check, rotation.retiredIdentity, approved);
     const status = retired ? 'verified' : check.status !== 'healthy' ? check.status : 'retirement-unverified';
     return { path: path.id, observer: check.vantage ?? null, status,
       observedAt: check.observedAt ?? null, retirementControl: check.retirement?.outcome ?? null,
@@ -42,7 +43,7 @@ function measureWave(rollout, wave, index, scope, waveScope) {
     }
     return { consumer, status: row?.status ?? 'awaiting-live-evidence' };
   }).filter(row => row.status !== 'ready');
-  const verified = Boolean(proof && compliantRotationLive(proof, rotation.retiredIdentity) && !unresolvedConsumers.length);
+  const verified = Boolean(proof && compliantRotationLive(proof, rotation) && !unresolvedConsumers.length);
   const verifiedAt = verified ? proof.at : null;
   const latestRequiredObservationAt = verified ? latestTime([
     ...pairs.map(pair => pair.requiredEvidenceAt),

@@ -52,7 +52,8 @@ function verifyRotationInventory(document, scope, path, check, { workflow, versi
     'Inventory path certificate differs from the signed observation');
 }
 
-export function verifyEmergencyRotation(report, expectedSource, { requireSignedCbom = false, requireScopedWaves = false, requireDispatchEvidence = false, requireQueuedWithdrawal = false, requireEmergencyDispatch = false } = {}) {
+export function verifyEmergencyRotation(report, expectedSource, { requireSignedCbom = false, requireScopedWaves = false,
+  requireDispatchEvidence = false, requireQueuedWithdrawal = false, requireEmergencyDispatch = false, requireCaRetirementControls = false } = {}) {
   checkManifest(report, 'emergency-rotation', expectedSource, requireSignedCbom ? [2] : [1, 2]);
   const { manifest } = report;
   assert.equal(new Set(manifest.targets).size, 2);
@@ -252,13 +253,49 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     assert.equal(final.result.waveTargetsVerified, manifest.targets.length);
     assert.equal(final.result.retired, true);
   }
+  if (requireCaRetirementControls) assert.ok(report.caRetirementRollouts, 'Current package requires approved CA retirement controls');
+  if (report.caRetirementRollouts) {
+    for (const type of ['planned', 'emergency']) {
+      const { evidenceClass, endpointHold, dispatchHold, precedingHold, completionHold, completed: completion } = report.caRetirementRollouts[type];
+      assert.equal(evidenceClass, 'fixture');
+      const [endpoint, dispatch, preceding, finalHold, completed] = [endpointHold, dispatchHold, precedingHold, completionHold, completion]
+        .map(verifiedRollout);
+      assert.equal(Boolean(completed.rollout.emergency), type === 'emergency');
+      assert.equal(completed.result.caRetirementControlsVerified, true);
+      assert.equal(completed.result.waveDispatchesVerified, manifest.targets.length);
+      for (const hold of [endpoint, dispatch, preceding, finalHold]) {
+        assert.equal(hold.rollout.id, completed.rollout.id);
+        assert.ok(hold.rollout.at < completed.rollout.at);
+        assert.equal(hold.result.retired, false);
+      }
+      assert.ok(endpoint.rollout.blockedReason.includes('reject the scoped retired identity in rehearsal'));
+      assert.equal(dispatch.rollout.waveDispatches[0], null);
+      assert.ok(preceding.rollout.blockedReason.includes('needs current live replacement and retired-identity rejection'));
+      const west = finalHold.rollout.waves[1];
+      const binding = west.rotation ?? west.workflowBinding;
+      const [approved] = binding.retiredCaControls;
+      const live = (finalHold.rollout.rotationLive ?? finalHold.rollout.waveLive)[1];
+      const [check] = pathChecks(live.evidence.paths.find(item => item.path.id === approved.path));
+      assert.equal(live.evidence.state, 'healthy');
+      assert.equal(check.retirement.outcome, 'rejected');
+      assert.equal(check.retirement.anchorControl.leafSha256, approved.leafSha256);
+      assert.notEqual(check.retirement.anchorControl.endpointSha256, approved.endpointSha256);
+      if (type === 'emergency') {
+        const held = verifyRetirementMetrics(completionHold, first, scopes);
+        assert.equal(held.waves[1].unresolvedPairs[0].status, 'retirement-unverified');
+        const measured = verifyRetirementMetrics(completion, first, scopes);
+        assert.ok(measured.retirementVerified && measured.waves.every(wave => wave.verifiedPairs === wave.requiredPairs));
+      }
+    }
+  }
   return { scenario: report.scenario, targets: manifest.targets, retirementVerified: true, externalGapRecorded: true,
     signedInventoriesVerified: report.schemaVersion === 2 ? report.before.length + report.after.length : 0,
     ...(report.expiredException && { emergencyWaveDispatchesVerified: manifest.targets.length, expiredExceptionWithdrawalVerified: true }),
     ...(report.plannedRollout && { plannedWaveTargetsVerified: manifest.targets.length }),
     ...(report.plannedRollout?.dispatchHold && { plannedWaveDispatchesVerified: manifest.targets.length }),
     ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
-    ...(report.plannedRollout?.expiredApproval && { queuedWithdrawalVerified: true }) };
+    ...(report.plannedRollout?.expiredApproval && { queuedWithdrawalVerified: true }),
+    ...(report.caRetirementRollouts && { caRetirementControlsVerified: true }) };
 }
 
 export function verifyArtifactRecovery(report, expectedSource, { requireArtifactImpact = false, requireMonitoringPolicyChange = false } = {}) {
@@ -410,13 +447,14 @@ export function verifyShortCertificateRenewal(report, expectedSource) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [directory, source, ...flags] = process.argv.slice(2);
-  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-artifact-impact', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change'].includes(flag)),
-    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-artifact-impact] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change]');
+  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-artifact-impact', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls'].includes(flag)),
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-artifact-impact] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
   const requireSignedCbom = flags.includes('--require-signed-cbom');
   console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom,
     requireScopedWaves: flags.includes('--require-scoped-waves'), requireDispatchEvidence: flags.includes('--require-dispatch-evidence'), requireQueuedWithdrawal: flags.includes('--require-queued-withdrawal'),
-    requireEmergencyDispatch: flags.includes('--require-emergency-dispatch') })));
+    requireEmergencyDispatch: flags.includes('--require-emergency-dispatch'),
+    requireCaRetirementControls: flags.includes('--require-ca-retirement-controls') })));
   console.log(JSON.stringify(verifyArtifactRecovery(read('artifact-recovery.json'), source,
     { requireArtifactImpact: flags.includes('--require-artifact-impact'), requireMonitoringPolicyChange: flags.includes('--require-monitoring-policy-change') })));
   const renewal = 'short-certificate-renewal.json';
