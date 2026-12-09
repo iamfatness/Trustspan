@@ -122,11 +122,18 @@ export function consumerStageIntervals({ issuedAt, distributedAt, loadedAt, exer
   };
 }
 
+function firstUseInLoad(row, event, since) {
+  const { loaded, exercised } = row.stages;
+  return loaded.status === 'observed' && exercised.status === 'observed' && event?.digest === loaded.event.digest &&
+    event.stateAt >= loaded.event.stateAt && event.stateAt >= since && event.observedAt <= exercised.event.observedAt;
+}
+
 export function reviewCurrentConsumer(row, health, context, scope) {
   const observedAt = stage => row.stages[stage].status === 'observed' ? row.stages[stage].event.stateAt : null;
   const timing = consumerStageIntervals({
     issuedAt: observedAt('issued'), distributedAt: observedAt('distributed'),
-    loadedAt: observedAt('loaded'), exercisedAt: observedAt('exercised'),
+    loadedAt: observedAt('loaded'),
+    exercisedAt: Object.hasOwn(row, 'firstUse') ? row.firstUse?.event.stateAt : observedAt('exercised'),
   });
   if (!health.requiredOutcomes?.[row.rule.path]) return { timing };
   const applicationOutcome = row.status === 'ready' ?
@@ -292,21 +299,40 @@ export class TrustConsumers {
     assert.equal(hash(JSON.parse(prior.document)), hash(document), 'Conflicting consumer observation at the same time');
   }
 
-  assess(workflow, scope, policy, lane, now, since, targets = {}, includeEvidence = false) {
+  assess(workflow, scope, policy, lane, now, since, targets = {}, includeEvidence = false, { includeFirstUse = false } = {}) {
     const at = iso(now);
     const rows = this.db.prepare('SELECT document,received_at FROM trust_consumer_observations WHERE scope=? AND workflow=? AND version=?' +
       ' AND consumer=? AND stream=? AND stage=? AND observed_at<=? AND received_at<=? ORDER BY observed_at DESC LIMIT 1');
+    const priorUses = includeFirstUse && this.db.prepare('SELECT document,received_at FROM trust_consumer_observations' +
+      " WHERE scope=? AND workflow=? AND version=? AND consumer=? AND stream=? AND stage='exercised'" +
+      ' AND observed_at>=? AND observed_at<=? AND received_at<=? ORDER BY observed_at');
     return (workflow.consumers ?? []).map(rule => {
-      const records = {};
-      for (const stage of stages) {
-        const row = policy && rows.get(scope.selected.targetSha256, workflow.id, workflow.version, rule.id, checkStream(policy, lane), stage, at, at);
-        if (!row) continue;
+      const binding = [scope.selected.targetSha256, workflow.id, workflow.version, rule.id, checkStream(policy, lane)];
+      const decode = row => {
         const evidence = JSON.parse(row.document);
         const { payload: event, signer } = openSignedEnvelope(evidence, 'workflow-consumer', scope.trust.evidenceKeys);
         matchConsumer(event, signer, rule);
-        records[stage] = { event, ...(includeEvidence && { evidence, receivedAt: row.received_at }) };
+        return { event, ...(includeEvidence && { evidence, receivedAt: row.received_at }) };
+      };
+      const records = {};
+      for (const stage of stages) {
+        const row = policy && rows.get(...binding, stage, at, at);
+        if (row) records[stage] = decode(row);
       }
-      return summarize(rule, records, Object.hasOwn(targets, rule.id) ? targets[rule.id] : null, at, since, workflow.maxAgeSeconds);
+      const summary = summarize(rule, records, Object.hasOwn(targets, rule.id) ? targets[rule.id] : null, at, since, workflow.maxAgeSeconds);
+      if (!priorUses) return summary;
+      summary.firstUse = null;
+      const { loaded, exercised } = summary.stages;
+      if (loaded.status === 'observed' && exercised.status === 'observed') {
+        const from = loaded.event.stateAt > since ? loaded.event.stateAt : since;
+        for (const row of priorUses.iterate(...binding, from, exercised.event.observedAt, at)) {
+          const receipt = decode(row);
+          if (!firstUseInLoad(summary, receipt.event, since)) continue;
+          summary.firstUse = receipt;
+          break;
+        }
+      }
+      return summary;
     });
   }
 }
@@ -317,10 +343,7 @@ export function verifyConsumerProof(proof, targets, paths, scope, context, { use
     context.requiredLocations, [...Object.values(context.requiredOutcomes ?? {}), ...Object.values(context.requiredDecisions ?? {})].map(rule => rule.signer));
   if (!useLatest) consumerTargets(targets, rules);
   for (const row of proof) {
-    const records = {};
-    for (const stage of stages) {
-      const entry = row.stages[stage];
-      if (!entry.evidence) continue;
+    const verifiedRecord = (entry, stage) => {
       const { payload: event, signer } = openSignedEnvelope(entry.evidence, 'workflow-consumer', scope.trust.evidenceKeys);
       validateConsumerEvidence(event);
       matchConsumer(event, signer, row.rule);
@@ -332,11 +355,23 @@ export function verifyConsumerProof(proof, targets, paths, scope, context, { use
         assert.ok(validTime(entry.receivedAt) && event.observedAt <= entry.receivedAt && entry.receivedAt <= context.at,
           'Consumer receipt is outside the signed evidence window');
       }
-      records[stage] = { event, evidence: entry.evidence, ...(hasReceiptTime && { receivedAt: entry.receivedAt }) };
-    }
+      return { event, evidence: entry.evidence, ...(hasReceiptTime && { receivedAt: entry.receivedAt }) };
+    };
+    const records = Object.fromEntries(stages.filter(stage => row.stages[stage].evidence)
+      .map(stage => [stage, verifiedRecord(row.stages[stage], stage)]));
     const expected = useLatest ? null : targets[row.rule.id];
-    assert.deepEqual(row, summarize(row.rule, records, expected, context.at, context.since, context.maxAgeSeconds),
-      'Consumer status disagrees with signed stage evidence');
+    const summary = summarize(row.rule, records, expected, context.at, context.since, context.maxAgeSeconds);
+    if (useLatest && Object.hasOwn(row, 'firstUse')) {
+      const firstUse = row.firstUse === null ? null : verifiedRecord(row.firstUse, 'exercised');
+      if (firstUse) {
+        assert.ok(firstUse.receivedAt && firstUseInLoad(summary, firstUse.event, context.since),
+          'First-use receipt must cover the material exercised after the current load');
+      } else {
+        assert.ok(!firstUseInLoad(summary, records.exercised?.event, context.since), 'Supply the first-use receipt for the current load');
+      }
+      summary.firstUse = firstUse;
+    }
+    assert.deepEqual(row, summary, 'Consumer status disagrees with signed stage evidence');
   }
 }
 

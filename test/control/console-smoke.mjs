@@ -1887,7 +1887,7 @@ try {
   await page.getByText('loaded · different digest', { exact: true }).waitFor();
   await page.getByText('exercised · unknown', { exact: true }).waitFor();
   await page.getByText('Same-operation application outcome · Unknown', { exact: true }).waitFor();
-  await page.getByText(/Reload · Unknown · First use · Unknown/).waitFor();
+  await page.getByText(/Reload · Unknown · First observed use · Unknown/).waitFor();
   const currentDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download current consumer evidence' }).click();
   const currentFile = await currentDownload;

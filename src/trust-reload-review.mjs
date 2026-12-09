@@ -22,7 +22,9 @@ function replacementTiming(row, context, replacementDigest, loaded, exercised) {
   const loadedAt = loaded?.digest === replacementDigest ? loaded.stateAt : null;
   const exercisedAt = exercised?.digest === replacementDigest ? exercised.stateAt : null;
   const timestamps = { issuedAt, distributedAt, loadedAt, exercisedAt };
-  return { ...timestamps, ...consumerStageIntervals(timestamps) };
+  if (!Object.hasOwn(row, 'firstUse')) return { ...timestamps, ...consumerStageIntervals(timestamps) };
+  const firstExercisedAt = exercisedAt && row.firstUse?.event.digest === replacementDigest ? row.firstUse.event.stateAt : null;
+  return { ...timestamps, firstExercisedAt, ...consumerStageIntervals({ ...timestamps, exercisedAt: firstExercisedAt }) };
 }
 
 function runtimeCheckpoint(row, context, kind, previousDigest, replacementDigest) {

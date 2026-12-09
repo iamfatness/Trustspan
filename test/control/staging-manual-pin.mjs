@@ -25,7 +25,7 @@ const responseBody = 'Checkout acknowledged';
 const stamp = () => new Date().toISOString();
 const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
 
-function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuilds, requireCurrentReview }) {
+function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuilds, requireCurrentReview, requireFirstUse }) {
   requireShape(packet, ['verification', 'session', 'plan', 'before', 'beforeImpact', 'waiting', 'earlyProbe', 'differentLeaf', 'recovered',
     ...(Object.hasOwn(packet, 'currentReviews') ? ['currentReviews'] : [])]);
   if (requireCurrentReview) assert.ok(packet.currentReviews, 'Current consumer and workflow checkpoints are required');
@@ -75,6 +75,23 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
     assert.equal(proof.applicationReceivedAt, recovered.check.outcome.receivedAt);
     assert.ok(proof.probeReceivedAt && proof.applicationReceivedAt);
   }
+  const consumerAt = checkpoint => {
+    const { payload } = openSignedEnvelope(packet[checkpoint].after, 'trust-consumer-report', [scope.coordinator]);
+    return payload.consumers.find(item => item.rule.id === packet.plan.consumer);
+  };
+  const finalConsumer = consumerAt('recovered');
+  const firstUseReceiptVerified = Object.hasOwn(finalConsumer, 'firstUse');
+  if (requireFirstUse) assert.equal(firstUseReceiptVerified, true, 'A signed first-use receipt is required');
+  if (firstUseReceiptVerified) {
+    const earlyConsumer = consumerAt('earlyProbe');
+    assert.deepEqual(finalConsumer.firstUse, earlyConsumer.firstUse);
+    assert.equal(finalConsumer.firstUse.event.operationSha256, earlyConsumer.stages.exercised.event.operationSha256);
+    assert.notEqual(finalConsumer.firstUse.event.operationSha256, proof.operationSha256);
+    const timing = recovered.row.after.replacementTiming;
+    assert.equal(timing.firstExercisedAt, finalConsumer.firstUse.event.stateAt);
+    assert.ok(timing.exercisedAt > timing.firstExercisedAt);
+    assert.equal(timing.firstUseMs, early.row.after.replacementTiming.firstUseMs);
+  }
   if (packet.currentReviews) {
     const names = ['waiting', 'earlyProbe', 'differentLeaf', 'recovered'];
     requireShape(packet.currentReviews, names);
@@ -111,7 +128,8 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
     heldBeforeManualLoad: true, rejectedEarlyProbe: true, rejectedDifferentLeaf: true, readiness: recovered.review.consumerReadiness,
     ...(probeReceiptVerified && { probeReceiptVerified }),
     ...(checkpointBuildsVerified && { checkpointBuildsVerified }),
-    ...(packet.currentReviews && { currentConsumerReviewsVerified: true }) };
+    ...(packet.currentReviews && { currentConsumerReviewsVerified: true }),
+    ...(firstUseReceiptVerified && { firstUseReceiptVerified }) };
 }
 
 async function capture(state) {
@@ -278,13 +296,14 @@ async function capture(state) {
 }
 
 const [mode, value, revision, ...flags] = process.argv.slice(2);
-const allowedFlags = ['--require-reload-receipts', '--require-checkpoint-builds', '--require-current-review'];
+const allowedFlags = ['--require-reload-receipts', '--require-checkpoint-builds', '--require-current-review', '--require-first-use'];
 assert.ok(['capture', 'verify'].includes(mode) && value &&
   (!flags.length || (mode === 'verify' && flags.every(flag => allowedFlags.includes(flag)))),
-'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--require-reload-receipts] [--require-checkpoint-builds] [--require-current-review]');
+'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--require-reload-receipts] [--require-checkpoint-builds] [--require-current-review] [--require-first-use]');
 assert.match(revision, gitCommit);
 console.log(JSON.stringify(mode === 'capture' ? await capture(value) : verify(readJSON(value), revision, {
   requireReceiptTiming: flags.includes('--require-reload-receipts'),
   requireCheckpointBuilds: flags.includes('--require-checkpoint-builds'),
   requireCurrentReview: flags.includes('--require-current-review'),
+  requireFirstUse: flags.includes('--require-first-use'),
 })));

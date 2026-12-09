@@ -575,7 +575,7 @@ export class TrustOperations {
     });
   }
 
-  consumerReport(target, id, now = Date.now()) {
+  consumerReport(target, id, now = Date.now(), { includeFirstUse = true } = {}) {
     const scope = this.scope(target);
     const workflow = this.workflow(target, id);
     const { policy, monitoringSince: since } = workflow;
@@ -585,7 +585,7 @@ export class TrustOperations {
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
       paths: workflow.paths.map(path => path.id), requiredLocations: workflow.vantages ?? {},
       requiredOutcomes: workflow.outcomes ?? {}, requiredDecisions: workflow.decisions ?? {},
-      consumers: this.consumers.assess(workflow, scope, policy, 'live', now, since, {}, true) };
+      consumers: this.consumers.assess(workflow, scope, policy, 'live', now, since, {}, true, { includeFirstUse }) };
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 
@@ -1130,9 +1130,10 @@ export class TrustOperations {
       const health = this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
       const context = { at: date(now), since, maxAgeSeconds: workflow.maxAgeSeconds };
       const consumerState = workflow.consumers &&
-        this.consumers.assess(workflow, scope, workflow.policy, 'live', now, since, {}, Boolean(workflow.policy)).map(row => {
+        this.consumers.assess(workflow, scope, workflow.policy, 'live', now, since, {}, Boolean(workflow.policy),
+          { includeFirstUse: Boolean(workflow.policy) }).map(({ firstUse, ...row }) => {
           if (!workflow.policy) return row;
-          const review = reviewCurrentConsumer(row, health, context, scope);
+          const review = reviewCurrentConsumer({ ...row, firstUse }, health, context, scope);
           // The live view carries receipt digests. The dedicated export carries the signed envelopes.
           const stages = Object.fromEntries(Object.entries(row.stages).map(([stage, { evidence, ...record }]) => [stage, record]));
           return { ...row, stages, ...review };
