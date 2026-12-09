@@ -136,7 +136,16 @@ export async function runOwnedArgoRollout({ location, source, observeGateway, ba
     const admin = process.env.KUBECONFIG;
     process.env.KUBECONFIG = join(location, 'coordinator-kubeconfig');
     try {
-      return await action();
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await action();
+        } catch (error) {
+          const transient = error.killed === true ||
+            /TLS handshake timeout|context deadline exceeded|connection refused|connection reset by peer/i.test(error.stderr ?? '');
+          if (!transient || attempt === 2) throw error;
+          await delay(350);
+        }
+      }
     } finally {
       if (admin === undefined) delete process.env.KUBECONFIG;
       else process.env.KUBECONFIG = admin;
