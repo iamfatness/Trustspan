@@ -115,7 +115,7 @@ jobs:
           node test/control/verify-pinned-consumer.mjs rehearsal/pinned-consumer-reload.json "$GITHUB_SHA" --require-timing-expiry
           node test/control/verify-cohort-reload.mjs rehearsal/pinned-cohort-reload.json "$GITHUB_SHA"
           node test/control/verify-cohort-reload.mjs rehearsal/unknown-predecessor-reload.json "$GITHUB_SHA"
-          node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness --require-approved-criteria --require-business-outcome
+          node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes
           node "$RUNNER_TEMP/cli/test/control/verify-graph-alternative.mjs" rehearsal/graph-alternative.json "$GITHUB_SHA"
           node "$RUNNER_TEMP/cli/test/control/https-trust-anchor.mjs" --verify rehearsal/https-trust-anchor.json "$GITHUB_SHA"
@@ -419,7 +419,7 @@ jobs:
               node test/control/verify-cohort-reload.mjs /proof/installed-pinned-cohort-reload.json "$1"
               node test/control/verify-cohort-reload.mjs /proof/unknown-predecessor-reload.json "$1"
               node test/control/verify-cohort-reload.mjs /proof/installed-unknown-predecessor-reload.json "$1"
-              node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1" --require-cohort-readiness --require-approved-criteria --require-business-outcome
+              node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1" --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff
               node test/control/staging-transition-outcome.mjs verify /proof/staging-transition-outcome.json "$1" --require-latest-selection
               node test/control/staging-federation-refresh.mjs verify /proof/staging-federation-refresh.json "$1"
               node test/control/staging-manual-pin.mjs verify /proof/staging-manual-pin.json "$1"

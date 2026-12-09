@@ -17,6 +17,7 @@ import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { sshEndpoint } from '../../src/trust-ssh.mjs';
 import { transitionReport } from '../../src/trust-transitions.mjs';
+import { checkStream } from '../../src/trust-vantages.mjs';
 import { approveTransitionCriteria, verifyApprovedTransitionCoverage, verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { businessCriteria, businessOutcomeRule, captureBusinessTransition, transitionResponse, verifyBusinessTransition } from './business-transition.mjs';
@@ -146,7 +147,7 @@ async function generate(file, sourceRevision) {
     const approvedReport = transitionReport(trust, targetId, { ...input, to: plan.to }, cutoff).evidence;
     const approvedHealth = trust.healthReport(targetId, workflowId, cutoff);
     const approved = verifyApprovedTransitionCoverage(approvedReport, approvedHealth, approval, scope, cutoff);
-    assert.equal(approved.readiness.status, 'meets-criteria');
+    assert.equal(approved.readiness.status, 'meets-criteria', JSON.stringify(approved.readiness));
     assert.equal(approved.approval.signer, evidenceKeyId(approver.publicKey));
     const anotherWindow = approveTransitionCriteria({ ...plan, to: new Date(cutoff + 1).toISOString() }, scope, approver.privateKey, start);
     assert.throws(() => verifyApprovedTransitionCoverage(approvedReport, approvedHealth, anotherWindow, scope, cutoff),
@@ -246,13 +247,73 @@ async function generate(file, sourceRevision) {
     const unenrolled = verifyTransitionCoverage(report, workflowHealth, scope, Date.now(), businessCriteria).readiness;
     assert.equal(unenrolled.status, 'hold');
     assert.ok(unenrolled.cohorts.every(cohort => cohort.reasons.includes('application-outcome-not-enrolled')));
+    tls.DEFAULT_ECDH_CURVE = groups.successor;
+    const delayedProbe = await runTrustProbe({
+      targetSha256, workflow: workflowId, version: workflow.version, path, policy, lane: 'live', vantage: 'storefront',
+      signingKeyFile: join(directory, 'storefront.key'), url: endpoints.get(groups.successor), expectedStatus: 200,
+      expectedBodySha256: bodySha256, caFile: certificate, disallowedIdentities: [],
+    });
+    const { payload: delayedCheck } = openSignedEnvelope(delayedProbe, 'workflow-check', scope.trust.evidenceKeys);
+    assert.equal(delayedCheck.transport.keyExchange, groups.successor);
+    assert.ok(delayedCheck.observedAt < plan.to, 'The delayed probe was performed within the approved window');
+    const firstReceipt = cutoff + 2000;
+    const replayedAt = firstReceipt + 1000;
+    trust.observe(targetId, workflowId, delayedProbe, firstReceipt);
+    trust.observe(targetId, workflowId, delayedProbe, replayedAt);
+    const historicalReport = transitionReport(trust, targetId, { ...input, to: plan.to }, replayedAt).evidence;
+    const subsequentReport = transitionReport(trust, targetId, { ...input, to: new Date(firstReceipt).toISOString() }, replayedAt).evidence;
+    const historicalHealth = trust.healthReport(targetId, workflowId, cutoff);
+    const archivedProbe = hash(delayedProbe);
+    const original = openSignedEnvelope(approvedReport, 'trust-transition', [scope.coordinator]).payload;
+    const historical = openSignedEnvelope(historicalReport, 'trust-transition', [scope.coordinator]).payload;
+    assert.deepEqual(historical.cohorts, original.cohorts);
+    assert.deepEqual(historicalHealth, approvedHealth, 'Later probe ingestion changed the historical health checkpoint');
+    const included = openSignedEnvelope(subsequentReport, 'trust-transition', [scope.coordinator]).payload;
+    const sampleWithReceipt = included.cohorts.find(cohort => cohort.vantage === 'storefront').samples
+      .find(sample => sample.observationSha256 === archivedProbe);
+    assert.equal(sampleWithReceipt.probeReceivedAt, new Date(firstReceipt).toISOString());
+    sampleWithReceipt.probeReceivedAt = new Date(replayedAt).toISOString();
+    assert.throws(() => verifyTrustExport(seal(included, coordinator.privateKey), 'trust-transition', scope, new Map(), replayedAt),
+      /Probe receipt arrived outside the transition window/);
+
+    const legacyDatabase = new DatabaseSync(':memory:');
+    let legacyReport;
+    let legacyHealth;
+    try {
+      legacyDatabase.exec('CREATE TABLE trust_checks (scope TEXT NOT NULL,workflow TEXT NOT NULL,version TEXT NOT NULL,path TEXT NOT NULL,' +
+        ' policy TEXT NOT NULL,observed_at TEXT NOT NULL,document TEXT NOT NULL,PRIMARY KEY(scope,workflow,version,path,policy,observed_at))');
+      const stream = checkStream(policy, 'live', 'storefront');
+      legacyDatabase.prepare('INSERT INTO trust_checks VALUES (?,?,?,?,?,?,?)')
+        .run(targetSha256, workflowId, workflow.version, path, stream, delayedCheck.observedAt, JSON.stringify(delayedProbe));
+      const legacy = new TrustOperations(legacyDatabase, new Map([[targetId, { ...scope, privateKey: coordinator.privateKey }]]));
+      legacyDatabase.prepare('INSERT INTO trust_workflows (scope,id,document) VALUES (?,?,?)')
+        .run(targetSha256, workflowId, JSON.stringify(trust.workflow(targetId, workflowId)));
+      for (const { samples } of original.cohorts) {
+        for (const sample of samples) {
+          legacy.observe(targetId, workflowId, original.probeReceipts[sample.observationSha256], Date.parse(sample.probeReceivedAt));
+        }
+      }
+      legacy.observe(targetId, workflowId, delayedProbe, replayedAt);
+      legacyReport = transitionReport(legacy, targetId, { ...input, to: plan.to }, replayedAt).evidence;
+      legacyHealth = legacy.healthReport(targetId, workflowId, cutoff);
+      assert.equal(legacyDatabase.prepare('SELECT received_at FROM trust_checks WHERE policy=? AND observed_at=?')
+        .get(stream, delayedCheck.observedAt).received_at, null, 'A retry must not invent a legacy receipt timestamp');
+      const readiness = verifyApprovedTransitionCoverage(legacyReport, legacyHealth, approval, scope, cutoff).readiness;
+      assert.equal(readiness.aggregate.meetsTarget, true);
+      assert.equal(readiness.status, 'hold');
+      assert.deepEqual(readiness.cohorts.find(cohort => cohort.observer === 'storefront').reasons, ['probe-receipt-time-unknown']);
+    } finally {
+      legacyDatabase.close();
+    }
+    const probeCutoff = { delayedProbe, historicalReport, historicalHealth, subsequentReport, legacyReport, legacyHealth,
+      firstReceipt: new Date(firstReceipt).toISOString(), replayedAt: new Date(replayedAt).toISOString() };
     const businessTransition = await captureBusinessTransition({ ...prepareBusinessTransition(trust, scope, application, observers, service),
       scope, approver: approver.privateKey, application: application.privateKey, endpoint: endpoints.get(groups.hybrid), caFile: certificate,
       observerFiles: Object.fromEntries(locations.map(location => [location, join(directory, location + '.key')])), evidenceClass: 'fixture' });
     const observerIds = Object.fromEntries([...observers].map(([location, pair]) => [location, evidenceKeyId(pair.publicKey)]));
     const evidence = seal({ schemaVersion: 1, kind: 'negotiated-tls-transition', evidenceClass: 'fixture',
       sourceRevision, path, sshPath, observerIds, report, probes, workflowHealth, delayedWorkflowHealth, approval, approvedReport,
-      approvedHealth, businessTransition }, coordinator.privateKey);
+      approvedHealth, businessTransition, probeCutoff }, coordinator.privateKey);
     writeFileSync(file, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   } finally {
     tls.DEFAULT_ECDH_CURVE = defaultGroups;
@@ -262,7 +323,7 @@ async function generate(file, sourceRevision) {
   }
 }
 
-function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteria, requireBusinessOutcome }) {
+function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteria, requireBusinessOutcome, requireProbeCutoff }) {
   const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
   const scope = verificationScope(verification);
   const { payload } = openSignedEnvelope(evidence, 'negotiated-tls-transition', [scope.coordinator]);
@@ -272,6 +333,7 @@ function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteri
   if (requireReadiness) assert.ok(payload.delayedWorkflowHealth, 'Missing signed stale cohort checkpoint');
   if (requireApprovedCriteria) assert.ok(payload.approval && payload.approvedReport && payload.approvedHealth, 'Missing signed transition criteria');
   if (requireBusinessOutcome) assert.ok(payload.businessTransition, 'Missing signed transition business outcome checkpoints');
+  if (requireProbeCutoff) assert.ok(payload.probeCutoff, 'Missing signed probe receipt cutoff evidence');
   const businessOutcome = payload.businessTransition && verifyBusinessTransition(payload.businessTransition, scope);
   const summary = verifyTrustExport(payload.report, 'trust-transition', scope);
   const { payload: report } = openSignedEnvelope(payload.report, 'trust-transition', [scope.coordinator]);
@@ -314,6 +376,39 @@ function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteri
     assert.equal(delayed.readiness.status, 'hold');
     assert.ok(delayed.readiness.aggregate.meetsTarget && delayed.readiness.cohorts.some(cohort => cohort.reasons.includes('stale')));
   }
+  if (payload.probeCutoff) {
+    const { delayedProbe, historicalReport, historicalHealth, subsequentReport, legacyReport, legacyHealth, firstReceipt, replayedAt } = payload.probeCutoff;
+    const { payload: late } = openSignedEnvelope(delayedProbe, 'workflow-check', scope.trust.evidenceKeys);
+    const lateDigest = hash(delayedProbe);
+    const { payload: initial } = openSignedEnvelope(payload.approvedReport, 'trust-transition', [scope.coordinator]);
+    const assessedAt = Date.parse(replayedAt);
+    const history = verifyTrustExport(historicalReport, 'trust-transition', scope, new Map(), assessedAt);
+    const later = verifyTrustExport(subsequentReport, 'trust-transition', scope, new Map(), assessedAt);
+    const legacy = verifyTrustExport(legacyReport, 'trust-transition', scope, new Map(), assessedAt);
+    const historyData = openSignedEnvelope(historicalReport, 'trust-transition', [scope.coordinator]).payload;
+    const laterData = openSignedEnvelope(subsequentReport, 'trust-transition', [scope.coordinator]).payload;
+    assert.ok(late.observedAt < initial.to && initial.to < firstReceipt && firstReceipt < replayedAt);
+    assert.equal(late.vantage, 'storefront');
+    assert.equal(late.transport.keyExchange, groups.successor);
+    assert.equal(historyData.to, initial.to);
+    assert.equal(laterData.to, firstReceipt);
+    assert.deepEqual(historyData.cohorts, initial.cohorts);
+    assert.deepEqual(historicalHealth, payload.approvedHealth);
+    assert.equal(history.probeReceiptCutoff, true);
+    assert.equal(history.totals.attempts, 16);
+    assert.equal(later.totals.attempts, 17);
+    assert.equal(later.totals.successor, history.totals.successor + 1);
+    assert.equal(historyData.probeReceipts[lateDigest], undefined);
+    const arrival = laterData.cohorts.flatMap(cohort => cohort.samples).find(sample => sample.observationSha256 === lateDigest);
+    assert.equal(arrival.probeReceivedAt, firstReceipt);
+    assert.equal(arrival.at, late.observedAt);
+    assert.equal(legacy.probeReceiptTimeUnknown, 1);
+    assert.equal(legacy.totals.attempts, 16);
+    const readiness = verifyApprovedTransitionCoverage(legacyReport, legacyHealth, payload.approval, scope, Date.parse(initial.to)).readiness;
+    assert.equal(readiness.status, 'hold');
+    assert.equal(readiness.aggregate.meetsTarget, true);
+    assert.deepEqual(readiness.cohorts.find(cohort => cohort.observer === 'storefront').reasons, ['probe-receipt-time-unknown']);
+  }
   for (const cohort of report.cohorts) {
     assert.equal(cohort.path, payload.path);
     assert.equal(cohort.freshness, 'current');
@@ -349,16 +444,18 @@ function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteri
     ...(payload.approval && { approvedCriteriaVerified: true }),
     ...(businessOutcome && { businessOutcome }),
     ...(payload.delayedWorkflowHealth && { verifiedAggregateWithStaleCohort: true }),
+    ...(payload.probeCutoff && { probeReceiptCutoffVerified: true }),
     ...(payload.sshPath && { excludedSshPaths: summary.excludedSshPaths }),
     ...(report.probeReceipts && { probeReceiptsVerified: summary.probeReceiptsVerified }) }));
 }
 
 const [mode, file, sourceRevision, ...flags] = process.argv.slice(2);
 assert.ok(['--generate', '--verify'].includes(mode) && file &&
-  flags.every(flag => ['--require-cohort-readiness', '--require-approved-criteria', '--require-business-outcome'].includes(flag)),
-  'Usage: node test/control/negotiated-transition.mjs --generate|--verify evidence.json source-commit [--require-cohort-readiness] [--require-approved-criteria] [--require-business-outcome]');
+  flags.every(flag => ['--require-cohort-readiness', '--require-approved-criteria', '--require-business-outcome', '--require-probe-receipt-cutoff'].includes(flag)),
+  'Usage: node test/control/negotiated-transition.mjs --generate|--verify evidence.json source-commit [--require-cohort-readiness] [--require-approved-criteria] [--require-business-outcome] [--require-probe-receipt-cutoff]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 if (mode === '--generate') await generate(file, sourceRevision);
 verify(file, sourceRevision, { requireReadiness: mode === '--generate' || flags.includes('--require-cohort-readiness'),
   requireApprovedCriteria: mode === '--generate' || flags.includes('--require-approved-criteria'),
-  requireBusinessOutcome: mode === '--generate' || flags.includes('--require-business-outcome') });
+  requireBusinessOutcome: mode === '--generate' || flags.includes('--require-business-outcome'),
+  requireProbeCutoff: mode === '--generate' || flags.includes('--require-probe-receipt-cutoff') });

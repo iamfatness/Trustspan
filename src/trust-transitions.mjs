@@ -103,7 +103,9 @@ function counts(rows, values) {
 
 function summarize(cohort, values, to, maxAgeSeconds) {
   const latest = cohort.latest;
-  return { counts: counts(cohort.samples, values), coverage: cohort.available > cohort.samples.length ? 'truncated' : 'complete',
+  const coverage = cohort.available > cohort.samples.length ? 'truncated' :
+    cohort.probeReceiptTimeUnknown ? 'receipt-time-unknown' : 'complete';
+  return { counts: counts(cohort.samples, values), coverage,
     freshness: !latest ? 'no-observations' : Date.parse(latest) + maxAgeSeconds * 1000 <= Date.parse(to) ? 'stale' : 'current' };
 }
 
@@ -133,7 +135,7 @@ export function transitionReport(trust, target, input, now = Date.now()) {
   const cohorts = workflow.paths.filter(path => profile ? workflow.decisions?.[path.id]?.profile === profile :
     sshScope.has(path.id) === sshOnly).flatMap(path =>
     (workflow.vantages?.[path.id] ?? [null]).map(location => ({ path: path.id, from: path.from.name, to: path.to.name,
-      vantage: location?.id ?? null, available: 0, latest: null, samples: [],
+      vantage: location?.id ?? null, available: 0, probeReceiptTimeUnknown: 0, latest: null, samples: [],
       ...(includeReceipts && { observerKey: location?.signer ?? null,
         ...(hasHttpsEndpointPin(location?.endpoint) && { httpsEndpoint: location.endpoint }),
         ...(location?.endpoint?.operation === ldapsOperation && { ldapsEndpoint: location.endpoint }),
@@ -145,13 +147,15 @@ export function transitionReport(trust, target, input, now = Date.now()) {
     const streams = cohorts.flatMap((row, index) => [index, row.path, checkStream(policy, input.lane, row.vantage)]);
     const enrolled = `WITH enrolled (cohort,path,stream) AS (VALUES ${cohorts.map(() => '(?,?,?)').join(',')}) `;
     const clause = ' FROM enrolled s JOIN trust_checks c ON c.path=s.path AND c.policy=s.stream' +
-      ' WHERE c.scope=? AND c.workflow=? AND c.version=? AND c.observed_at>? AND c.observed_at>=? AND c.observed_at<=?';
+      ' WHERE c.scope=? AND c.workflow=? AND c.version=? AND c.observed_at>? AND c.observed_at>=? AND c.observed_at<=?' +
+      ' AND (c.received_at IS NULL OR c.received_at<=?)';
     const select = columns => enrolled + 'SELECT ' + columns + clause;
-    const params = [...streams, scope.selected.targetSha256, workflow.id, workflow.version, from, lowerBound, to];
-    for (const row of trust.db.prepare(select('s.cohort, count(*) AS available, max(c.observed_at) AS latest') +
-      ' GROUP BY s.cohort').all(...params)) Object.assign(cohorts[row.cohort], { available: row.available, latest: row.latest });
-    for (const row of trust.db.prepare(select('s.cohort,c.document') +
-      ' ORDER BY c.observed_at DESC,s.cohort LIMIT ?').all(...params, includeReceipts ? receiptLimit : sampleLimit)) {
+    const params = [...streams, scope.selected.targetSha256, workflow.id, workflow.version, from, lowerBound, to, to];
+    for (const { cohort, ...coverage } of trust.db.prepare(select('s.cohort, count(c.received_at) AS available,' +
+      ' count(*) - count(c.received_at) AS probeReceiptTimeUnknown, max(CASE WHEN c.received_at IS NOT NULL THEN c.observed_at END) AS latest') +
+      ' GROUP BY s.cohort').all(...params)) Object.assign(cohorts[cohort], coverage);
+    for (const row of trust.db.prepare(select('s.cohort,c.document,c.received_at') +
+      ' AND c.received_at IS NOT NULL ORDER BY c.observed_at DESC,s.cohort LIMIT ?').all(...params, includeReceipts ? receiptLimit : sampleLimit)) {
       const evidence = JSON.parse(row.document);
       const { payload: check } = openSignedEnvelope(evidence, 'workflow-check', scope.trust.evidenceKeys);
       const rule = workflow.decisions?.[check.path];
@@ -164,12 +168,14 @@ export function transitionReport(trust, target, input, now = Date.now()) {
       if (includeReceipts) probeReceipts[observationSha256] = evidence;
       if (includeReceipts && verifier) verifierReceipts[verifierSha256] = verifier.evidence;
       cohorts[row.cohort].samples.push({ at: check.observedAt, selection: selection?.toLowerCase() ?? null, ...outcome, observationSha256,
+        probeReceivedAt: row.received_at,
         ...(verifier && { verifierSha256, verifierAt: verifier.payload.observedAt, verifierReceivedAt: verifier.receivedAt }) });
     }
   }
   const attempts = cohorts.flatMap(item => item.samples);
   const report = { workflow: { id: workflow.id, name: workflow.name, version: workflow.version }, environment: scope.selected.environment,
     audience: 'signed-probe-attempts', purpose: input.purpose, lane: input.lane, policy, from, to, lowerBound, selections: choices,
+    probeReceiptCutoff: true,
     maxAgeSeconds: workflow.maxAgeSeconds, cohorts: cohorts.map(cohort => ({ ...cohort, ...summarize(cohort, choices, to, workflow.maxAgeSeconds),
       ...(profile && { verifierOutcomes: verifierOutcomeCounts(cohort.samples) }) })),
     ...(!profile && (sshOnly ? { sshPaths } : { excludedSshPaths: sshPaths })),
@@ -258,6 +264,8 @@ export function verifyTransition(report, scope) {
   const distinctSamples = new Set();
   const receipts = { decisions: new Set(), operations: new Set(), verifierKeys: new Set() };
   const includesReceipts = Object.hasOwn(report, 'probeReceipts');
+  const receiptCutoff = Object.hasOwn(report, 'probeReceiptCutoff');
+  if (receiptCutoff) assert.equal(report.probeReceiptCutoff, true);
   const profile = transitionVerifierProfile(report.purpose);
   const signedOutcomes = Object.hasOwn(report, 'verifierOutcomes');
   if (signedOutcomes) assert.ok(profile, 'Verifier outcome counts require a verifier transition purpose');
@@ -314,6 +322,9 @@ export function verifyTransition(report, scope) {
     }
     distinct.add(hash({ path: cohort.path, vantage: cohort.vantage }));
     assert.ok(Number.isSafeInteger(cohort.available) && cohort.available >= cohort.samples.length);
+    if (receiptCutoff) assert.ok(Number.isSafeInteger(cohort.probeReceiptTimeUnknown) && cohort.probeReceiptTimeUnknown >= 0,
+      'Invalid count of probes without receipt timestamps');
+    else assert.equal(cohort.probeReceiptTimeUnknown, undefined, 'Unknown probe timing requires a receipt cutoff');
     assert.ok(cohort.available ? isoTime(cohort.latest) && cohort.latest > report.from && cohort.latest >= report.lowerBound &&
       cohort.latest <= report.to : cohort.latest === null);
     for (const sample of cohort.samples) {
@@ -322,6 +333,9 @@ export function verifyTransition(report, scope) {
       distinctSamples.add(sample.observationSha256);
       assert.ok(isoTime(sample.at) && sample.at > report.from && sample.at >= report.lowerBound && sample.at <= cohort.latest &&
         ['succeeded', 'failed', 'inconclusive'].includes(sample.result));
+      if (receiptCutoff) assert.ok(isoTime(sample.probeReceivedAt) && sample.probeReceivedAt <= report.to &&
+        Date.parse(sample.at) <= Date.parse(sample.probeReceivedAt) + 5000, 'Probe receipt arrived outside the transition window');
+      else assert.equal(sample.probeReceivedAt, undefined, 'Probe receipt times require a receipt cutoff');
       if (sample.selection !== null) assert.match(sample.selection, selectionPattern(report.purpose));
       if (Object.hasOwn(sample, 'verifierSha256')) {
         assert.ok(profile && isoTime(sample.verifierAt) && sample.verifierAt >= report.lowerBound && sample.verifierAt <= report.to);
@@ -368,6 +382,8 @@ export function verifyTransition(report, scope) {
     ...(sshOnly && { sshPaths }),
     ...(report.coordinatorBuild && { coordinatorBuild: report.coordinatorBuild }),
     ...(includesReceipts && { probeReceiptsVerified: distinctSamples.size }),
+    ...(receiptCutoff && { probeReceiptCutoff: true,
+      probeReceiptTimeUnknown: report.cohorts.reduce((total, cohort) => total + cohort.probeReceiptTimeUnknown, 0) }),
     ...(includesDecisions && { verifierReceiptsVerified: receipts.decisions.size }),
     ...(signedOutcomes && { verifierOutcomes: report.verifierOutcomes }) };
 }

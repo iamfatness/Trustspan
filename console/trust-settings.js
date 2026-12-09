@@ -365,6 +365,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             cohort.available + (cohort.available === 1 ? ' attempt' : ' attempts');
           const freshness = cohort.freshness === 'no-observations' ? 'No observations' : 'Latest probe ' + cohort.freshness;
           node(item, 'p', freshness + ' · ' + captured, 'meta');
+          if (cohort.probeReceiptTimeUnknown) node(item, 'p', cohort.probeReceiptTimeUnknown +
+            (cohort.probeReceiptTimeUnknown === 1 ? ' probe has an unknown receipt time' : ' probes have unknown receipt times'), 'meta');
           node(item, 'p', selections(cohort.counts) + ' · ' + results(cohort.counts), 'meta');
           verifierResults(item, cohort.verifierOutcomes);
         }

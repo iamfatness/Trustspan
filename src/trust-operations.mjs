@@ -73,7 +73,8 @@ export class TrustOperations {
       ' PRIMARY KEY (scope,entity));' +
       'CREATE TABLE IF NOT EXISTS trust_workflows (scope TEXT NOT NULL, id TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(scope,id));' +
       'CREATE TABLE IF NOT EXISTS trust_checks (scope TEXT NOT NULL, workflow TEXT NOT NULL, version TEXT NOT NULL, path TEXT NOT NULL,' +
-      ' policy TEXT NOT NULL, observed_at TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(scope,workflow,version,path,policy,observed_at));' +
+      ' policy TEXT NOT NULL, observed_at TEXT NOT NULL, document TEXT NOT NULL, received_at TEXT,' +
+      ' PRIMARY KEY(scope,workflow,version,path,policy,observed_at));' +
       'CREATE TABLE IF NOT EXISTS trust_incidents (scope TEXT NOT NULL, workflow TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(scope,workflow));' +
       "CREATE INDEX IF NOT EXISTS trust_incidents_queue ON trust_incidents(scope,json_extract(document,'$.open'),json_extract(document,'$.at') DESC);" +
       'CREATE TABLE IF NOT EXISTS trust_incident_events (scope TEXT NOT NULL,workflow TEXT NOT NULL,document TEXT NOT NULL);' +
@@ -92,6 +93,10 @@ export class TrustOperations {
     if (!db.prepare('PRAGMA table_info(trust_notifications)').all().some(column => column.name === 'confirmed_at')) {
       db.exec('ALTER TABLE trust_notifications ADD COLUMN confirmed_at TEXT');
     }
+    const hasProbeReceiptTime = () => db.prepare('PRAGMA table_info(trust_checks)').all().some(column => column.name === 'received_at');
+    if (!hasProbeReceiptTime()) this.transaction(() => {
+      if (!hasProbeReceiptTime()) db.exec('ALTER TABLE trust_checks ADD COLUMN received_at TEXT');
+    });
     if (!db.prepare('PRAGMA table_info(trust_notification_deliveries)').all().some(column => column.name === 'binding')) {
       db.exec('ALTER TABLE trust_notification_deliveries ADD COLUMN binding TEXT');
     }
@@ -445,7 +450,9 @@ export class TrustOperations {
       const workflow = this.#checkEnrollment(target, id, payload, signer);
       if (payload.operationSha256) this.outcomes.bindCheck(payload);
       const params = [payload.targetSha256, id, payload.version, payload.path, checkStream(payload.policy, payload.lane, payload.vantage), payload.observedAt];
-      const result = this.db.prepare('INSERT OR IGNORE INTO trust_checks VALUES (?,?,?,?,?,?,?)').run(...params, JSON.stringify(document));
+      const result = this.db.prepare('INSERT OR IGNORE INTO trust_checks' +
+        ' (scope,workflow,version,path,policy,observed_at,document,received_at) VALUES (?,?,?,?,?,?,?,?)')
+        .run(...params, JSON.stringify(document), date(now));
       if (!result.changes) {
         const prior = this.db.prepare('SELECT document FROM trust_checks WHERE scope=? AND workflow=? AND version=? AND path=?' +
           ' AND policy=? AND observed_at=?').get(...params);
@@ -668,7 +675,7 @@ export class TrustOperations {
     const discovery = snapshot?.workflows.find(draft => draft.id === workflow.id);
     const ownershipIssues = new Map((snapshot?.unmatched ?? []).map(item => [item.id, item.reason]));
     const check = this.db.prepare('SELECT document FROM trust_checks WHERE scope=? AND workflow=? AND version=? AND path=?' +
-      ' AND policy=? AND observed_at>=? AND observed_at<=? ORDER BY observed_at DESC LIMIT 2');
+      ' AND policy=? AND observed_at>=? AND observed_at<=? AND (received_at IS NULL OR received_at<=?) ORDER BY observed_at DESC LIMIT 2');
     const paths = workflow.paths.map(path => {
       const enrollment = this.topology?.dnsEnrollment(target, workflow.id, path.id);
       const outcomeRule = workflow.outcomes?.[path.id];
@@ -683,7 +690,7 @@ export class TrustOperations {
       }
       const assess = location => {
         const observations = policy ? check.all(scope.selected.targetSha256, workflow.id, workflow.version, path.id,
-          checkStream(policy, lane, location?.id), since, at).map(row => {
+          checkStream(policy, lane, location?.id), since, at, at).map(row => {
           const document = parsed(row);
           return { document, ...openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys).payload };
         }) : [];
