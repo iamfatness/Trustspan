@@ -181,7 +181,7 @@ export async function runOwnedArgoRollout({ location, source, observeGateway, ba
   const reconcile = (ctx, state) => readWithCoordinatorCredentials(() =>
     reconcileArgo(ctx.scope.argo, state.intent, () => store.assertDispatch(state)));
   const snapshot = (ctx, checkpoint) => readWithCoordinatorCredentials(() => readArgoApplication(ctx.scope.argo)).then(app =>
-    seal({ kind: evidenceKind, evidenceClass: 'owned-staging', sourceRevision: source, checkpoint, at: iso(), targetSha256: ctx.scope.selected.targetSha256,
+    seal({ schemaVersion: 1, kind: evidenceKind, evidenceClass: 'owned-staging', sourceRevision: source, checkpoint, at: iso(), targetSha256: ctx.scope.selected.targetSha256,
       application: app.metadata.name, appUidSha256: digest(app.metadata.uid), requestedGit: app.spec.source.targetRevision,
       observedGit: app.status.sync.revision, sync: app.status.sync.status,
       operationPending: Boolean(app.operation), operationId: app.metadata.annotations?.['trustspan.iamfatness.us/operation'] ?? null,
