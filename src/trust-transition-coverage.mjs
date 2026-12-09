@@ -145,6 +145,7 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
     const location = enrolled.get(key);
     assert.equal(cohort.observerKey, location?.signer ?? null, 'Transition observer key differs from the signed workflow');
     if (sshOnly) assert.deepEqual(cohort.sshEndpoint, location.endpoint, 'Transition SSH endpoint differs from the signed workflow');
+    if (cohort.ldapsEndpoint) assert.deepEqual(cohort.ldapsEndpoint, location?.endpoint, 'Transition LDAPS endpoint differs from the signed workflow');
   }
 
   return {

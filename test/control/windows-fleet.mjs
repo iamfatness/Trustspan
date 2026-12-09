@@ -16,6 +16,8 @@ import { assessImpact, impactReport } from '../../src/trust-impact.mjs';
 import { TrustGraph } from '../../src/trust-graph.mjs';
 import { inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
+import { transitionReport } from '../../src/trust-transitions.mjs';
+import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { TrustSetup } from '../../src/trust-setup.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
 import { signWindowsFleet, WindowsFleet } from '../../src/trust-windows-fleet.mjs';
@@ -301,7 +303,8 @@ try {
     '-CAcreateserial', '-days', '1', '-extfile', 'directory-leaf.ext', '-out', 'directory-leaf.pem'], { cwd: dir, stdio: 'ignore' });
   const leaf = new X509Certificate(read('directory-leaf.pem')).fingerprint256.replaceAll(':', '').toLowerCase();
   let directoryName = hostA;
-  const directoryServer = createServer({ cert: read('directory-leaf.pem'), key: read('directory-leaf.key') }, socket => {
+  const directoryServer = createServer({ cert: read('directory-leaf.pem'), key: read('directory-leaf.key'),
+    ecdhCurve: 'X25519MLKEM768' }, socket => {
     let request = Buffer.alloc(0);
     socket.on('data', chunk => {
       request = Buffer.concat([request, chunk]);
@@ -408,6 +411,30 @@ try {
     const coverage = verifyCbomCoverage(cbom, operationFailed, scope);
     assert.ok(coverage.pairs.some(item => item.observer === 'west' && item.certificateSha256 === leaf &&
       item.transport.trustAnchorSha256 === anchor.sha256));
+    const transition = transitionReport(trust, target, { workflow: workflow.id, purpose: 'tls-key-establishment', lane: 'live',
+      policy: null, from: new Date(at - 10_000).toISOString(), to: new Date(at).toISOString(),
+      selections: { legacy: ['x25519'], successor: ['mlkem768'], hybrid: ['x25519mlkem768'] }, includeReceipts: true }, at).evidence;
+    const transitionPayload = openSignedEnvelope(transition, 'trust-transition', [scope.coordinator]).payload;
+    assert.equal(transitionPayload.cohorts.length, 2);
+    for (const cohort of transitionPayload.cohorts) assert.deepEqual(cohort.ldapsEndpoint, endpoint);
+    const transitionReview = verifyTransitionCoverage(transition, operationFailed, scope, at);
+    const group = accepted.transport.keyExchange?.toLowerCase() ?? null;
+    assert.ok(group === null || group === 'x25519mlkem768');
+    assert.equal(transitionReview.totals.hybrid, group ? 2 : 0);
+    assert.equal(transitionReview.totals.inconclusive, group ? 0 : 2);
+    transitionPayload.cohorts[0].ldapsEndpoint.port = wrongPort;
+    assert.throws(() => verifyTrustExport(seal(transitionPayload, scope.privateKey), 'trust-transition', scope), /enrolled LDAPS endpoint/);
+    delete transitionPayload.cohorts[0].ldapsEndpoint;
+    assert.throws(() => verifyTrustExport(seal(transitionPayload, scope.privateKey), 'trust-transition', scope), /enrolled LDAPS observer/);
+    const later = at + 2;
+    const empty = transitionReport(trust, target, { workflow: workflow.id, purpose: transitionPayload.purpose, lane: 'live',
+      policy: null, from: new Date(at + 1).toISOString(), to: new Date(later).toISOString(),
+      selections: transitionPayload.selections, includeReceipts: true }, later).evidence;
+    const emptyPayload = openSignedEnvelope(empty, 'trust-transition', [scope.coordinator]).payload;
+    emptyPayload.cohorts[0].ldapsEndpoint.port = wrongPort;
+    const changedEndpoint = seal(emptyPayload, scope.privateKey);
+    verifyTrustExport(changedEndpoint, 'trust-transition', scope);
+    assert.throws(() => verifyTransitionCoverage(changedEndpoint, report(later), scope, later), /LDAPS endpoint differs from the signed workflow/);
     directoryName = hostA;
     assert.equal((await observe('west')).operation, 'passed');
     const recovered = report();
@@ -419,7 +446,7 @@ try {
     if (process.env.TRUSTSPAN_LDAPS_WORKFLOW_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_LDAPS_WORKFLOW_EVIDENCE, JSON.stringify({
       source: 'Disposable LDAP response fixture using actual TLS, two signed client locations and a pinned endpoint',
       evidenceClass: 'fixture', sourceRevision: process.env.GITHUB_SHA ?? null,
-      verification, missing, trustBroken, operationFailed, recovered, graph: graphEvidence, impact, cbom,
+      verification, missing, trustBroken, operationFailed, recovered, graph: graphEvidence, impact, cbom, transition,
     }, null, 2) + '\n');
   } finally {
     await new Promise(resolve => directoryServer.close(resolve));
