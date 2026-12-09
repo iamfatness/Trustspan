@@ -392,6 +392,13 @@ export function pilotDestinationReceipts(incident, destinations, group) {
     recovery: matched('trust-incident-recovered', incident.events.at(-1)) };
 }
 
+function verifyResponseOperators({ acknowledgedBy, mitigationRecordedBy }, approvedOperators) {
+  if (!approvedOperators) return false;
+  if (acknowledgedBy) assert.ok(approvedOperators.includes(acknowledgedBy), 'Pilot acknowledgment was recorded by an unapproved operator');
+  if (mitigationRecordedBy) assert.ok(approvedOperators.includes(mitigationRecordedBy), 'Pilot mitigation was recorded by an unapproved operator');
+  return Boolean(acknowledgedBy && mitigationRecordedBy);
+}
+
 export function verifyPilotPendingIncident(document,
   { initial, waiting, enrollment, approvedOrder, approvedDestinations, approvedResponseOperators, coordinatorBuild }, scope,
   now = Date.now()) {
@@ -419,13 +426,14 @@ export function verifyPilotPendingIncident(document,
       failure.observedAt >= initial.at && failure.observedAt >= approvedOrder.from && failure.observedAt <= opening.at,
     'Opening probe refers to another approved failure or falls outside its approved window');
   }
-  assertPilotIncidentResponse(metrics, { pending: true, approvedOperators: approvedResponseOperators });
+  assertPilotIncidentResponse(metrics, { pending: true });
+  const responseOperatorsVerified = verifyResponseOperators(metrics, approvedResponseOperators);
   const openingReceipts = approvedDestinations && pilotDestinationReceipts(incident, approvedDestinations, enrollment.supportGroup).opening;
   if (approvedDestinations) assert.ok(openingReceipts.length, 'An approved destination must accept the opening notice before pending capture');
   return { incident, openingReceipts, response: {
     capturedAt: incident.at, acknowledgedAt: metrics.acknowledgedAt, acknowledgedBy: metrics.acknowledgedBy,
     mitigationRecordedAt: metrics.mitigationRecordedAt, mitigationRecordedBy: metrics.mitigationRecordedBy,
-    ...(approvedResponseOperators && { responseOperatorsVerified: true }),
+    ...(approvedResponseOperators && { responseOperatorsVerified }),
     ...(openingReceipts && { approvedOpening: measureApprovedNotice(opening, openingReceipts) }), evidenceSha256: metrics.evidenceSha256,
   } };
 }
@@ -717,6 +725,7 @@ export function verifyPilotReview(plan, {
   }
 
   const destinationDeliveries = approval?.destinations && pilotDestinationReceipts(incident, approval.destinations, enrollment.supportGroup);
+  const responseOperatorsVerified = verifyResponseOperators(incidentMetrics, approval?.responseOperators);
   let pendingResponse;
   if (pendingIncident) {
     const { incident: stillOpen, openingReceipts, response } = verifyPilotPendingIncident(pendingIncident,
@@ -740,7 +749,7 @@ export function verifyPilotReview(plan, {
       recovery: measureApprovedNotice(closure, destinationDeliveries.recovery),
     } }),
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
-      approvedAt: approval.approvedAt, approver: approval.approver, responseOperatorsVerified: Boolean(approval.responseOperators) }),
+      approvedAt: approval.approvedAt, approver: approval.approver, responseOperatorsVerified }),
     ...(approval?.responseOperators && { approvedResponseOperators: approval.responseOperators }),
     ...(approvedOrder && { approvedOrder, approvedOrderVerified: true }),
     ...(openingFailure && { openingFailure }),
@@ -781,8 +790,10 @@ export function verifyPilotReview(plan, {
       ...(approval && { enrollment: hash(plan) }),
       ...(cbomCoverage && { cbomInventory: hash(cbomEvidence.inventory), cbomHealth: hash(cbomEvidence.health) }),
       ...(certificateImpact && { consumerImpact: hash(consumerImpact) }) } };
-  if (live || approval?.responseOperators) assertPilotIncidentResponse(review.incidentMetrics, { approvedOperators: approval.responseOperators });
-  if (live) assertPilotApprovedDestinations(review);
+  if (live) {
+    assertPilotIncidentResponse(review.incidentMetrics);
+    assertPilotApprovedDestinations(review);
+  }
   return review;
 }
 

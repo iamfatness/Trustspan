@@ -2059,6 +2059,7 @@ try {
   assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, recovery: incidentWithoutOpeningNotice }, verifying),
     /requires a confirmed opening notice/);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.openingNotice, 'not-recorded');
+  assert.equal(reviewWithoutOpeningNotice.responseOperatorsVerified, true);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.routingMs, null);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryNotice, 'confirmed');
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.recoveryMs, pilotReview.incidentMetrics.recoveryMs);
