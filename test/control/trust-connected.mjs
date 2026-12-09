@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
 import { createServer as createPortReservation } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -1467,10 +1467,15 @@ try {
   const captureConfig = files('pilot-capture-config.json', { schemaVersion: 1, origin: base, tokenEnv: 'TRUSTSPAN_TEST_CAPTURE_TOKEN',
     verification: pilotVerification, enrollment: enrollmentFile, authorization: authorizationFile,
     dynatrace: dynatraceArgs[1], serviceNow: preflightArgs.at(-1) });
-  const runCapture = async (mode, ...args) => JSON.parse((await promisify(execFile)(process.execPath,
-    ['src/trust-pilot-capture.mjs', mode, captureConfig, ...args], {
+  const runCapture = async (mode, ...args) => {
+    const { stdout } = await promisify(execFile)(process.execPath, ['src/trust-pilot-capture.mjs', mode, captureConfig, ...args], {
       env: { ...process.env, TRUSTSPAN_TEST_CAPTURE_TOKEN: reviewerAccess }, encoding: 'utf8',
-    })).stdout);
+    });
+    const outputFlag = args.indexOf('--output');
+    if (outputFlag === -1) return JSON.parse(stdout);
+    assert.equal(stdout, '', 'File capture keeps the evidence out of stdout');
+    return JSON.parse(readFileSync(args[outputFlag + 1], 'utf8'));
+  };
   const enrollmentReview = JSON.parse(execFileSync(process.execPath, fullEnrollmentArgs, { encoding: 'utf8' }));
   assert.equal(enrollmentReview.enrollmentVerified, true);
   assert.equal(enrollmentReview.evidenceClass, 'fixture');
@@ -1575,8 +1580,11 @@ try {
   await (await submitOrder(controlPath, 'control-partner'))();
   await (await submitOrder(partnerPath, 'original-partner'))();
   await assert.rejects(runCapture('baseline', '--require-live-evidence'), /requires a signed live-customer enrollment/);
-  const baselineCapture = await runCapture('baseline');
-  const baselineCaptureFile = files('pilot-baseline-capture.json', baselineCapture);
+  const baselineCaptureFile = join(dir, 'pilot-baseline-capture.json');
+  const baselineCapture = await runCapture('baseline', '--output', baselineCaptureFile);
+  await assert.rejects(runCapture('baseline', '--output', baselineCaptureFile), /Pilot capture output already exists/);
+  assert.deepEqual(JSON.parse(readFileSync(baselineCaptureFile, 'utf8')), baselineCapture);
+  if (process.platform !== 'win32') assert.equal(statSync(baselineCaptureFile).mode & 0o777, 0o600);
   const { baseline: baselineHealth, baselineGraph } = baselineCapture;
   assert.equal(baselineCapture.schemaVersion, 3);
   assert.ok(verifyTrustExport(baselineGraph, 'trust-graph-impact', verifying));
@@ -1638,8 +1646,10 @@ try {
   });
   assert.deepEqual([...partial.edge.sources].sort(), ['manual', 'topology']);
   assert.equal(partial.edge.to.ci.support.id, partnerOwner);
-  const pendingCapture = await runCapture('pending', baselineCaptureFile);
-  const pendingCaptureFile = files('pilot-pending-capture.json', pendingCapture);
+  await assert.rejects(runCapture('pending', baselineCaptureFile, '--output', baselineCaptureFile), /Pilot capture output already exists/);
+  assert.deepEqual(JSON.parse(readFileSync(baselineCaptureFile, 'utf8')), baselineCapture);
+  const pendingCaptureFile = join(dir, 'pilot-pending-capture.json');
+  const pendingCapture = await runCapture('pending', baselineCaptureFile, '--output', pendingCaptureFile);
   const { pending: waitingForOrder, pendingGraph, pendingIncident } = pendingCapture;
   assert.deepEqual(verifyHealth(waitingForOrder).incident, { id: incidentIdForPartner, open: true });
   assert.equal(verifyHealth(waitingForOrder).status, 'unverified');
@@ -1688,7 +1698,10 @@ try {
       } }), new RegExp(error));
     }
   }
-  await assert.rejects(runCapture('complete', pendingCaptureFile), /Wait for verified recovery/);
+  const completedCaptureFile = join(dir, 'pilot-complete-capture.json');
+  await assert.rejects(runCapture('complete', pendingCaptureFile, '--output', completedCaptureFile), /Wait for verified recovery/);
+  assert.equal(existsSync(completedCaptureFile), false);
+  assert.deepEqual(JSON.parse(readFileSync(pendingCaptureFile, 'utf8')), pendingCapture);
   const observedAt = new Date().toISOString();
   const runtimeTelemetry = signTelemetry({ targetSha256: selected.targetSha256, workflow: partnerWorkflowId, version: partnerWorkflow.version,
     path: partnerPath.id, vantage: partnerVantage, policy: partnerPolicy, lane: 'live', source: 'partner-events', profile: 'webhook',
@@ -1778,7 +1791,7 @@ try {
   const cbomEvidenceAction = 'cbom?' + new URLSearchParams({ format: 'evidence', workflow: partnerWorkflowId });
   const inventoryPacket = await read(reviewerAccess, cbomRoute + cbomEvidenceAction);
   const { inventory: signedCbom, health: missingObserver } = inventoryPacket;
-  const automatedBundle = await runCapture('complete', pendingCaptureFile);
+  const automatedBundle = await runCapture('complete', pendingCaptureFile, '--output', completedCaptureFile);
   const automatedReview = verifyPilotReviewBundle(automatedBundle, verifying);
   assert.equal(automatedReview.completeBundleVerified, true);
   assert.equal(automatedReview.evidenceClass, 'fixture');
