@@ -93,7 +93,7 @@ jobs:
             test/control/google-ca.mjs \
             test/trust-telemetry.mjs test/control/verify-runtime-compromise.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
             test/control/pinned-consumer.mjs test/control/verify-pinned-consumer.mjs test/control/verify-cohort-reload.mjs test/control/staging-incident-routing.mjs \
-            test/control/staging-advisory-dispatch.mjs test/control/staging-identity-rotation.mjs test/control/coordinator-upgrade.mjs test/control/staging-monitoring-restore.mjs \
+            test/control/staging-graph-path-scope.mjs test/control/staging-advisory-dispatch.mjs test/control/staging-identity-rotation.mjs test/control/coordinator-upgrade.mjs test/control/staging-monitoring-restore.mjs \
             test/control/business-transition.mjs test/control/staging-transition-outcome.mjs test/control/staging-federation-refresh.mjs test/control/staging-manual-pin.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
@@ -528,7 +528,7 @@ jobs:
           name: trustspan-installed-identity-rotation
           path: ${{ runner.temp }}/installed-identity-rotation.json
           if-no-files-found: error
-      - name: Verify installed graph adapter lifecycle offline
+      - name: Verify installed graph adapter lifecycle and workflow scope offline
         run: |
           set -euo pipefail
           docker run --rm --pull never --network none --read-only \
@@ -536,6 +536,11 @@ jobs:
             --workdir /app --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
             src/trust-graph-source-review.mjs --verify-lifecycle /adapter/verification.json /adapter/lifecycle.json --require-incident \
             | jq -e --arg revision "$GITHUB_SHA" '.qualification.coordinatorBuild.sourceRevision == $revision and (.incident.outcomes | length > 0)'
+          docker run --rm --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/evidence/installed-adapter-lifecycle,dst=/adapter,readonly" \
+            --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            test/control/staging-graph-path-scope.mjs /adapter/path-scope.json /adapter/verification.json "$GITHUB_SHA"
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-installed-adapter-lifecycle
