@@ -899,7 +899,11 @@ export function verifyPilotReview(plan, {
     verifyPilotGraphEndpoints(impactGraph, enrollment);
     assert.equal(impactGraph.maxAgeSeconds, graph.maxAgeSeconds, 'Reverse impact uses a different observer freshness window');
     const impactRoute = verifyGraphRoute(impactGraph);
-    assertPilotDiscoveryContinuity(recoveryDiscovery, impactRoute.discovery);
+    assertPilotDiscoveryContinuity(dependencyQueries.pending?.discovery ?? dependencyQueries.baseline?.discovery, impactRoute.discovery);
+    const impactFirst = impactGraph.at < graph.at ||
+      impactGraph.at === graph.at && impactRoute.discovery?.snapshotAt < recoveryDiscovery?.snapshotAt;
+    if (impactFirst) assertPilotDiscoveryContinuity(impactRoute.discovery, recoveryDiscovery);
+    else assertPilotDiscoveryContinuity(recoveryDiscovery, impactRoute.discovery);
     impactPathReview = reviewPilotGraphPaths(impactGraph, initial, requireReviewedPaths);
     impactOriginsMatched = impactRoute.connectorOriginsMatched;
     if (partnerRelationship && enrollment.manualDependency) assert.equal(impactRoute.declaration?.reference, manual.reference,
