@@ -18,6 +18,7 @@ import { incidentArtifactDeployments, incidentDeploymentBytes, incidentDeploymen
 import { incidentBackupRouteId, incidentDestinationFingerprint, isIncidentNotice, isIncidentReceiptNotice, notificationIncidentLink,
   parseReceiverReceipt, receiverReceiptContext, TrustNotificationStatus, verifyReceiverReceipt } from './trust-notification-status.mjs';
 import { assignedTeamAcceptance, assignmentNotice, incidentResponseRequest, incidentSupportGroup } from './trust-incident-assignment.mjs';
+import { incidentStateNotice } from './trust-incident-notices.mjs';
 import { incidentWindowKind, incidentWindowLimit, validateIncidentWindow } from './trust-incident-window.mjs';
 import { incidentCoverageDeadline, incidentFindingCutoff, incidentPairKey } from './trust-incident-scope.mjs';
 import { riskDeliveryHold } from './trust-risk.mjs';
@@ -740,6 +741,14 @@ export class TrustOperations {
       ...(workflow.outcomes && { requiredOutcomes: workflow.outcomes }), ...(workflow.decisions && { requiredDecisions: workflow.decisions }) };
   }
 
+  #nextIncidentNotice(scope, workflow, id) {
+    const row = this.db.prepare(`SELECT count(*) AS notices FROM trust_notifications
+      WHERE scope=? AND json_extract(document,'$.workflow')=? AND json_extract(document,'$.id')=?
+        AND json_extract(document,'$.kind') IN ('trust-incident-opened','trust-incident-updated','trust-incident-reassigned','trust-incident-recovered')`)
+      .get(scope, workflow, id);
+    return row.notices + 1;
+  }
+
   updateIncident(target, workflow, now) {
     if (!workflow.policy) return;
     const scope = this.scope(target).selected.targetSha256;
@@ -774,6 +783,10 @@ export class TrustOperations {
     if (incident.open) this.relationships.replace(scope, incident, incidentSignals(findings));
     if (sameFindings && hash(previousScope) === hash(incident.affected)) return;
     if (prior?.open && incident.open) incident.recipients = [...new Set([...prior.recipients, ...incident.recipients])].sort();
+    if (!sameFindings) {
+      incident.noticeSequence = this.#nextIncidentNotice(scope, workflow.id, incident.id);
+      if (incident.open && assignee) incident.noticeRecipients = [assignee.id];
+    }
     this.db.prepare('INSERT INTO trust_incidents VALUES (?,?,?) ON CONFLICT(scope,workflow) DO UPDATE SET document=excluded.document')
       .run(scope, workflow.id, JSON.stringify(assignee ? { ...incident, assignee } : incident));
     this.db.prepare('INSERT INTO trust_incident_events VALUES (?,?,?)').run(scope, workflow.id, JSON.stringify(incident));
@@ -784,8 +797,8 @@ export class TrustOperations {
       ...(incident.open && { transportFailureConfirmation: true }),
     }));
     if (sameFindings) return;
-    const message = { kind: incident.open ? prior?.open ? 'trust-incident-updated' : 'trust-incident-opened' : 'trust-incident-recovered',
-      target, ...incident, ...(incident.open && assignee && { recipients: [assignee.id] }) };
+    const kind = incident.open ? prior?.open ? 'trust-incident-updated' : 'trust-incident-opened' : 'trust-incident-recovered';
+    const message = incidentStateNotice(target, kind, incident);
     this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
       .run(hash(message), scope, now, JSON.stringify(message));
   }
@@ -794,10 +807,12 @@ export class TrustOperations {
     const scope = this.scope(target).selected.targetSha256;
     const { events, actions } = readIncidentHistory(this.db, scope, workflow, id);
     const deliveries = this.db.prepare("SELECT id,attempts,sent_at,confirmed_at,json_extract(document,'$.kind') AS kind," +
-      " json_extract(document,'$.deliveryBackup') AS backup,json_extract(document,'$.supersededBy') AS supersededBy FROM trust_notifications" +
-      " WHERE scope=? AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, id)
-      .map(({ id, attempts, sent_at, confirmed_at, kind, backup, supersededBy }) => ({
-        id, attempts, deliveredAt: sent_at, kind, ...(confirmed_at && { confirmedAt: confirmed_at }),
+      " json_extract(document,'$.noticeSequence') AS noticeSequence, json_extract(document,'$.deliveryBackup') AS backup," +
+      " json_extract(document,'$.supersededBy') AS supersededBy FROM trust_notifications" +
+      " WHERE scope=? AND json_extract(document,'$.workflow')=? AND json_extract(document,'$.id')=? ORDER BY rowid").all(scope, workflow, id)
+      .map(({ id, attempts, sent_at, confirmed_at, kind, noticeSequence, backup, supersededBy }) => ({
+        id, attempts, deliveredAt: sent_at, kind, ...(noticeSequence !== null && { noticeSequence }),
+        ...(confirmed_at && { confirmedAt: confirmed_at }),
         ...(backup && { backup: JSON.parse(backup) }),
         ...(supersededBy && { supersededBy }),
       }));
@@ -1012,7 +1027,8 @@ export class TrustOperations {
     assert.ok(fromGroups.length !== 1 || fromGroups[0] !== group.id, 'This incident is already assigned to that team');
     const current = parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?').get(scope, event.workflow));
     assert.ok(current?.id === event.id && current.open, 'This incident already recovered');
-    Object.assign(record, { group, previousAssignment: input.previousAssignment, fromGroups, incidentStateSha256: hash(event) });
+    Object.assign(record, { group, previousAssignment: input.previousAssignment, fromGroups, incidentStateSha256: hash(event),
+      noticeSequence: this.#nextIncidentNotice(scope, event.workflow, incident.id) });
     const message = assignmentNotice(target, event, record);
     const notification = hash(message);
     this.db.prepare(`UPDATE trust_notifications SET document=json_set(document,'$.supersededBy',?)
@@ -1269,6 +1285,10 @@ export class TrustOperations {
           const url = new URL(destination.url);
           assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.hash, 'Expected an HTTPS notification destination');
           const headers = { 'content-type': 'application/json', 'idempotency-key': deliveryId };
+          if (isIncidentNotice(event.kind) && event.noticeSequence !== undefined) {
+            headers['x-trustspan-incident'] = event.id;
+            headers['x-trustspan-incident-sequence'] = String(event.noticeSequence);
+          }
           if (destination.tokenEnv) {
             const token = process.env[destination.tokenEnv];
             assert.ok(token && !/[\r\n]/.test(token), 'Notification credential is unavailable');

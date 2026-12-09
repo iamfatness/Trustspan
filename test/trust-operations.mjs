@@ -147,6 +147,7 @@ const signedRoute = { routes: [{ id: 'trust', type: 'webhook', url: 'https://not
 let initialDeliveryId;
 await trust.deliver(target, signedRoute, async (_, options) => {
   initialDeliveryId = options.headers['idempotency-key'];
+  assert.equal(options.headers['x-trustspan-incident-sequence'], '1');
   return new Response(null, { status: 204 });
 }, now + 12);
 const withoutReceipt = openSignedEnvelope(trust.exportIncident(target, 'checkout', incident.id, now + 12),
@@ -154,7 +155,10 @@ const withoutReceipt = openSignedEnvelope(trust.exportIncident(target, 'checkout
 assert.equal(withoutReceipt.confirmedAt, undefined);
 assert.equal(withoutReceipt.routeStates[0].status, 'confirmation-missing');
 const accept = receivedAt => async (_, options) => {
-  events.push({ delivery: options.headers['idempotency-key'], ...JSON.parse(options.body) });
+  const notice = JSON.parse(options.body);
+  assert.equal(options.headers['x-trustspan-incident'], notice.id);
+  assert.equal(options.headers['x-trustspan-incident-sequence'], String(notice.noticeSequence));
+  events.push({ delivery: options.headers['idempotency-key'], ...notice });
   const context = JSON.parse(Buffer.from(options.headers['x-trustspan-receipt-context'], 'base64url').toString());
   const receipt = seal({ ...context, receivedAt }, receiver.privateKey);
   return new Response(null, { status: 204, headers: { 'x-trustspan-receipt': Buffer.from(JSON.stringify(receipt)).toString('base64url') } });
@@ -166,13 +170,24 @@ assert.equal(events[0].id, events[1].id);
 assert.equal(events[0].delivery, initialDeliveryId);
 assert.notEqual(events[0].delivery, events[1].delivery);
 const signedDelivery = trust.exportIncident(target, 'checkout', incident.id, now + 30014);
-assert.equal(verifyIncidentMetrics(signedDelivery, scope, now + 30014).recoveryNotice, 'confirmed');
+const noticeReview = verifyIncidentMetrics(signedDelivery, scope, now + 30014);
+assert.equal(noticeReview.recoveryNotice, 'confirmed');
+assert.deepEqual(events.map(notice => notice.noticeSequence), [1, 2]);
+assert.deepEqual(noticeReview.noticeSequence, { firstRecorded: 1, lastRecorded: 2, legacyNotices: 0 });
+const { payload: changedOrder } = openSignedEnvelope(signedDelivery, 'trust-incident', [scope.coordinator]);
+changedOrder.deliveries.reverse();
+assert.throws(() => verifyTrustExport(seal(changedOrder, coordinator.privateKey), 'trust-incident', scope, new Map(), now + 30014),
+  /missing or out of sequence/);
+changedOrder.deliveries.reverse();
+delete changedOrder.deliveries[1].noticeSequence;
+assert.throws(() => verifyTrustExport(seal(changedOrder, coordinator.privateKey), 'trust-incident', scope, new Map(), now + 30014),
+  /Sequenced incident history is incomplete/);
 
 const east = '1'.repeat(32);
 const west = '2'.repeat(32);
 const otherTarget = 'stage-west';
 const otherObserver = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
-const otherScope = { ...scope, selected: { ...scope.selected, targetSha256: hash(otherTarget) }, trust: { evidenceKeys: [otherObserver.publicKey] } };
+const otherScope = { ...scope, selected: { ...scope.selected, targetId: otherTarget, targetSha256: hash(otherTarget) }, trust: { evidenceKeys: [otherObserver.publicKey] } };
 trust.targets.set(otherTarget, otherScope);
 const otherSnapshot = trust.discover(otherTarget, graph, now + 14);
 const otherWorkflow = trust.confirm(otherTarget, 'checkout', 'operator',
@@ -437,5 +452,33 @@ report(payment.id, 60019, westCheck);
 assert.equal(locatedRollout.view(locatedPlan, false, now + 60020).status, 'awaiting-final-evidence');
 report(payment.id, 60021, { ...westCheck, retirement: retire });
 assert.equal(locatedRollout.view(locatedPlan, false, now + 60022).status, 'verified');
+
+report(payment.id, 60023, { ...westCheck, failed: true });
+report(payment.id, 60024, { ...westCheck, failed: true });
+const preUpgrade = healthAt(60024).incident;
+assert.equal(preUpgrade.noticeSequence, 1);
+const { noticeSequence: _legacySequence, ...legacyOpening } = preUpgrade;
+const scopeDigest = scope.selected.targetSha256;
+const oldNotice = { kind: 'trust-incident-opened', target, ...legacyOpening };
+const currentNotice = { kind: 'trust-incident-opened', target, ...preUpgrade };
+locatedDb.prepare('UPDATE trust_incidents SET document=? WHERE scope=? AND workflow=?').run(JSON.stringify(legacyOpening), scopeDigest, 'checkout');
+locatedDb.prepare("UPDATE trust_incident_events SET document=? WHERE scope=? AND json_extract(document,'$.id')=?")
+  .run(JSON.stringify(legacyOpening), scopeDigest, preUpgrade.id);
+locatedDb.prepare('UPDATE trust_incident_checks SET event=? WHERE scope=? AND event=?').run(hash(legacyOpening), scopeDigest, hash(preUpgrade));
+locatedDb.prepare('UPDATE trust_notifications SET id=?,document=? WHERE id=?')
+  .run(hash(oldNotice), JSON.stringify(oldNotice), hash(currentNotice));
+report(payment.id, 60025, { ...eastCheck, failed: true });
+report(payment.id, 60026, { ...eastCheck, failed: true });
+report(payment.id, 60027, eastCheck);
+report(payment.id, 60028, westCheck);
+const acrossUpgrade = located.exportIncident(target, 'checkout', preUpgrade.id, now + 60029);
+const lateNotices = openSignedEnvelope(acrossUpgrade, 'trust-incident', [coordinator.publicKey]).payload.deliveries;
+assert.deepEqual(lateNotices.map(row => [row.kind, row.noticeSequence]), [
+  ['trust-incident-opened', undefined], ['trust-incident-updated', 2],
+  ['trust-incident-updated', 3], ['trust-incident-recovered', 4],
+]);
+assert.equal(lateNotices[0].id, hash(oldNotice));
+assert.deepEqual(verifyTrustExport(acrossUpgrade, 'trust-incident', locationScope, new Map(), now + 60029).noticeSequence,
+  { firstRecorded: 2, lastRecorded: 4, legacyNotices: 1 });
 locatedDb.close();
 console.log('Verified discovery, ambiguous ownership fallback and correction, isolated observer locations, incident scope, rollout gates, and signed evidence.');

@@ -17,7 +17,7 @@ const coordinator = key();
 const now = Date.now();
 const time = offset => new Date(now + offset).toISOString();
 const target = 'stage';
-const scope = { selected: { targetSha256: hash(target) }, coordinator: coordinator.publicKey, privateKey: coordinator.privateKey,
+const scope = { selected: { targetId: target, targetSha256: hash(target) }, coordinator: coordinator.publicKey, privateKey: coordinator.privateKey,
   trust: { evidenceKeys: [probe.publicKey, outcomes.publicKey] } };
 const db = new DatabaseSync(':memory:');
 const trust = new TrustOperations(db, new Map([[target, scope]]));

@@ -61,7 +61,8 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
   assert.match(receiverPod, /^[a-f0-9-]{36}$/);
   function verifyReceipt(receipt, delivery, deliveryId, rejected) {
     requireShape(receipt, ['schemaVersion', 'kind', 'sourceRevision', 'receiverPod', 'target', 'workflow', 'incident', 'notice',
-      'notificationSha256', 'deliveryId', 'at', ...(rejected ? ['route', 'httpStatus'] : [])]);
+      'notificationSha256', 'deliveryId', 'at', ...(Object.hasOwn(receipt, 'noticeSequence') ? ['noticeSequence'] : []),
+      ...(rejected ? ['route', 'httpStatus'] : [])]);
     assert.equal(receipt.schemaVersion, 1);
     assert.equal(receipt.sourceRevision, sourceRevision);
     assert.equal(receipt.receiverPod, receiverPod, 'Both notices must come from the same receiver pod');
@@ -69,6 +70,7 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
     assert.equal(receipt.workflow, incident.workflow);
     assert.equal(receipt.incident, incident.id);
     assert.equal(receipt.notice, delivery.kind);
+    assert.equal(receipt.noticeSequence, delivery.noticeSequence, 'The receiver and coordinator disagree on the incident notice sequence');
     assert.equal(receipt.notificationSha256, delivery.id);
     assert.equal(receipt.deliveryId, deliveryId);
     assert.ok(Number.isFinite(Date.parse(receipt.at)) && new Date(receipt.at).toISOString() === receipt.at);
@@ -198,6 +200,7 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
   }
   return { workflow: incident.workflow, recoveryVerified: true, recoveryVerifiedAt: metrics.verifiedRecoveryAt,
     incident: incident.id, receiverPod, receipts: confirmed,
+    ...(metrics.noticeSequence && { noticeSequence: metrics.noticeSequence }),
     ...(receiverEnrolled && { embeddedReceiverReceiptsVerified: true }),
     ...(group !== 'checkout-support' && { openedAt: incident.events[0].at, path: affected.path.id, version: pending.version,
       policy: pending.policy, monitoringSince: pending.since }),
@@ -249,7 +252,8 @@ function verifyOwnershipChange(change, primary, fallback, scope, receiver, sourc
 function verify(packet, sourceRevision, flag) {
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
   assert.equal(packet.sourceRevision, sourceRevision);
-  assert.ok([1, 2, 3, 4, 5].includes(packet.schemaVersion));
+  assert.ok([1, 2, 3, 4, 5, 6].includes(packet.schemaVersion));
+  if (flag === '--require-notice-sequence') assert.equal(packet.schemaVersion, 6, 'Current staging packet requires sequenced incident notices');
   const handoff = packet.schemaVersion >= 2;
   assert.ok(['owned-staging', 'fixture'].includes(packet.evidenceClass));
   if (flag || handoff) assert.ok(packet.fallback, 'Installed routing evidence must include the fallback drill');
@@ -289,6 +293,12 @@ function verify(packet, sourceRevision, flag) {
     assert.notEqual(fallback.operation, primary.operation);
   }
   const ownershipChange = packet.ownershipChange && verifyOwnershipChange(packet.ownershipChange, primary, fallback, scope, receiver, sourceRevision, handoff);
+  if (packet.schemaVersion >= 6) {
+    for (const drill of [primary, fallback, ownershipChange]) {
+      assert.equal(drill.noticeSequence?.firstRecorded, 1, 'Current installed staging requires a complete incident notice sequence');
+    }
+    assert.ok(ownershipChange.noticeSequence.lastRecorded >= 3, 'The reassignment must be sequenced before recovery');
+  }
   let incidentWindow;
   if (packet.incidentWindow) {
     assert.ok(handoff, 'The signed installed window must cover all three routing drills');
@@ -371,7 +381,7 @@ async function captureConfirmedNotice(directory, requested, flag) {
 const [mode, file, source, flag, ...extra] = process.argv.slice(2);
 const flags = { wait: ['--backup', '--successor'], assemble: ['--fixture'],
   verify: ['--require-fallback', '--require-ownership-change', '--require-handoff', '--require-incident-window',
-    '--require-cbom-evidence', '--require-pending-response'] };
+    '--require-cbom-evidence', '--require-pending-response', '--require-notice-sequence'] };
 assert.ok(Object.hasOwn(flags, mode) && file && source && !extra.length && (!flag || flags[mode].includes(flag)),
   'Usage: node test/control/staging-incident-routing.mjs wait|assemble|verify input notice-kind-or-source-commit [mode flag]');
 if (mode === 'wait') {
@@ -395,7 +405,7 @@ if (mode === 'wait') {
     return { incident, pending: read(join(directory, 'workflow-pending.json')),
       pendingIncident: read(join(directory, 'workflow-pending-incident.json')), receipts: collect(acceptance), rejections: collect(rejection) };
   }
-  const packet = { schemaVersion: flag ? 2 : 5, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
+  const packet = { schemaVersion: flag ? 2 : 6, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
     receiverPublicKey, ...readCase(join(file, 'routing-primary')), fallback: readCase(join(file, 'routing-fallback')),
     incidentWindow: read(join(file, 'workflow-incident-window.json')),
     ...(!flag && { cbomEvidence: read(join(file, 'workflow-cbom-evidence.json')) }),

@@ -19,7 +19,7 @@ const verifier = generate();
 const coordinator = generate();
 const now = Date.now();
 const time = offset => new Date(now + offset).toISOString();
-const scope = { selected: { targetSha256: hash('checkout-stage'), environment: 'delegated-transition-fixture' },
+const scope = { selected: { targetId: 'checkout-stage', targetSha256: hash('checkout-stage'), environment: 'delegated-transition-fixture' },
   coordinator: coordinator.publicKey, privateKey: coordinator.privateKey,
   trust: { evidenceKeys: [probe.publicKey, verifier.publicKey] } };
 const db = new DatabaseSync(':memory:');
@@ -108,7 +108,11 @@ publish('recover', 21, rejection);
 const recovered = health(21).incident;
 assert.equal(recovered.open, false);
 const incident = trust.exportIncident(target, workflow.id, recovered.id, now + 21);
-assert.equal(verifyTrustExport(incident, 'trust-incident', scope, new Map(), now + 21).recoveryVerified, true);
+const incidentReview = verifyTrustExport(incident, 'trust-incident', scope, new Map(), now + 21);
+assert.equal(incidentReview.recoveryVerified, true);
+const { payload: sequencedIncident } = openSignedEnvelope(incident, 'trust-incident', [scope.coordinator]);
+assert.equal(sequencedIncident.deliveries.length, 2, 'Refined failure cutoffs do not enqueue duplicate incident notices');
+assert.deepEqual(incidentReview.noticeSequence, { firstRecorded: 1, lastRecorded: sequencedIncident.deliveries.length, legacyNotices: 0 });
 const cbomAt = offset => inventoryCbom(trust, { map: () => ({ certificates: [] }) }, target, now + offset).bom;
 const signedHealth = trust.healthReport(target, workflow.id, now + 21);
 const recoveredInventory = cbomAt(21);
