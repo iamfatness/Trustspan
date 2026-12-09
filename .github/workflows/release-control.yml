@@ -90,6 +90,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/recovery-scenarios"
           node test/trust-federated-access.mjs
           node test/control/verify-federated-refresh.mjs "$TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE" "$GITHUB_SHA" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-gateway-telemetry
+      - name: Reproduce and verify signed webhook recovery
+        env:
+          TRUSTSPAN_WEBHOOK_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/webhook-runtime-recovery.json
+        run: |
+          mkdir -p "$RUNNER_TEMP/recovery-scenarios"
+          node test/trust-webhook-verifier.mjs
+          node test/control/verify-webhook-runtime.mjs "$TRUSTSPAN_WEBHOOK_EVIDENCE" "$GITHUB_SHA"
       - name: Verify scoped mTLS inventory and impact from a disposable Envoy listener
         env:
           TRUSTSPAN_MTLS_EVIDENCE: ${{ runner.temp }}/envoy-mtls.json

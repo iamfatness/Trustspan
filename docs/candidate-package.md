@@ -385,6 +385,14 @@ The signed gateway telemetry also verifies a token lifetime above the enrolled r
 node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry
 ```
 
+### Verify signed webhook recovery
+
+The **fixture** packets `webhook-runtime-recovery.json` and `installed-webhook-runtime-recovery.json` exercise a TLS-verified order webhook. The receiver rejects a duplicate after reopening its durable inbox and emits signed runtime evidence for stale timestamps, invalid signatures, and a retired publisher. A temporary inbox outage stays Unknown. Offline verification checks the successor decision and retired-key rejection, then verifies incident recovery against the application acknowledgment for the same order. [Webhook adapter](trust-operations.md#verify-incoming-signed-webhooks) · [TO-16 acceptance](trust-observability-spec.md#functional-requirements)
+
+```sh
+node test/control/verify-webhook-runtime.mjs /path/to/webhook-runtime-recovery.json "$(cat /path/to/SOURCE_COMMIT)"
+```
+
 ### Verify the installed HTTPS issuer refresh
 
 The `staging-federation-refresh.json` packet comes from an **owned staging** Helm install with a disposable HTTPS issuer and checkout gateway. The gateway first rejects a valid successor token while its cached key set lacks the successor. After the configured cache lifetime, it retrieves the replacement JWKS over HTTPS. The coordinator keeps the incident open after successor acceptance and after the ledger records the order. It closes after the gateway rejects the enrolled predecessor on that same operation. Signed health checkpoints preserve the healthy control path throughout. The collector signs a separate runtime sequence, including the initial lifetime breach during a successful order, Unknown coverage during the cache failure, and a compliant replacement token on the recovered order.
