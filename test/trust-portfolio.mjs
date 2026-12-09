@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { generateKeyPairSync } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,7 +45,8 @@ const store = new DatabaseSync(':memory:');
 const complete = verification('checkout-east');
 const delayed = verification('checkout-west');
 const rolloutTarget = verification('checkout-rollout');
-const scopes = [complete, delayed, rolloutTarget].map(entry => [entry.manifest.targetId, { ...verificationScope(entry), privateKey: coordinator.privateKey }]);
+const handoffTarget = verification('checkout-handoff');
+const scopes = [complete, delayed, rolloutTarget, handoffTarget].map(entry => [entry.manifest.targetId, { ...verificationScope(entry), privateKey: coordinator.privateKey }]);
 const trust = new TrustOperations(store, new Map(scopes));
 const ingress = { id: 'entry:checkout', name: 'Customer ingress' };
 const support = { id: 'checkout-operations', name: 'Checkout operations' };
@@ -136,6 +137,58 @@ try {
 
   const input = { schemaVersion: 1, evidenceClass: 'fixture', from, to, workflows: [first, second] };
   const result = verifyWorkflowPortfolio(input);
+
+  const handoffTargetId = handoffTarget.manifest.targetId;
+  const handoffScope = verificationScope(handoffTarget);
+  const handoffWorkflow = enroll(handoffTarget, [edge], pathSupport);
+  handoffWorkflow.check(-10_000, edge, 'X25519', false);
+  handoffWorkflow.check(-9_000, edge, 'X25519', false);
+  const handoffIncident = handoffWorkflow.incidentId(-9_000);
+  const handoffRoutes = { routes: [...routes, { id: 'checkout-ops', type: 'webhook', group: support.id,
+    url: 'https://operations.fixture.invalid/notice' }] };
+  const deliverHandoff = offset => trust.deliver(handoffTargetId, handoffRoutes, async () => new Response(null, { status: 204 }),
+    end + offset);
+  await deliverHandoff(-8_000);
+  const reassign = (group, previousAssignment, offset) => trust.respond(handoffTargetId, workflow, 'fixture-operator', {
+    incident: handoffIncident, request: randomUUID(), type: 'reassigned', note: 'Fixture support handoff', group, previousAssignment,
+  }, end + offset);
+  const assignment = reassign(support.id, null, -4_000);
+  const partial = handoffWorkflow.incident(handoffIncident, -3_000);
+  const handoffBaseline = { verification: handoffTarget, health: handoffWorkflow.health(), incidentWindow: handoffWorkflow.incidentWindow() };
+  await deliverHandoff(1_000);
+  reassign(pathSupport.id, assignment.request, 1_250);
+  await deliverHandoff(1_500);
+  const handoffExport = handoffWorkflow.incident(handoffIncident, 2_000);
+  const measureHandoffs = (document, cutoff) => verifyIncidentMetrics(document, handoffScope, Date.now(), { asOf: time(cutoff) }).measurements;
+  assert.deepEqual(measureHandoffs(handoffExport, -4_001).handoffs, []);
+  const atAssignment = measureHandoffs(handoffExport, -4_000);
+  assert.deepEqual(atAssignment.assignedGroup, support);
+  assert.equal(atAssignment.handoffs[0].status, 'unconfirmed-at-cutoff');
+  assert.equal(atAssignment.handoffs[0].confirmedAt, null);
+  const acrossPartial = measureHandoffs(partial, 0);
+  assert.equal(acrossPartial.coveredThroughCutoff, false);
+  assert.equal(acrossPartial.handoffs[0].status, 'unknown');
+  const accepted = measureHandoffs(handoffExport, 1_000);
+  assert.equal(accepted.handoffs[0].confirmedAt, time(1_000));
+  assert.equal(accepted.handoffs[0].elapsedMs, 5_000);
+  const latest = measureHandoffs(handoffExport, 2_000);
+  assert.deepEqual(latest.assignedGroup, pathSupport);
+  assert.deepEqual(latest.handoffs.map(row => [row.group.id, row.status]), [[support.id, 'confirmed'], [pathSupport.id, 'confirmed']]);
+
+  const handoffPacket = { ...input, includeResponseHandoffs: true,
+    workflows: [first, { ...handoffBaseline, incidents: [handoffExport] }] };
+  const handoffReview = verifyWorkflowPortfolio(handoffPacket, Date.now(), { requireEarlierSessions: true });
+  const { handoffNotice } = handoffReview.incidents.measurements;
+  assert.equal(handoffNotice.records, 1);
+  assert.equal(handoffNotice.confirmed, 0);
+  assert.equal(handoffNotice.unconfirmedAtCutoff, 1);
+  assert.deepEqual(handoffNotice.timing, { samples: 0, medianMs: null });
+  const measuredIncident = handoffReview.workflows.find(row => row.target === handoffTargetId).incidents[0];
+  assert.deepEqual(measuredIncident.measurements.assignedGroup, support);
+  assert.equal(measuredIncident.measurements.handoffs.length, 1);
+  assert.equal(measuredIncident.measurements.handoffs[0].confirmedAt, null);
+  assert.throws(() => verifyWorkflowPortfolio({ ...handoffPacket, includeResponseHandoffs: false }), /true or omit it/);
+  assert.equal(result.incidents.measurements.handoffNotice, undefined);
 
   const rollout = enroll(rolloutTarget, [edge, pinned], pathSupport);
   rollout.check(-10_000, edge, 'MLKEM768');
@@ -460,6 +513,8 @@ try {
   const offlineReview = (manifest, ...flags) => JSON.parse(execFileSync(process.execPath,
     ['src/trust-portfolio.mjs', manifest, ...flags], { encoding: 'utf8' }));
   const { manifest, files } = writePacket(input, 'portfolio-input');
+  const handoffManifest = writePacket(handoffPacket, 'handoff-cutoff');
+  assert.deepEqual(offlineReview(handoffManifest.manifest, '--require-earlier-sessions'), handoffReview);
   const offline = offlineReview(manifest, '--require-incident-windows', '--require-carry-in', '--require-earlier-sessions');
   assert.deepEqual(offline, result);
   const rosterPath = join(directory, 'reviewer-roster.json');
@@ -472,7 +527,17 @@ try {
   const signingKeyFile = join(directory, 'reviewer-private.pem');
   writeFileSync(signingKeyFile, reviewer.privateKey, { mode: 0o600 });
   const attestation = offlineReview(manifest, '--roster', rosterPath, '--sign-review', signingKeyFile);
+  const handoffRoster = { ...roster, workflows: [enrollment(complete), enrollment(handoffTarget)] };
+  const handoffRosterPath = join(directory, 'handoff-roster.json');
+  writeFileSync(handoffRosterPath, JSON.stringify(handoffRoster));
+  const handoffAttestation = offlineReview(handoffManifest.manifest, '--roster', handoffRosterPath, '--sign-review', signingKeyFile);
   rmSync(signingKeyFile);
+  const handoffAttestationPath = join(directory, 'handoff-signed-review.json');
+  writeFileSync(handoffAttestationPath, JSON.stringify(handoffAttestation));
+  const verifiedHandoffAttestation = offlineReview(handoffManifest.manifest, '--roster', handoffRosterPath,
+    '--verify-review', handoffAttestationPath, '--reviewer-key', reviewKeyFile);
+  assert.deepEqual(verifiedHandoffAttestation.review.incidents.measurements.handoffNotice, handoffNotice);
+  assert.equal(verifiedHandoffAttestation.packetSha256, hash(handoffPacket));
   writeFileSync(attestationFile, JSON.stringify(attestation));
   const verifiedAttestation = offlineReview(manifest, '--roster', rosterPath, '--verify-review', attestationFile,
     '--reviewer-key', reviewKeyFile);

@@ -5,6 +5,7 @@ import { parseArgs } from 'node:util';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
+import { assignedTeamAcceptance } from './trust-incident-assignment.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
 
@@ -23,6 +24,10 @@ function noticeMetrics(delivery, eventAt, exportedAt) {
     status: confirmedAt ? 'confirmed' : delivery?.deliveredAt ? 'delivery-time-unverified' : delivery ? 'unconfirmed' : 'not-recorded' };
 }
 
+function earliestAcceptance(receipts) {
+  return receipts.reduce((time, item) => !time || item.acceptedAt < time ? item.acceptedAt : time, null);
+}
+
 function noticeAtCutoff(payload, event, kind, confirmedAt, target, asOf) {
   if (!event || event.at > asOf) return null;
   const deliveries = (payload.deliveries ?? []).filter(delivery => delivery.kind === kind);
@@ -32,9 +37,8 @@ function noticeAtCutoff(payload, event, kind, confirmedAt, target, asOf) {
   const coveredThroughCutoff = payload.at >= asOf;
   const confirmed = bound && confirmedAt && confirmedAt <= asOf ? confirmedAt : null;
   const receipts = (bound ? delivery.acceptedDestinations ?? [] : []).filter(receipt => receipt.acceptedAt <= asOf);
-  const earliest = selected => selected.reduce((time, item) => !time || item.acceptedAt < time ? item.acceptedAt : time, null);
   const recipients = (event.recipients ?? []).map(group => {
-    const acceptedAt = earliest(receipts.filter(receipt => receipt.group === group && !receipt.backup));
+    const acceptedAt = assignedTeamAcceptance(receipts, group);
     return { group, acceptedAt, elapsedMs: elapsed(event.at, acceptedAt), status: acceptedAt ? 'confirmed' : 'unknown' };
   });
   let status = 'unknown';
@@ -43,12 +47,26 @@ function noticeAtCutoff(payload, event, kind, confirmedAt, target, asOf) {
     status = delivery.deliveredAt && !confirmedAt ? 'confirmation-time-unknown' : 'unconfirmed-at-cutoff';
   }
   return { eventAt: event.at, status, confirmedAt: confirmed, elapsedMs: elapsed(event.at, confirmed), recipients,
-    sharedAcceptedAt: earliest(receipts.filter(receipt => receipt.group === null && !receipt.backup)),
-    backupAcceptedAt: earliest(receipts.filter(receipt => receipt.backup)),
+    sharedAcceptedAt: earliestAcceptance(receipts.filter(receipt => receipt.group === null && !receipt.backup)),
+    backupAcceptedAt: earliestAcceptance(receipts.filter(receipt => receipt.backup)),
     routesAtCutoff: bound && payload.at === asOf ? delivery.routeStates ?? null : null };
 }
 
-export function verifyIncidentMetrics(document, scope, now = Date.now(), { asOf } = {}) {
+function handoffAtCutoff({ actor, at, group, fromGroups, notification }, asOf, exportAt) {
+  const receipts = notification.acceptedDestinations.filter(receipt => receipt.acceptedAt <= asOf);
+  const confirmedAt = assignedTeamAcceptance(receipts, group.id);
+  const elapsedMs = elapsed(at, confirmedAt);
+  const status = confirmedAt ? 'confirmed' : exportAt >= asOf ? 'unconfirmed-at-cutoff' : 'unknown';
+  return {
+    notificationId: notification.id, actor, eventAt: at, group, fromGroups, status, confirmedAt, elapsedMs,
+    recipients: [{ group: group.id, acceptedAt: confirmedAt, elapsedMs, status: confirmedAt ? 'confirmed' : 'unknown' }],
+    sharedAcceptedAt: earliestAcceptance(receipts.filter(receipt => receipt.group === null && !receipt.backup)),
+    backupAcceptedAt: earliestAcceptance(receipts.filter(receipt => receipt.backup)),
+    routesAtCutoff: exportAt === asOf ? notification.routes : null,
+  };
+}
+
+export function verifyIncidentMetrics(document, scope, now = Date.now(), { asOf, includeResponseHandoffs = true } = {}) {
   const verified = verifyTrustExport(document, 'trust-incident', scope, new Map(), now);
   const { payload } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
   const opening = payload.events[0];
@@ -79,6 +97,12 @@ export function verifyIncidentMetrics(document, scope, now = Date.now(), { asOf 
         observedAt: cutoff.since, basis: observedBasis, elapsedMs: elapsed(cutoff.since, opening.at),
       } : null,
       opening: openingNotice, recovery: recoveryNotice };
+    if (includeResponseHandoffs) {
+      const handoffs = (verified.responseAssignments ?? []).filter(assignment => assignment.at <= asOf)
+        .map(assignment => handoffAtCutoff(assignment, asOf, payload.at));
+      measurements.handoffs = handoffs;
+      measurements.assignedGroup = handoffs.at(-1)?.group ?? null;
+    }
   }
   return {
     targetSha256: payload.targetSha256, environment: scope.selected.environment,
