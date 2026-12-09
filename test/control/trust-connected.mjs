@@ -1813,6 +1813,17 @@ try {
     preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(pilotPreflights.serviceNow) } };
   const liveEnrollment = approvePilotEnrollment(livePlan, approver.privateKey, verifying, Date.parse(approvedAt));
   const liveReviewInputs = { ...pilotSnapshots, authorization, preflights: pilotPreflights };
+  const liveCaptureInput = { ...captureInput, enrollment: liveEnrollment };
+  const { baselineGraph: omittedBaselineGraph, pendingIncident: omittedPendingIncident, ...legacyCapture } = pendingCapture;
+  for (const [prior, error] of [
+    [{ ...legacyCapture, schemaVersion: 1 }, /Live pilot capture requires the signed baseline dependency graph/],
+    [{ ...legacyCapture, schemaVersion: 2, baselineGraph }, /Live pilot capture requires the signed pending incident response/],
+  ]) {
+    await assert.rejects(capturePilot('complete', liveCaptureInput, verifying, {
+      prior: { ...prior, enrollmentSha256: hash(liveEnrollment) },
+      fetcher: () => assert.fail('The live capture must require all saved checkpoints before requesting recovery'),
+    }), error);
+  }
   const { responseOperators, ...legacyLivePlan } = livePlan;
   assert.throws(() => approvePilotEnrollment(legacyLivePlan, approver.privateKey, verifying, Date.parse(approvedAt)),
     /requires approved response operators/);
@@ -2345,6 +2356,18 @@ try {
   const liveBundle = spawnSync(process.execPath, [...bundleReviewArgs, '--require-live-evidence'], { encoding: 'utf8' });
   assert.equal(liveBundle.status, 2);
   assert.match(liveBundle.stderr, /requires a signed live-customer enrollment/);
+  const completeLiveBundle = { ...automatedBundle, enrollment: liveEnrollment };
+  const completeLiveReview = verifyPilotReviewBundle(completeLiveBundle, verifying, true);
+  assert.equal(completeLiveReview.baselineGraphVerified, true);
+  assert.equal(completeLiveReview.pendingResponseVerified, true);
+  for (const [field, error] of [
+    ['baselineGraph', /The live pilot bundle requires the signed baseline dependency graph/],
+    ['pendingIncident', /The live pilot bundle requires the signed pending incident response/],
+  ]) {
+    const evidence = { ...completeLiveBundle.evidence };
+    delete evidence[field];
+    assert.throws(() => verifyPilotReviewBundle({ ...completeLiveBundle, evidence }, verifying), error);
+  }
   for (const [substituted, error] of [
     [{ ...bundle, authorization: Buffer.from(authorization + '\n').toString('base64url') }, /authorization record does not match/],
     [{ ...bundle, preflights: changedPreflights }, /Connector reports differ/],

@@ -130,6 +130,11 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     ...(mode === 'complete' ? ['pending', 'pendingGraph'] : []), ...(hasPendingIncident ? ['pendingIncident'] : [])]);
   assert.equal(prior.kind, captureKind);
   assert.equal(prior.enrollmentSha256, enrollmentSha256, 'Capture belongs to another signed pilot approval');
+  if (reviewed.evidenceClass === 'live-customer') {
+    assert.ok(hasBaselineGraph && prior.baselineGraph, 'Live pilot capture requires the signed baseline dependency graph');
+    if (mode === 'complete') assert.ok(hasPendingIncident && prior.pendingIncident,
+      'Live pilot capture requires the signed pending incident response');
+  }
   const initial = baselineHealth(prior.baseline);
   const baselineDependencies = hasBaselineGraph &&
     verifyPilotBaselineGraph(signed(prior.baselineGraph, 'trust-graph-impact'), initial, reviewed, approvedOrder?.to);

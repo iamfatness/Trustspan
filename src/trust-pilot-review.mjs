@@ -833,6 +833,10 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   if (!Object.hasOwn(evidence.cbomEvidence, 'kind')) requireShape(evidence.cbomEvidence, ['inventory', 'health']);
   verifyPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
   const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
+  if (review.evidenceClass === 'live-customer') {
+    assert.equal(review.baselineGraphVerified, true, 'The live pilot bundle requires the signed baseline dependency graph');
+    assert.equal(review.pendingResponseVerified, true, 'The live pilot bundle requires the signed pending incident response');
+  }
   assertPilotIncidentResponse(review.incidentMetrics);
   if (review.approvedDestinations) assertPilotApprovedDestinations(review);
   assert.ok(review.certificateImpact && !review.certificateImpact.truncated, 'Supply a complete reverse certificate impact query');
