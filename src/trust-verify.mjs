@@ -26,7 +26,7 @@ import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, consumerOutcomeBlocker, unknownConsumerImpact, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, rotationExposures,
   rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
-import { completionReceiptHold, measureWaveHold, measureWavePaths, unresolvedWaveConsumers } from './trust-wave-hold.mjs';
+import { completionConsumerOutcomeHold, completionReceiptHold, measureWaveHold, measureWavePaths, unresolvedWaveConsumers } from './trust-wave-hold.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
 import { azureVersionClients, issuerClientState, issuerImpactCheck, issuerRenewalReceiptBlocker, verifiedIssuerRenewalCheck,
@@ -1274,12 +1274,19 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     }
   }
   const dispatchHistory = dispatchHoldHistory.length ? { dispatchHoldHistory } : {};
-  function verifyCompletionReceiptHold(proofs) {
+  function verifyCompletionHold(proofs = []) {
     if (!released.every(release => release.status === 'verified')) return;
-    const hold = completionReceiptHold(proofs ?? [], target => waveScopes.get(target));
-    if (hold) {
+    const scopeForTarget = target => waveScopes.get(target);
+    const receiptHold = completionReceiptHold(proofs, scopeForTarget);
+    if (receiptHold) {
       assert.equal(payload.status, 'held', 'Completion requires eligible probe and consumer receipt times');
-      assert.equal(payload.blockedReason, hold.reason, 'Completion receipt hold differs from signed live evidence');
+      assert.equal(payload.blockedReason, receiptHold.reason, 'Completion receipt hold differs from signed live evidence');
+    } else if (requireConsumerOutcomes) {
+      const outcomeHold = completionConsumerOutcomeHold(proofs, scopeForTarget);
+      if (outcomeHold) {
+        assert.ok(['held', 'awaiting-final-evidence'].includes(payload.status), 'Completion requires matching signed consumer outcomes');
+        assert.equal(payload.blockedReason, outcomeHold.reason, 'Completion outcome hold differs from signed live evidence');
+      }
     }
   }
   if (payload.emergency) {
@@ -1313,7 +1320,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         'Emergency retirement requires current verified live evidence in every wave target');
       payload.rotationLive.forEach(verifyConsumerOutcomes);
     } else assert.equal(payload.retired, false, 'Emergency retirement is unverified');
-    verifyCompletionReceiptHold(payload.rotationLive);
+    verifyCompletionHold(payload.rotationLive ?? []);
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
       ...dispatchHistory, ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
       ...(waveEvidenceHoldVerified && { waveEvidenceHoldVerified }),
@@ -1342,7 +1349,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       payload.waveLive.forEach(verifyConsumerOutcomes);
     }
     assert.equal(payload.retired, payload.status === 'verified' && payload.retiredIdentity !== null);
-    verifyCompletionReceiptHold(payload.waveLive);
+    verifyCompletionHold(payload.waveLive ?? []);
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
       ...dispatchHistory, ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
       ...(waveEvidenceHoldVerified && { waveEvidenceHoldVerified }), ...(transitionHoldVerified && { transitionHoldVerified }),
@@ -1372,7 +1379,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     if (payload.consumerTargets) assert.ok(payload.consumerReadiness?.every(row => row.status === 'ready'),
       'Required consumer retirement evidence is incomplete');
   }
-  verifyCompletionReceiptHold([{ target: payload.target, evidence: payload.evidence }]);
+  verifyCompletionHold([{ target: payload.target, evidence: payload.evidence }]);
   if (payload.retired) assert.equal(payload.status, 'verified', 'Retirement requires a verified rollout');
   return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at };
 }

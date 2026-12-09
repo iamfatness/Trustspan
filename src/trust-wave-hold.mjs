@@ -41,7 +41,7 @@ export function unresolvedWaveConsumers(proof, binding, requireOutcomes, scope) 
     if (!requireOutcomes) return [];
     const outcome = consumerOutcome(row, proof.evidence, proof, scope);
     return outcome.status === 'passed' ? [] : [{ consumer: id, path, vantage, ...ownership,
-      status: 'application-outcome-unverified', reason: outcome.reason,
+      status: 'application-outcome-unverified', reason: outcome.reason, applicationOutcome: outcome.status,
       ...(outcome.receiptHold && { receiptHold: outcome.receiptHold }) }];
   });
 }
@@ -59,10 +59,22 @@ export function completionReceiptHold(proofs, scopeForTarget) {
   return null;
 }
 
+export function completionConsumerOutcomeHold(proofs, scopeForTarget) {
+  for (const proof of proofs) {
+    const reason = consumerOutcomeBlocker(proof, scopeForTarget(proof.target));
+    if (reason) return { proof, reason: 'Rollout held: ' + proof.target + ' · ' + reason, criterion: 'consumer-outcome' };
+  }
+  return null;
+}
+
 export function measureWaveHold(rollout, waveScopes) {
   const current = rollout.waveEvidenceHold ?? rollout.consumerOutcomeHold;
-  const completion = !current && rollout.status === 'held' && rollout.waves.every(wave => wave.status === 'verified') &&
-    completionReceiptHold(rollout.rotationLive ?? rollout.waveLive ?? [], target => waveScopes.get(target));
+  const proofs = rollout.rotationLive ?? rollout.waveLive ?? [];
+  const scopeForTarget = target => waveScopes.get(target);
+  const completion = !current && ['held', 'awaiting-final-evidence'].includes(rollout.status) &&
+    rollout.waves.every(wave => wave.status === 'verified') &&
+    (completionReceiptHold(proofs, scopeForTarget) ??
+      (rollout.requireConsumerOutcomes && completionConsumerOutcomeHold(proofs, scopeForTarget)));
   if (!current && (!completion || completion.reason !== rollout.blockedReason)) return null;
   const proof = current?.proof ?? completion.proof;
   const waiting = rollout.waves.find(wave => current ? wave.id === current.release : wave.target === proof.target);

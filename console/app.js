@@ -1890,6 +1890,8 @@ function paintRolloutHold(parent, hold, targets, workflowId) {
     const item = put(list, 'li', '', 'trust-path');
     put(item, 'strong', [consumer.consumer, consumer.vantage ?? 'Default observer', label(consumer.status)].join(' · '));
     put(item, 'p', 'Support group · ' + (consumer.supportGroup?.name ?? consumer.supportGroup?.id ?? 'Unknown'), 'meta');
+    if (consumer.applicationOutcome) put(item, 'p', 'Application outcome · ' +
+      (consumer.applicationOutcome === 'unverified' ? 'Unknown' : label(consumer.applicationOutcome)), 'meta');
     if (consumer.reason) put(item, 'p', consumer.reason, 'meta');
     if (consumer.receiptHold) {
       const receipt = consumer.receiptHold;
