@@ -121,6 +121,17 @@ send(sourceEvent('deploy-manifest', [edge(worker, artifact, 'runs'), mesh[0]], 6
 const active = load();
 assert.equal(active.edges.find(edge => edge.relation === 'publishes-to' && edge.sources.length === 2).sources.length, 2);
 const entryNode = value => active.nodes.find(item => item.kind === value.kind && item.ref === value.ref);
+const algorithmQueries = ['server-public-key:rsa:2048', 'certificate-signature:1.2.840.113549.1.1.11', 'key-establishment:X25519']
+  .map(ref => {
+    const subject = entryNode({ kind: 'algorithm', ref });
+    const query = graph.report(target, workflow.id, { revision: active.revision, subject: subject.id,
+      direction: 'consumers', action: 'change-policy' }, start + 10);
+    assert.equal(query.subject.ref, ref);
+    const verified = verifyTrustExport(query.evidence, 'trust-graph-impact', scope, new Map(), start + 10);
+    assert.equal(verified.workflowDependency.confidence, 'confirmed');
+    assert.deepEqual(verified.tlsAlgorithmGaps, []);
+    return query.evidence;
+  });
 const search = { revision: active.revision, subject: entryNode(signingKey).id, direction: 'consumers', action: 'revoke' };
 const study = graph.report(target, workflow.id, search, start + 10);
 const forward = graph.report(target, workflow.id, { ...search, subject: active.root, direction: 'dependencies' }, start + 10);
@@ -308,6 +319,53 @@ assert.throws(() => verifyGraphSourceLifecycle({ ...lifecycle, baseline: unrelat
   /Repeat the same graph query at every checkpoint/);
 assert.throws(() => verifyGraphSourceLifecycle({ ...lifecycle, expired: restored.evidence }, scope),
   /Capture baseline, expiry, and refresh in order/);
+const incompleteAt = start + 185_000;
+const partialTlsProbe = seal({ ...observation, observedAt: new Date(incompleteAt).toISOString(),
+  transport: { ...observation.transport, signatureOid: null, rsaBits: null, keyExchange: null } }, observer.privateKey);
+trust.observe(target, workflow.id, partialTlsProbe, incompleteAt);
+const incomplete = graph.view(target, workflow.id, incompleteAt);
+const knownRsa = incomplete.nodes.find(node => node.ref === 'server-public-key:rsa');
+const incompleteQuery = graph.report(target, workflow.id, { revision: incomplete.revision, subject: knownRsa.id,
+  direction: 'consumers', action: 'change-policy', scope: 'target' }, incompleteAt);
+const verifiedIncomplete = verifyTrustExport(incompleteQuery.evidence, 'trust-target-graph-impact', scope, new Map(), incompleteAt);
+const [incompleteGap] = verifiedIncomplete.tlsAlgorithmGaps;
+assert.equal(verifiedIncomplete.affectedWorkflows, 1);
+assert.deepEqual(incompleteGap, { workflow: workflow.id, node: entryNode(gateway).id, source: 'TLS algorithms', path: path.id,
+  vantage: null, evidenceSha256: hash(partialTlsProbe), reason: 'Unknown TLS key establishment, certificate signature algorithm, RSA modulus size' });
+assert.deepEqual(incompleteQuery.workflows[0].gaps.find(item => item.source === 'TLS algorithms'), incomplete.tlsAlgorithmGaps[0]);
+assert.ok(!incomplete.nodes.some(node => ['server-public-key:rsa:2048', 'key-establishment:X25519'].includes(node.ref)));
+function editAlgorithmQuery(document, edit) {
+  const { payload } = openSignedEnvelope(document, 'trust-graph-impact', [scope.coordinator]);
+  edit(payload.graph);
+  const { revision, at, name, configuration, evidenceSources, documents, ...projection } = payload.graph;
+  payload.input.revision = payload.graph.revision = hash(projection);
+  payload.result = traverseGraph(payload.graph, payload.input);
+  delete payload.queryMeasurement;
+  return seal(payload, coordinator.privateKey);
+}
+const partialTlsQuery = graph.report(target, workflow.id, { revision: incomplete.revision, subject: knownRsa.id,
+  direction: 'consumers', action: 'change-policy' }, incompleteAt);
+const omittedGap = editAlgorithmQuery(partialTlsQuery.evidence, edited => {
+  edited.tlsAlgorithmGaps = [];
+  edited.gaps = edited.gaps.filter(gap => gap.source !== 'TLS algorithms');
+});
+assert.throws(() => verifyTrustExport(omittedGap, 'trust-graph-impact', scope, new Map(), incompleteAt),
+  /TLS algorithm gaps differ from signed client observations/);
+const omittedPath = editAlgorithmQuery(partialTlsQuery.evidence, edited => {
+  const calls = edited.edges.find(item => item.relation === 'calls' && item.sources.some(source => source.reference === hash(partialTlsProbe)));
+  calls.sources = calls.sources.filter(source => source.kind !== 'probe');
+  edited.tlsAlgorithmGaps = [];
+  edited.gaps = edited.gaps.filter(gap => gap.source !== 'TLS algorithms');
+});
+assert.throws(() => verifyTrustExport(omittedPath, 'trust-graph-impact', scope, new Map(), incompleteAt),
+  /Graph omitted the path of a signed client observation/);
+const omittedAlgorithm = editAlgorithmQuery(algorithmQueries[0], edited => {
+  const signature = edited.nodes.find(node => node.ref === 'certificate-signature:1.2.840.113549.1.1.11').id;
+  edited.edges = edited.edges.filter(item => item.to !== signature);
+  edited.nodes = edited.nodes.filter(node => node.id !== signature);
+});
+assert.throws(() => verifyTrustExport(omittedAlgorithm, 'trust-graph-impact', scope, new Map(), start + 10),
+  /Graph omitted a signed TLS algorithm observation/);
 if (process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE) {
   const directory = process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE;
   mkdirSync(directory, { recursive: true });
@@ -328,6 +386,7 @@ if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
 if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GRAPH_EVIDENCE, JSON.stringify({
   scope: 'Synthetic checkout service, queue, workload identity, federation verifier and partner graph',
   verification, study: study.evidence, acrossWorkflows: targetStudy.evidence, partialSource: after.evidence,
+  algorithmQueries, incompleteTls: incompleteQuery.evidence,
 }, null, 2) + '\n');
 db.close();
-console.log('Verified typed trust relationships, scoped authorities, cycle-safe transitive impact, alternative keys, unknown external paths and source refresh.');
+console.log('Verified typed trust relationships, scoped authorities, cycle-safe impact, alternative keys, external coverage gaps, distinct TLS algorithm uses, and source refresh.');

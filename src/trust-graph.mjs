@@ -167,6 +167,28 @@ export function probeAlgorithms(transport) {
     .filter(([, name]) => name).map(([purpose, name]) => added('algorithm', purpose + ':' + name, name + ' · ' + purpose));
 }
 
+function tlsAlgorithmGaps(edges, httpsLocations, readProbe) {
+  const gaps = [];
+  for (const edge of edges) {
+    if (edge.relation !== 'calls') continue;
+    for (const source of edge.sources) {
+      if (source.kind !== 'probe' || source.status !== 'observed') continue;
+      const { transport } = readProbe(source.reference);
+      if (!transport && !httpsLocations[source.path]) continue;
+      const { keyExchange, signatureOid, publicKeyAlgorithm, rsaBits } = transport ?? {};
+      const missing = [
+        !keyExchange && 'TLS key establishment',
+        !signatureOid && 'certificate signature algorithm',
+        !publicKeyAlgorithm && 'server public key algorithm',
+        ['rsa', 'rsa-pss'].includes(publicKeyAlgorithm) && !rsaBits && 'RSA modulus size',
+      ].filter(Boolean);
+      if (missing.length) gaps.push({ node: edge.to, source: 'TLS algorithms', path: source.path, vantage: source.vantage,
+        evidenceSha256: source.reference, reason: 'Unknown ' + missing.join(', ') });
+    }
+  }
+  return gaps;
+}
+
 function sshDependencies(endpoint, ssh, current, at) {
   const hostKey = ssh?.hostCertificate ?? ssh?.hostKey;
   const userCertificate = ssh?.userCertificate;
@@ -293,6 +315,7 @@ export class TrustGraph {
     const nodes = new Map();
     const edges = new Map();
     const proof = new Map();
+    const clientObservations = new Map();
     const gaps = [];
     function node(value, owner = null) {
       const id = nodeId(value);
@@ -310,6 +333,7 @@ export class TrustGraph {
       const evidence = { ...source, reference };
       const record = edges.get(id);
       if (!record.sources.some(item => hash(item) === hash(evidence))) record.sources.push(evidence);
+      return reference;
     }
     const root = draft?.edges.find(edge => edge.from.id === 'entry:' + id)?.from ?? workflow.paths.find(edge => edge.from.id === 'entry:' + id)?.from;
     const service = item => added('service', item.id, item.name);
@@ -345,8 +369,11 @@ export class TrustGraph {
         const status = current && check.trust === 'accepted' ? 'observed' : 'unknown';
         const origin = { name: 'workflow-probe', kind: 'probe', status, at: check.observedAt, vantage: check.vantage ?? null, path: path.id,
           fromRef: path.from.id, toRef: path.to.id };
-        if (check.evidence) attach({ from: service(paths.get(path.id).from), to: destination, relation: 'calls' }, origin,
-          [paths.get(path.id).from.ci?.support ?? null, owner], check.evidence);
+        if (check.evidence) {
+          const reference = attach({ from: service(paths.get(path.id).from), to: destination, relation: 'calls' }, origin,
+            [paths.get(path.id).from.ci?.support ?? null, owner], check.evidence);
+          clientObservations.set(reference, check);
+        }
         if (!current || check.trust !== 'accepted') gaps.push({ node: node(destination, owner), source: 'workflow-probe',
           vantage: check.vantage ?? null, reason: 'No current accepted client observation' });
         if (check.identitySha256 && !check.ssh) attach({ from: destination, to: added('certificate', check.identitySha256, 'TLS certificate'), relation: 'authenticates-with' },
@@ -531,16 +558,19 @@ export class TrustGraph {
     }
     const selected = [...edges.values()].sort((a, b) => a.id.localeCompare(b.id)).slice(0, limits.collected);
     const nodeIds = new Set([rootId, ...selected.flatMap(edge => [edge.from, edge.to])]);
-    const httpsLocations = Object.entries(workflow.vantages ?? {}).filter(([, locations]) => hasHttpsEndpointPin(locations[0]?.endpoint));
+    const httpsLocations = Object.fromEntries(Object.entries(workflow.vantages ?? {})
+      .filter(([, locations]) => hasHttpsEndpointPin(locations[0]?.endpoint)));
+    const algorithmGaps = tlsAlgorithmGaps(selected, httpsLocations, reference => clientObservations.get(reference));
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
-      ...(httpsLocations.length && { requiredHttpsLocations: Object.fromEntries(httpsLocations) }),
+      ...(Object.keys(httpsLocations).length && { requiredHttpsLocations: httpsLocations }),
       ...(topology.connectorOriginSha256 && { connectorOriginSha256: topology.connectorOriginSha256 }),
       ...(traceCoverage && { traceCoverage }),
       ...(staleDiscovery && { discoveryHealth }),
       owner: draft?.entry.ci?.support ?? workflow.entry.ci.support,
       nodes: [...nodes.values()].filter(node => nodeIds.has(node.id)).sort((a, b) => a.id.localeCompare(b.id)),
-      edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state), gaps: gaps.filter(gap => !gap.node || nodeIds.has(gap.node)),
+      edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state),
+      gaps: [...gaps.filter(gap => !gap.node || nodeIds.has(gap.node)), ...algorithmGaps], tlsAlgorithmGaps: algorithmGaps,
       truncated: selected.length !== edges.size || peers.some(source => source.truncated) };
     const revision = hash(published);
     const retained = new Set([...sources.flatMap(source => [source.receipt, source.completeReceipt]),
@@ -606,12 +636,14 @@ export function verifyTargetGraphImpact(payload, scope) {
   const workflows = new Set();
   const workflowDependencies = [];
   const observedAlternatives = [];
+  const tlsGaps = [];
   for (const item of payload.records) {
     assert.ok(!workflows.has(item.graph.workflow), 'The graph report repeats a workflow');
     workflows.add(item.graph.workflow);
     assert.deepEqual(item.input, { ...payload.input, revision: item.graph.revision });
     const valid = verifyGraphImpact({ ...item, kind: 'trust-graph-impact', at: payload.at }, scope);
     if (valid.workflowDependency) workflowDependencies.push(valid.workflowDependency);
+    for (const gap of valid.tlsAlgorithmGaps ?? []) tlsGaps.push({ workflow: valid.workflow, ...gap });
     observedAlternatives.push(...valid.observedAlternatives.map(alternative => ({
       workflow: valid.workflow, revision: valid.revision, ...alternative,
     })));
@@ -620,6 +652,7 @@ export function verifyTargetGraphImpact(payload, scope) {
   verifyQueryMeasurement(payload.queryMeasurement, payload.records.map(record => record.graph), payload.scanned);
   return { kind: payload.kind, scanned: payload.scanned, matched: payload.records.length, affectedWorkflows: workflowDependencies.length,
     workflowDependencies, observedAlternatives,
+    ...(tlsGaps.length && { tlsAlgorithmGaps: tlsGaps }),
     truncated: payload.truncated, at: payload.at, ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }
 
@@ -953,6 +986,29 @@ export function verifyGraphImpact(payload, scope) {
     }
   }
   const reported = new Map(graph.edges.map(edge => [edge.id, edge.sources]));
+  if (Object.hasOwn(graph, 'tlsAlgorithmGaps')) {
+    const expected = tlsAlgorithmGaps(graph.edges, httpsLocations, readProbe);
+    assert.deepEqual(graph.tlsAlgorithmGaps, expected, 'TLS algorithm gaps differ from signed client observations');
+    assert.deepEqual(graph.gaps.filter(gap => gap.source === 'TLS algorithms'), expected, 'TLS algorithm gaps are missing from the graph');
+    if (!graph.truncated) {
+      const checked = new Set();
+      for (const edge of graph.edges) {
+        for (const source of edge.sources.filter(item => item.kind === 'probe')) {
+          if (checked.has(source.reference)) continue;
+          checked.add(source.reference);
+          const event = readProbe(source.reference);
+          const from = { kind: 'service', ref: source.fromRef };
+          const to = { kind: 'service', ref: source.toRef };
+          const explains = id => reported.get(id)?.some(item => item.kind === 'probe' && item.reference === source.reference);
+          assert.ok(explains(edgeId({ from, to, relation: 'calls' })), 'Graph omitted the path of a signed client observation');
+          for (const algorithm of probeAlgorithms(event.transport)) {
+            assert.ok(explains(edgeId({ from: to, to: algorithm, relation: 'uses-algorithm' })),
+              'Graph omitted a signed TLS algorithm observation');
+          }
+        }
+      }
+    }
+  }
   if (!graph.truncated) {
     for (const state of sourceStates.values()) {
       const receipts = [state.completeReceipt, ...(state.status === 'partial' ? [state.receipt] : [])].filter(Boolean);
@@ -982,6 +1038,7 @@ export function verifyGraphImpact(payload, scope) {
   const workflowDependency = root ? { workflow: graph.workflow, confidence: root.confidence, owner: root.owner, route: root.route } : null;
   return { kind: payload.kind, workflow: graph.workflow, revision, direction: input.direction, affected: result.matches.length,
     rootAffected: result.rootAffected, matchesByConfidence, workflowDependency, observedAlternatives, truncated: result.truncated, at,
+    ...(graph.tlsAlgorithmGaps && { tlsAlgorithmGaps: graph.tlsAlgorithmGaps }),
     ...(staleDiscovery && { discoveryCoverage: graph.discoveryHealth.coverage }),
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }
