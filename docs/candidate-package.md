@@ -411,6 +411,8 @@ node test/control/staging-advisory-dispatch.mjs verify /path/to/staging-advisory
 
 ## Verify a shorter certificate lifetime
 
+The short-lifetime fixture also replays renewal alert routing. Its coordinator-signed record binds the rejected delivery, a hold after ownership changed, and the current owner's successful delivery to two signed workflow health captures. The notification receiver is a fixture.
+
 Newer packages include `short-certificate-renewal.json`. The release workflow reproduces it from the extracted CLI and verifies both copies with networking disabled. This is **fixture** evidence from a Vault response fixture and a real local HTTPS checkout. It shows that the successor was issued and accepted by TLS, the schedule held while checkout failed, and the shorter-validity leaf completed checkout before the predecessor expired. Current candidates also verify the enrolled lifetime limit using the signed replacement certificate. [Renewal schedule and evidence](trust-operations.md#schedule-a-certificate-renewal) · [Certificate delivery plan](certificate-deployment-plan.md)
 
 ```sh
