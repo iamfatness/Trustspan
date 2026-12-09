@@ -7,8 +7,8 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 assert.ok(file && flags.every(flag => ['--require-window-replay', '--require-operation-correlation', '--require-heartbeat-replay',
-  '--require-window-boundaries'].includes(flag)),
-  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries]');
+  '--require-window-boundaries', '--require-operation-receipt-timing'].includes(flag)),
+  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries] [--require-operation-receipt-timing]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -31,6 +31,7 @@ const requireWindowReplay = flags.includes('--require-window-replay');
 const requireOperationCorrelation = flags.includes('--require-operation-correlation');
 const requireHeartbeatReplay = flags.includes('--require-heartbeat-replay');
 const requireWindowBoundaries = flags.includes('--require-window-boundaries');
+const requireOperationReceiptTiming = flags.includes('--require-operation-receipt-timing');
 if (requireHeartbeatReplay) {
   const { result: outage, report: during } = runtime(payload.outage);
   const { result: resume, report: resumed } = runtime(payload.resumed);
@@ -84,6 +85,35 @@ if (requireWindowBoundaries) {
   assert.ok(recent.some(row => row.result === 'failed' && row.event.at < early.report.at &&
     sourceBatch.events.some(event => event.id === row.event.id)), 'Missing the failure held before the source observation cutoff');
 }
+if (requireOperationReceiptTiming) {
+  assert.ok(payload.operationCutoffs, 'Missing signed runtime operation cutoff fixtures');
+  const { beforeProbe, afterProbe, afterVerifier, afterOutcome, unknownProbe } = payload.operationCutoffs;
+  const stages = [beforeProbe, afterProbe, afterVerifier, afterOutcome, unknownProbe].map(runtime);
+  for (const { report } of stages) {
+    assert.equal(report.correlationEvidence.schemaVersion, 2);
+    for (const field of ['workflow', 'version', 'policy', 'since']) assert.equal(report[field], before[field]);
+  }
+  const [early, probed, verified, completed, unknown] = stages;
+  assert.ok(early.report.at < probed.report.at && probed.report.at < verified.report.at &&
+    verified.report.at < completed.report.at && completed.report.at === unknown.report.at);
+  const finalLink = completed.result.operationLinks.find(item => item.source === 'webhook-east');
+  assert.ok(finalLink && finalLink.outcomeResult === 'passed');
+  const link = stage => stage.result.operationLinks.find(item => item.operationSha256 === finalLink.operationSha256);
+  assert.deepEqual(finalLink.receivedAt, { probe: probed.report.at, verifier: verified.report.at, outcome: completed.report.at });
+  assert.equal(link(early), undefined);
+  assert.equal(link(probed).verifierResult, null);
+  assert.equal(link(probed).outcomeResult, 'missing');
+  assert.deepEqual(link(probed).receivedAt, { probe: probed.report.at, verifier: null, outcome: null });
+  assert.equal(link(verified).verifierResult, 'accepted');
+  assert.equal(link(verified).outcomeResult, 'missing');
+  assert.deepEqual(link(verified).receivedAt, { probe: probed.report.at, verifier: verified.report.at, outcome: null });
+  assert.equal(link(unknown), undefined);
+  const gap = unknown.result.operationReceiptTimingGaps.find(item => item.operationSha256 === finalLink.operationSha256);
+  assert.ok(gap);
+  for (const field of ['source', 'path', 'observer', 'eventSha256', 'probeReceiptSha256']) {
+    assert.equal(gap[field], finalLink[field]);
+  }
+}
 if (requireWindowReplay) {
   assert.equal(anomaly.windowCoverage?.length, 5);
   assert.ok(anomaly.windowCoverage.every(row => row.status === 'receipt-verified'));
@@ -134,4 +164,5 @@ console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevisio
   ...(requireWindowReplay && { replayedAnomalySources: anomaly.windowCoverage.length }),
   ...(requireOperationCorrelation && { verifiedOperationLinks: anomaly.operationLinks.length }),
   ...(requireHeartbeatReplay && { sourceOutageAndResumptionVerified: true }),
-  ...(requireWindowBoundaries && { carryInOutageVerified: true, futureObservationCutoffVerified: true }) }));
+  ...(requireWindowBoundaries && { carryInOutageVerified: true, futureObservationCutoffVerified: true }),
+  ...(requireOperationReceiptTiming && { operationReceiptCutoffsVerified: true }) }));

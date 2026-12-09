@@ -139,6 +139,7 @@ assert.equal(link.verifierResult, 'accepted');
 assert.equal(link.verifierPolicyStatus, 'accepted');
 assert.equal(link.outcomeResult, 'passed');
 assert.equal(link.outcomeProvenance, 'application');
+assert.deepEqual(link.receivedAt, { probe: at(5), verifier: at(6), outcome: at(7) });
 assert.match(link.outcomeReceiptSha256, /^[a-f0-9]{64}$/);
 const falseVerdict = openSignedEnvelope(report.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
 falseVerdict.sources.find(row => row.rule.profile === 'token').recent.find(item => item.correlated).correlated.outcome.result = 'failed';
@@ -313,6 +314,64 @@ await trust.deliver(target, { routes: [{ id: 'ops', group: group.id, type: 'team
   async (_, options) => { notifications.push(JSON.parse(options.body)); return new Response(null, { status: 204 }); }, start + 30_034);
 assert.ok(notifications.some(item => item.attachments[0].content.body.some(block => block.text.includes('trust-runtime-compromise-reported'))));
 const compromiseHealth = trust.healthReport(target, workflow.id, start + 30_034);
+
+const delayedOperation = hash('operation with delayed coordinator receipts');
+const delayedBinding = { ...shared, operationSha256: delayedOperation };
+const delayedProbe = seal({ ...signedProbe, ...delayedBinding, observedAt: at(50_001) }, observer.privateKey);
+const delayedVerifier = signDecision({ ...delayedBinding, profile: 'signed-webhook', action: 'settle-order',
+  source: 'settlement-verifier', eventSha256: hash('delayed signed verifier decision'), observedAt: at(50_004),
+  purpose: 'operation', result: 'accepted', reason: 'authorized', credentialSha256: hash('webhook key'),
+  issuerSha256: null, audienceSha256: null }, verifier.privateKey);
+const delayedOutcome = signWorkflowOutcome({ ...delayedBinding, source: 'settlement', assertion: 'order-settled',
+  provenance: 'application', eventSha256: hash('delayed signed application outcome'), observedAt: at(50_005), result: 'passed' },
+business.privateKey);
+ingest('webhook', [item('runtime event for delayed operation', { operationSha256: delayedOperation, at: at(50_002) })], 50_010);
+trust.observe(target, workflow.id, delayedProbe, start + 50_020);
+trust.observeDecision(target, workflow.id, delayedVerifier, start + 50_030);
+trust.observeOutcome(target, workflow.id, delayedOutcome, start + 50_040);
+
+const exportOperation = offset => trust.runtimeReport(target, workflow.id, start + offset, { includeWindowReceipts: true });
+const verifyOperation = packet => verifyTrustExport(packet.evidence, 'trust-runtime-report', scope);
+const operationLink = packet => verifyOperation(packet).operationLinks.find(row => row.operationSha256 === delayedOperation);
+const beforeProbeReceipt = exportOperation(50_019);
+const afterProbeReceipt = exportOperation(50_020);
+const afterVerifierReceipt = exportOperation(50_030);
+const afterOutcomeReceipt = exportOperation(50_040);
+const beforeProbe = verifyOperation(beforeProbeReceipt);
+assert.ok(beforeProbe.unavailableOperationLinks > 0);
+assert.equal(operationLink(beforeProbeReceipt), undefined, 'A signed probe is unavailable until it has reached the coordinator');
+const probeOnly = operationLink(afterProbeReceipt);
+assert.equal(probeOnly.probeResult, 'passed');
+assert.equal(probeOnly.verifierResult, null);
+assert.equal(probeOnly.outcomeResult, 'missing');
+assert.deepEqual(probeOnly.receivedAt, { probe: at(50_020), verifier: null, outcome: null });
+const beforeAcknowledgment = operationLink(afterVerifierReceipt);
+assert.equal(beforeAcknowledgment.verifierResult, 'accepted');
+assert.equal(beforeAcknowledgment.outcomeResult, 'missing');
+assert.deepEqual(beforeAcknowledgment.receivedAt, { probe: at(50_020), verifier: at(50_030), outcome: null });
+const acknowledged = operationLink(afterOutcomeReceipt);
+assert.equal(acknowledged.outcomeResult, 'passed');
+assert.deepEqual(acknowledged.receivedAt, { probe: at(50_020), verifier: at(50_030), outcome: at(50_040) });
+assert.equal(acknowledged.outcomeReceiptSha256, hash(delayedOutcome));
+
+const setProbeReceiptTime = db.prepare('UPDATE trust_checks SET received_at=? WHERE document=?');
+assert.equal(setProbeReceiptTime.run(null, JSON.stringify(delayedProbe)).changes, 1);
+const unknownProbeReceipt = exportOperation(50_040);
+const unknownTiming = verifyOperation(unknownProbeReceipt);
+assert.equal(operationLink(unknownProbeReceipt), undefined);
+assert.deepEqual(unknownTiming.operationReceiptTimingGaps.map(gap => [gap.operationSha256, gap.probeReceiptSha256]),
+  [[delayedOperation, hash(delayedProbe)]]);
+assert.ok(unknownProbeReceipt.sources.find(row => row.rule.source === 'webhook-east').recent
+  .some(row => row.event.operationSha256 === delayedOperation && row.correlated.probeResult === 'unverified' &&
+    row.correlated.receivedAt.probe === null && row.correlated.outcome === null));
+assert.equal(setProbeReceiptTime.run(at(50_020), JSON.stringify(delayedProbe)).changes, 1);
+
+for (const role of ['probe', 'verifier', 'outcome']) {
+  const tooLate = openSignedEnvelope(afterOutcomeReceipt.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+  const receipt = Object.values(tooLate.correlationEvidence.receipts).find(entry => hash(entry.probe) === hash(delayedProbe));
+  receipt.receivedAt[role] = at(50_041);
+  assert.throws(() => verifyOperation({ evidence: seal(tooLate, coordinator.privateKey) }), /receipt is outside the reporting cutoff/);
+}
 
 const livePeer = { ...meshEvents.passed, at: at(30_031) };
 ingest('tls', [livePeer], 30_031);
@@ -632,6 +691,8 @@ if (process.env.TRUSTSPAN_COMPROMISE_EVIDENCE) {
   const evidence = seal({ schemaVersion: 1, kind: 'runtime-compromise-fixture', evidenceClass: 'fixture', sourceRevision,
     anomaly: report.evidence, compromise: reported.evidence, health: compromiseHealth,
     outage: sourceOutage.evidence, resumed: resumed.evidence,
+    operationCutoffs: { beforeProbe: beforeProbeReceipt.evidence, afterProbe: afterProbeReceipt.evidence,
+      afterVerifier: afterVerifierReceipt.evidence, afterOutcome: afterOutcomeReceipt.evidence, unknownProbe: unknownProbeReceipt.evidence },
     windowBoundaries: { beforeWindowResume: beforeWindowResume.evidence, atWindowResume: atWindowResume.evidence,
       beforeFutureBatch: beforeFutureBatch.evidence, afterFutureBatch: afterFutureBatch.evidence, earlyBatch },
   }, coordinator.privateKey);

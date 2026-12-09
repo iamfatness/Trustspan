@@ -605,7 +605,7 @@ export class TrustOperations {
         policy, 'live', this.decisions, this.outcomes, now, since, row.windowReceipts?.status === 'replayable' ? exported : null) })),
     }));
     const correlationEvidence = exported && {
-      schemaVersion: 1, paths: workflow.paths.map(path => path.id), locations: workflow.vantages ?? {},
+      schemaVersion: 2, paths: workflow.paths.map(path => path.id), locations: workflow.vantages ?? {},
       decisions: workflow.decisions ?? {}, outcomes: workflow.outcomes ?? {}, maxAgeSeconds: workflow.maxAgeSeconds,
       reservedProbeKeys: [...new Set([...(workflow.consumers ?? []).flatMap(rule => [rule.issuer, rule.distribution, rule.runtime]),
         ...(this.graph?.settings(target, id).sources ?? []).map(rule => rule.signer)])].sort(),

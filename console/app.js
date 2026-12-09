@@ -2005,7 +2005,8 @@ function paintRuntime(parent, target, workflow) {
       const list = put(output, 'ul', '', 'trust-paths');
       for (const item of cohort.recent) {
         const event = put(list, 'li', [new Date(item.event.at).toLocaleString(), label(item.result), label(item.reason)].join(' · '), 'trust-path');
-        if (item.correlated) put(event, 'p', ['Probe ' + label(item.correlated.probeResult),
+        if (item.correlated) put(event, 'p', [item.correlated.receivedAt?.probe === null ? 'Probe receipt time Unknown' :
+          'Probe ' + label(item.correlated.probeResult),
           item.correlated.verifier && 'Verifier ' + label(item.correlated.verifier.policyStatus ?? item.correlated.verifier.result),
           item.correlated.outcome && (item.correlated.outcome.provenance === 'synthetic' ? 'Synthetic outcome ' : 'Application outcome ') +
             label(item.correlated.outcome.result)].filter(Boolean).join(' · '), 'meta');
