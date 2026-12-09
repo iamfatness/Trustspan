@@ -68,6 +68,7 @@ export async function readTelemetrySource(config, { fetcher = fetch, env = proce
   requireShape(config, ['type', 'filename', 'format', 'coverage']);
   assert.ok(typeof config.filename === 'string' && config.filename.trim(), 'Specify a telemetry input filename');
   assert.ok(['complete', 'partial', 'unavailable'].includes(config.coverage), 'Invalid file coverage');
+  if (config.coverage === 'unavailable') return { rows: [], coverage: 'unavailable' };
   try {
     const file = statSync(config.filename);
     assert.ok(file.isFile() && file.size <= maximumFileBytes, 'Invalid telemetry input file');
@@ -84,8 +85,22 @@ async function main() {
   assert.ok(filename && !extra.length, 'Usage: node src/trust-telemetry-collector.mjs telemetry-config.json');
   const config = JSON.parse(readFileSync(filename, 'utf8'));
   const observed = await readTelemetrySource(config.source);
-  const batch = telemetryBatch(config.binding, observed.rows, config.source.format, new Date().toISOString(), observed.coverage);
-  const document = signTelemetry(batch, readFileSync(config.signingKeyFile));
+  const signingKey = readFileSync(config.signingKeyFile);
+  const observedAt = new Date().toISOString();
+  const sign = (rows, coverage) => {
+    const batch = telemetryBatch(config.binding, rows, config.source.format, observedAt, coverage);
+    return { batch, document: signTelemetry(batch, signingKey) };
+  };
+  let signed;
+  try {
+    signed = sign(observed.rows, observed.coverage);
+  } catch (error) {
+    // A bad source projection must replace the prior heartbeat without asserting any runtime results.
+    if (observed.coverage === 'unavailable' ||
+        !(error instanceof assert.AssertionError || error instanceof TypeError || error instanceof RangeError)) throw error;
+    signed = sign([], 'unavailable');
+  }
+  const { batch, document } = signed;
   if (!config.coordinator) {
     process.stdout.write(JSON.stringify(document) + '\n');
     return;

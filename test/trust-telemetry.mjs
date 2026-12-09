@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -204,6 +205,27 @@ try {
   for (const contents of ['[', '{}']) {
     writeFileSync(fileSource.filename, contents);
     assert.deepEqual(await readTelemetrySource(fileSource), unavailableInput);
+  }
+  const signingKeyFile = join(inputDirectory, 'adapter.pem');
+  const collectorConfigFile = join(inputDirectory, 'collector.json');
+  writeFileSync(signingKeyFile, adapter.privateKey);
+  const capture = source => {
+    writeFileSync(collectorConfigFile, JSON.stringify({ binding: config('tls'), source, signingKeyFile }));
+    const document = JSON.parse(execFileSync(process.execPath, ['src/trust-telemetry-collector.mjs', collectorConfigFile], { encoding: 'utf8' }));
+    return openSignedEnvelope(document, 'workflow-telemetry', scope.trust.evidenceKeys).payload;
+  };
+  writeFileSync(fileSource.filename, JSON.stringify([item('retained local event')]));
+  const deliberatelyUnavailable = { ...fileSource, coverage: 'unavailable' };
+  assert.deepEqual(await readTelemetrySource(deliberatelyUnavailable), unavailableInput);
+  const unavailableFromFile = capture(deliberatelyUnavailable);
+  assert.equal(unavailableFromFile.coverage, 'unavailable');
+  assert.deepEqual(unavailableFromFile.events, []);
+  assert.equal(capture(fileSource).events.length, 1);
+  for (const [format, broken] of [['envoy', [{ id: 'missing-time' }]], ['normalized', [item('bad-projection', { reason: 'invalid' })]]]) {
+    writeFileSync(fileSource.filename, JSON.stringify(broken));
+    const heartbeat = capture({ ...fileSource, format });
+    assert.equal(heartbeat.coverage, 'unavailable');
+    assert.deepEqual(heartbeat.events, []);
   }
   truncateSync(fileSource.filename, 8 * 1024 * 1024 + 1);
   assert.deepEqual(await readTelemetrySource(fileSource), unavailableInput);
