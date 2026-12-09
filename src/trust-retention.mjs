@@ -9,6 +9,7 @@ import { fileDigest, verifyBackupCapture, verifySnapshot } from './release-backu
 import { loadConfig } from './release-config.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
+import { isIncidentNotice } from './trust-notification-status.mjs';
 
 const observationSources = {
   'workflow-checks': ['trust_checks', 'observed_at'],
@@ -39,8 +40,12 @@ const sources = {
 const dispatchHoldSources = { ...sources, 'rollout-dispatch-holds': ['trust_wave_dispatch_holds', 'at', waveScope] };
 const completionHoldSources = { ...dispatchHoldSources,
   'rollout-completion-holds': ['trust_rollout_completion_holds', 'at', 'JOIN trust_rollouts rollout ON rollout.id=evidence.rollout_id'] };
+const incidentDeliverySources = { ...completionHoldSources,
+  'incident-notifications': ['trust_notifications', null],
+  'incident-delivery-bindings': ['trust_notification_deliveries', 'sent_at', null, 'binding'] };
 const profileSources = new Map([[undefined, observationSources], [2, decisionSources], [3, sources], [4, sources],
-  [5, dispatchHoldSources], [6, dispatchHoldSources], [7, completionHoldSources], [8, completionHoldSources]]);
+  [5, dispatchHoldSources], [6, dispatchHoldSources], [7, completionHoldSources], [8, completionHoldSources],
+  [9, incidentDeliverySources], [10, incidentDeliverySources]]);
 const workflowFilters = {
   'incident-checkpoints': "evidence.event IN (SELECT incident_hash(document) FROM trust_incident_events WHERE scope=:scope AND workflow=:workflow)",
   'incident-actions': "evidence.incident IN (SELECT json_extract(document,'$.id') FROM trust_incident_events WHERE scope=:scope AND workflow=:workflow)",
@@ -56,6 +61,22 @@ function noSidecars(snapshot) {
   }
 }
 
+function evidenceScope(name, join, workflow) {
+  if (name === 'incident-delivery-bindings') {
+    const workflowClause = workflow === undefined ? '' : " AND json_extract(notice.document,'$.workflow')=:workflow";
+    return "evidence.id IN (SELECT route.delivery_id FROM trust_notifications notice " +
+      "JOIN trust_notification_routes route ON route.event_id=notice.id " +
+      "WHERE notice.scope=:scope AND incident_notice(json_extract(notice.document,'$.kind'))" + workflowClause + ')';
+  }
+  const scope = (join ? 'rollout' : 'evidence') + '.scope=:scope';
+  if (name === 'incident-notifications') {
+    const workflowClause = workflow === undefined ? '' : " AND json_extract(evidence.document,'$.workflow')=:workflow";
+    return scope + " AND incident_notice(json_extract(evidence.document,'$.kind'))" + workflowClause;
+  }
+  return scope + (workflow === undefined ? '' : ' AND ' + (workflowFilters[name] ??
+    (join ? "json_extract(rollout.document,'$.workflowId')=:workflow" : 'evidence.workflow=:workflow')));
+}
+
 async function countSnapshotEvidence({ snapshot, sha256: expected, before, workflow }, targetSha256, families) {
   const filename = resolve(snapshot);
   noSidecars(filename);
@@ -69,6 +90,7 @@ async function countSnapshotEvidence({ snapshot, sha256: expected, before, workf
   try {
     const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
     const bindings = { scope: targetSha256 };
+    if (families === incidentDeliverySources) db.function('incident_notice', { deterministic: true }, kind => isIncidentNotice(kind) ? 1 : 0);
     if (workflow !== undefined) {
       assert.ok(exists.get('trust_workflows'), 'Snapshot does not contain confirmed workflows');
       const row = db.prepare("SELECT json_extract(document,'$.version') AS version FROM trust_workflows WHERE scope=? AND id=?")
@@ -83,12 +105,12 @@ async function countSnapshotEvidence({ snapshot, sha256: expected, before, workf
       if (!exists.get(table)) return [name, null];
       if (workflow !== undefined && ['incident-checkpoints', 'incident-actions'].includes(name) &&
           !exists.get('trust_incident_events')) return [name, null];
+      if (name === 'incident-delivery-bindings' && (!exists.get('trust_notification_routes') || !exists.get('trust_notifications') ||
+        !db.prepare('PRAGMA table_info(trust_notification_deliveries)').all().some(field => field.name === column))) return [name, null];
       const payload = 'evidence.' + column;
       const total = 'count(' + payload + ') AS records, coalesce(sum(length(CAST(' + payload + ' AS BLOB))),0) AS bytes';
-      const workflowClause = workflow === undefined ? '' : ' AND ' + (workflowFilters[name] ??
-        (join ? "json_extract(rollout.document,'$.workflowId')=:workflow" : 'evidence.workflow=:workflow'));
       const query = 'SELECT ' + total + ' FROM ' + table + ' evidence' + (join ? ' ' + join : '') +
-        ' WHERE ' + (join ? 'rollout' : 'evidence') + '.scope=:scope' + workflowClause;
+        ' WHERE ' + evidenceScope(name, join, workflow);
       const all = { ...db.prepare(query).get(bindings) };
       if (!timestamp) return [name, { all }];
       const older = { ...db.prepare(query + ' AND evidence.' + timestamp + '<:before').get({ ...bindings, before }) };
@@ -108,15 +130,15 @@ export async function profileEvidenceRetention(input, scope, now = Date.now()) {
   if (scoped) assert.match(input.workflow, identifier);
   assert.ok(validTime(input.before) && Date.parse(input.before) <= now, 'Set a UTC cutoff at or before the report time');
   const { targetSha256, environment } = scope.selected;
-  const { counts, workflowRevision } = await countSnapshotEvidence(input, targetSha256, completionHoldSources);
-  return seal({ schemaVersion: 1, profileVersion: scoped ? 8 : 7, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
+  const { counts, workflowRevision } = await countSnapshotEvidence(input, targetSha256, incidentDeliverySources);
+  return seal({ schemaVersion: 1, profileVersion: scoped ? 10 : 9, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
     environment, ...(scoped && { workflow: input.workflow, workflowRevision }),
     snapshotSha256: input.sha256, before: input.before, counts }, scope.privateKey);
 }
 
 export function verifyEvidenceRetention(document, scope, now = Date.now()) {
   const { payload } = openSignedEnvelope(document, 'trust-evidence-footprint', [scope.coordinator]);
-  const scoped = [4, 6, 8].includes(payload.profileVersion);
+  const scoped = [4, 6, 8, 10].includes(payload.profileVersion);
   requireShape(payload, ['schemaVersion', 'kind', 'at', 'targetSha256', 'environment', 'snapshotSha256', 'before', 'counts',
     ...(Object.hasOwn(payload, 'profileVersion') ? ['profileVersion'] : []), ...(scoped ? ['workflow', 'workflowRevision'] : [])]);
   if (scoped) {

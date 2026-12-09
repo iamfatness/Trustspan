@@ -474,6 +474,10 @@ jobs:
                 --earlier /proof/workflow-footprint/earlier-checkout.json --later /proof/workflow-footprint/later-checkout.json \
                 --earlier-snapshot /proof/workflow-footprint/earlier.sqlite --later-snapshot /proof/workflow-footprint/later.sqlite \
                 --earlier-capture /proof/workflow-footprint/earlier-capture.json --later-capture /proof/workflow-footprint/later-capture.json
+              node src/trust-retention.mjs compare --verification /proof/workflow-footprint/verification.json \
+                --earlier /proof/workflow-footprint/later-checkout.json --later /proof/workflow-footprint/recovered-delivery-checkout.json \
+                --earlier-snapshot /proof/workflow-footprint/later.sqlite --later-snapshot /proof/workflow-footprint/recovered-delivery.sqlite \
+                --earlier-capture /proof/workflow-footprint/later-capture.json --later-capture /proof/workflow-footprint/recovered-delivery-capture.json
               node test/control/verify-delegated-action.mjs /proof/delegated-agent-action.json "$1" --require-verifier-receipts --require-delegated-scope --require-identity-impact --require-delegated-cbom
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1" --require-ca-impact --require-workflow-outcome --require-reload-receipts --require-cbom-bundles
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1" --require-ca-impact --require-workflow-outcome --require-reload-receipts --require-cbom-bundles

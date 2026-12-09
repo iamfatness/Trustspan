@@ -6,6 +6,7 @@ import { constants, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirS
 import { createServer } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { approvalFor, digest, evidenceKeyId, measurement, nonce, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
@@ -16,6 +17,7 @@ import { approveRestoration, restorationRequest, resumeRestoration, verifyMonito
 import { ReleaseStore } from '../src/release-store.mjs';
 import { signGraphSnapshot, TrustGraph } from '../src/trust-graph.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
+import { isIncidentReceiptNotice, incidentDestinationFingerprint, receiverReceiptContext } from '../src/trust-notification-status.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { RiskRecommendations } from '../src/trust-risk.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
@@ -27,6 +29,7 @@ const keys = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const observer = keys();
 const graphSourceSigner = keys();
+const incidentReceiver = keys();
 const approver = keys();
 const coordinator = keys();
 const manifest = { schemaVersion: 1, environment: 'staging', targetId: 'stage-east', topology: 'kubernetes-envoy',
@@ -36,7 +39,7 @@ const argo = { context: 'kind-test', namespace: 'argocd', application: 'stage-ea
   repoURL: 'http://git.fixture.svc/repo.git', path: 'stage-east', destinationNamespace: 'stage-east' };
 const verification = { manifest, mode: 'deploy', deploymentBinding: hash(argo), coordinatorKey: coordinator.publicKey, trust: {
   schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256, maxObservationAgeSeconds: 60,
-  maxApprovalAgeSeconds: 60, evidenceKeys: [observer.publicKey, graphSourceSigner.publicKey], approvalKeys: [approver.publicKey],
+  maxApprovalAgeSeconds: 60, evidenceKeys: [observer.publicKey, graphSourceSigner.publicKey, incidentReceiver.publicKey], approvalKeys: [approver.publicKey],
 } };
 const scope = verificationScope(verification);
 const root = mkdtempSync(join(tmpdir(), 'trustspan-backup-'));
@@ -514,6 +517,7 @@ try {
   const destinationNames = ['helpdesk', 'on-call', 'operations-webhook', 'interrupted-webhook'];
   const deliveries = [];
   const receipts = new Map();
+  const signedReceipts = new Map();
   let onCallUnavailable = true;
   webhookServer = createServer({ key: readFileSync(receiverKey), cert: readFileSync(cert) }, async (req, res) => {
     const destination = destinationNames.find(name => req.url === '/notifications/' + name);
@@ -524,7 +528,8 @@ try {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString('utf8');
-    const { kind, incidentUrl, id: incident, noticeSequence } = JSON.parse(body);
+    const { incidentUrl, ...notice } = JSON.parse(body);
+    const { kind, id: incident, noticeSequence } = notice;
     const id = req.headers['idempotency-key'];
     assert.match(id, /^[a-f0-9]{64}$/);
     assert.equal(req.headers['x-trustspan-incident'], incident);
@@ -546,6 +551,12 @@ try {
     }
     if (destination === 'interrupted-webhook' && kind === 'trust-incident-opened' && onCallUnavailable) return;
     if (kind === 'trust-incident-opened' && !onCallUnavailable) await retryGate.promise;
+    if (destination === 'helpdesk' && isIncidentReceiptNotice(kind)) {
+      const context = JSON.parse(Buffer.from(req.headers['x-trustspan-receipt-context'], 'base64url').toString());
+      assert.deepEqual(context, receiverReceiptContext(scope, hash(notice), id, incidentDestinationFingerprint(new URL(req.url, origin))));
+      if (!signedReceipts.has(id)) signedReceipts.set(id, seal({ ...context, receivedAt: new Date().toISOString() }, incidentReceiver.privateKey));
+      return res.writeHead(204, { 'x-trustspan-receipt': Buffer.from(JSON.stringify(signedReceipts.get(id))).toString('base64url') }).end();
+    }
     res.writeHead(204).end();
   });
   webhookServer.listen(0, '127.0.0.1');
@@ -562,7 +573,7 @@ try {
   const configureReceiver = incidentOrigin => writeFileSync(integrations, JSON.stringify({ schemaVersion: 1, targets: { [targetId]: {
     dynatrace: { origin }, serviceNow: { origin }, entries: [{ id: workflow.id, name: 'Checkout' }],
     notifications: { incidentOrigin, routes: destinationNames.map(id => ({ id, type: 'webhook', group: paymentTeam.id,
-      url: origin + '/notifications/' + id })) },
+      url: origin + '/notifications/' + id, ...(id === 'helpdesk' && { receiptSigner: evidenceKeyId(incidentReceiver.publicKey) }) })) },
   } } }), { mode: 0o600 });
   const configuredConsole = 'https://trustspan-operations.example';
   const recoveredConsole = 'https://next-operations.example';
@@ -605,7 +616,7 @@ try {
     '--snapshot', settled, '--sha256', settledProof.sha256, '--before', before], { encoding: 'utf8' });
   const report = JSON.parse(result);
   const profile = verifyEvidenceRetention(report, scope);
-  assert.equal(profile.profileVersion, 7);
+  assert.equal(profile.profileVersion, 9);
   assert.deepEqual(profile.counts['rollout-completion-holds'].all, { records: 0, bytes: 0 });
   assert.equal(profile.counts['workflow-checks'].all.records, 4);
   assert.deepEqual(profile.counts['advisory-decisions'].all, { records: 0, bytes: 0 });
@@ -613,6 +624,22 @@ try {
   assert.equal(profile.counts['incident-actions'].all.records, 2);
   assert.ok(!Object.hasOwn(profile.counts['incident-actions'], 'older'));
   const bytes = document => Buffer.byteLength(JSON.stringify(document));
+  const snapshotDb = new DatabaseSync(settled, { readOnly: true });
+  try {
+    const { document: notice } = snapshotDb.prepare(
+      "SELECT document FROM trust_notifications WHERE scope=? AND json_extract(document,'$.kind')='trust-incident-opened'"
+    ).get(selected.targetSha256);
+    const deliveryId = originalOpening.get('helpdesk');
+    const { binding } = snapshotDb.prepare('SELECT binding FROM trust_notification_deliveries WHERE id=?').get(deliveryId);
+    assert.deepEqual(JSON.parse(binding).receiverReceipt, signedReceipts.get(deliveryId));
+    assert.equal(JSON.parse(binding).receiptSigner, evidenceKeyId(incidentReceiver.publicKey));
+    assert.deepEqual(profile.counts['incident-notifications'].all, { records: 1, bytes: Buffer.byteLength(notice) });
+    assert.deepEqual(profile.counts['incident-delivery-bindings'], {
+      all: { records: 1, bytes: Buffer.byteLength(binding) }, older: { records: 0, bytes: 0 },
+    });
+  } finally {
+    snapshotDb.close();
+  }
   assert.deepEqual(profile.counts['graph-settings'], { all: { records: 1, bytes: bytes(graphSettings) } });
   assert.deepEqual(profile.counts['graph-latest-snapshots'], {
     all: { records: 2, bytes: bytes(partial) + bytes(unavailable) }, older: { records: 0, bytes: 0 },
@@ -642,6 +669,8 @@ try {
   assert.equal(comparison.countsDelta['workflow-checks'].all.records, 2);
   assert.equal(comparison.countsDelta['workflow-checks'].older.records, 1);
   assert.equal(comparison.countsDelta['incident-actions'].all.records, 2);
+  assert.equal(comparison.countsDelta['incident-notifications'].all.records, 1);
+  assert.equal(comparison.countsDelta['incident-delivery-bindings'].all.records, 1);
   assert.deepEqual(comparison.countsDelta['graph-latest-snapshots'].older, { records: -1, bytes: -bytes(complete) });
   assert.deepEqual(comparison.countsDelta['graph-complete-snapshots'].all, { records: 0, bytes: 0 });
   assert.ok(comparison.storedPayloadBytesDelta > 0);
@@ -658,18 +687,61 @@ try {
     targets.get(targetId));
   const checkoutProfile = await verifyEvidenceRetentionSnapshot(checkoutLater, scope, settled);
   const returnsProfile = await verifyEvidenceRetentionSnapshot(returnsLater, scope, settled);
-  assert.equal(checkoutProfile.profileVersion, 8);
+  assert.equal(checkoutProfile.profileVersion, 10);
   assert.equal(checkoutProfile.workflowRevision, workflow.version);
   assert.equal(returnsProfile.workflowRevision, returnsWorkflow.version);
   assert.equal(checkoutProfile.counts['workflow-checks'].all.records, 3);
   assert.equal(returnsProfile.counts['workflow-checks'].all.records, 1);
-  for (const family of ['incident-events', 'incident-actions', 'incident-checkpoints', 'graph-settings']) {
+  for (const family of ['incident-events', 'incident-actions', 'incident-checkpoints', 'graph-settings', 'incident-notifications', 'incident-delivery-bindings']) {
     assert.ok(checkoutProfile.counts[family].all.records > 0);
     assert.deepEqual(checkoutProfile.counts[family], profile.counts[family]);
     assert.deepEqual(returnsProfile.counts[family].all, { records: 0, bytes: 0 });
   }
+  const routingScopeSnapshot = join(root, 'routing-scope.sqlite');
+  copyFileSync(settled, routingScopeSnapshot);
+  const routingScopeDb = new DatabaseSync(routingScopeSnapshot);
+  try {
+    for (const [kind, targetDigest] of [['trust-certificate-renewal', selected.targetSha256], ['trust-incident-opened', hash('other notice target')]]) {
+      const eventId = hash({ kind, targetDigest });
+      const deliveryId = hash(eventId);
+      routingScopeDb.prepare('INSERT INTO trust_notifications(id,scope,next_attempt,document) VALUES (?,?,?,?)')
+        .run(eventId, targetDigest, monitoringAt, JSON.stringify({ kind, workflow: 'checkout' }));
+      routingScopeDb.prepare('INSERT INTO trust_notification_routes VALUES (?,?,?,?,?,?,?)')
+        .run(eventId, deliveryId, 'webhook', 'scope-control', 1, before, 'delivered');
+      routingScopeDb.prepare('INSERT INTO trust_notification_deliveries VALUES (?,?,?)')
+        .run(deliveryId, before, JSON.stringify({ fixture: 'unrelated receipt' }));
+    }
+  } finally {
+    routingScopeDb.close();
+  }
+  const routingScopeInput = { snapshot: routingScopeSnapshot, before, workflow: 'checkout' };
+  const scopedRouting = verifyEvidenceRetention(await profileEvidenceRetention({
+    ...routingScopeInput, sha256: digest(readFileSync(routingScopeSnapshot)),
+  }, targets.get(targetId)), scope);
+  assert.deepEqual(scopedRouting.counts['incident-notifications'], checkoutProfile.counts['incident-notifications']);
+  assert.deepEqual(scopedRouting.counts['incident-delivery-bindings'], checkoutProfile.counts['incident-delivery-bindings']);
+  const legacyRoutingDb = new DatabaseSync(routingScopeSnapshot);
+  try {
+    legacyRoutingDb.exec('ALTER TABLE trust_notification_deliveries DROP COLUMN binding');
+  } finally {
+    legacyRoutingDb.close();
+  }
+  const legacyRouting = verifyEvidenceRetention(await profileEvidenceRetention({
+    ...routingScopeInput, sha256: digest(readFileSync(routingScopeSnapshot)),
+  }, targets.get(targetId)), scope);
+  assert.deepEqual(legacyRouting.counts['incident-notifications'], checkoutProfile.counts['incident-notifications']);
+  assert.equal(legacyRouting.counts['incident-delivery-bindings'], null);
   assert.throws(() => compareEvidenceRetention(checkoutLater, returnsLater, scope), /same workflow/);
   assert.throws(() => compareEvidenceRetention(report, checkoutLater, scope), /same workflow/);
+  const versionEight = openSignedEnvelope(checkoutLater, 'trust-evidence-footprint', [scope.coordinator]).payload;
+  versionEight.profileVersion = 8;
+  delete versionEight.counts['incident-notifications'];
+  delete versionEight.counts['incident-delivery-bindings'];
+  const previousWorkflowProfile = seal(versionEight, coordinator.privateKey);
+  assert.equal((await verifyEvidenceRetentionSnapshot(previousWorkflowProfile, scope, settled)).snapshotVerified, true);
+  const differentWorkflowVersions = compareEvidenceRetention(previousWorkflowProfile, checkoutLater, scope);
+  assert.equal(differentWorkflowVersions.countsDelta['incident-notifications'], null);
+  assert.equal(differentWorkflowVersions.countsDelta['incident-delivery-bindings'], null);
   const wrongRevision = { ...openSignedEnvelope(checkoutLater, 'trust-evidence-footprint', [scope.coordinator]).payload,
     workflowRevision: returnsWorkflow.version };
   await assert.rejects(verifyEvidenceRetentionSnapshot(seal(wrongRevision, coordinator.privateKey), scope, settled),
@@ -737,7 +809,8 @@ try {
   assert.equal(differentTables.storedPayloadBytesDelta, null);
   const versionTwo = openSignedEnvelope(earlierReport, 'trust-evidence-footprint', [scope.coordinator]).payload;
   versionTwo.profileVersion = 2;
-  for (const family of ['graph-settings', 'graph-latest-snapshots', 'graph-complete-snapshots', 'rollout-dispatch-holds', 'rollout-completion-holds']) {
+  for (const family of ['graph-settings', 'graph-latest-snapshots', 'graph-complete-snapshots', 'rollout-dispatch-holds',
+    'rollout-completion-holds', 'incident-notifications', 'incident-delivery-bindings']) {
     delete versionTwo.counts[family];
   }
   const previousProfile = seal(versionTwo, coordinator.privateKey);
@@ -865,6 +938,21 @@ try {
     assert.ok([...opening.routes, ...recovery.routes].every(item => item.status === 'delivered'));
     assert.deepEqual(opening.routes.map(item => item.attempts), [1, 2, 2, 2]);
     assert.deepEqual(recovery.routes.map(item => item.attempts), [1, 1, 1, 1]);
+    const recoveredSnapshot = join(root, 'recovered-delivery.sqlite');
+    const recoveredBackup = await snapshotDatabase(restoredFile, recoveredSnapshot, targets.get(targetId));
+    const recoveredFootprint = await profileEvidenceRetention({ snapshot: recoveredSnapshot, sha256: recoveredBackup.sha256,
+      before, workflow: 'checkout' }, targets.get(targetId));
+    const recoveredReview = await verifyEvidenceRetentionSnapshot(recoveredFootprint, scope, recoveredSnapshot);
+    assert.equal(recoveredReview.counts['incident-notifications'].all.records, 2);
+    assert.equal(recoveredReview.counts['incident-delivery-bindings'].all.records, 8);
+    const restoredGrowth = compareEvidenceRetention(checkoutLater, recoveredFootprint, scope);
+    assert.equal(restoredGrowth.countsDelta['incident-notifications'].all.records, 1);
+    assert.equal(restoredGrowth.countsDelta['incident-delivery-bindings'].all.records, 7);
+    if (footprintEvidence) {
+      copyFileSync(recoveredSnapshot, join(footprintEvidence, 'recovered-delivery.sqlite'));
+      writeFileSync(join(footprintEvidence, 'recovered-delivery-capture.json'), JSON.stringify(recoveredBackup.capture) + '\n');
+      writeFileSync(join(footprintEvidence, 'recovered-delivery-checkout.json'), JSON.stringify(recoveredFootprint) + '\n');
+    }
     await assert.rejects(resumeRestoration(restored, evidence, { read }), /No restoration/);
   } finally {
     retryGate.resolve();
