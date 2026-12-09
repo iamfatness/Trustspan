@@ -592,6 +592,10 @@ const adapterIncidentLifecycle = { schemaVersion: 2, kind: 'graph-source-lifecyc
     duplicate: { receipt: duplicateAdapter.receipt, submission: refreshedAdapter },
     older: { receipt: olderAdapter.receipt, submission: originalAdapter }, impact: incidentRestored } };
 const reviewedIncidentLifecycle = verifyGraphSourceLifecycle(adapterIncidentLifecycle, scope);
+assert.deepEqual(reviewedIncidentLifecycle.recovery.query.matches[0].checkpoints.map(checkpoint => checkpoint.confidence),
+  ['confirmed', 'unknown', 'potential']);
+const adapterRecovered = verifyTrustExport(adapterQuery(60_011), 'trust-graph-impact', scope);
+assert.equal(adapterRecovered.workflowDependency?.confidence, 'confirmed');
 assert.equal(reviewedIncidentLifecycle.incident.id, currentIncident.id);
 assert.deepEqual(reviewedIncidentLifecycle.incident.outcomes.map(outcome => [outcome.path, outcome.supportGroup, outcome.operationSha256]),
   [[adapterPath.id, owner.id, verifiedOrder.operationSha256]]);

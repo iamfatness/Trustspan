@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { evidenceKeyId } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { verifyGraphSourceLifecycle } from '../../src/trust-graph-source-review.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [state, output] = process.argv.slice(2);
 assert.ok(state && output, 'Supply the owned staging state and public evidence directory');
@@ -98,12 +99,16 @@ const review = verifyGraphSourceLifecycle(lifecycle, scope);
 assert.equal(review.qualification.coordinatorBuild?.sourceRevision, process.env.GITHUB_SHA);
 assert.equal(review.qualification.query.subject.ref, queue.ref);
 assert.equal(review.recovery.query.matches.length, 1);
-assert.deepEqual(review.recovery.query.matches[0].checkpoints.map(checkpoint => checkpoint.confidence), ['confirmed', 'unknown', 'confirmed']);
+assert.deepEqual(review.recovery.query.matches[0].checkpoints.map(checkpoint => checkpoint.confidence), ['confirmed', 'unknown', 'potential']);
+const afterRecovery = await capture();
+const recoveredGraph = verifyTrustExport(afterRecovery, 'trust-graph-impact', scope);
+assert.equal(recoveredGraph.workflowDependency?.confidence, 'confirmed');
+assert.ok(recoveredGraph.at >= review.incident.recoveredAt);
 assert.ok(review.recovery.query.matches[0].checkpoints[2].owner?.id, 'The restored workflow must have an accountable owner');
 assert.deepEqual(review.incident.outcomes.map(outcome => outcome.path), [binding.path]);
 mkdirSync(output, { recursive: true });
 chmodSync(output, 0o755);
-for (const [name, document] of Object.entries({ verification, lifecycle })) {
+for (const [name, document] of Object.entries({ verification, lifecycle, 'after-recovery': afterRecovery })) {
   const file = join(output, name + '.json');
   writeFileSync(file, JSON.stringify(document) + '\n');
   chmodSync(file, 0o644);
