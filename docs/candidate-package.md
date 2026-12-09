@@ -341,6 +341,12 @@ The `advisory-routing` directory contains **fixture** evidence for an actionable
 node fixtures/verify-risk-routing.mjs /path/to/extracted-evidence/advisory-routing "$(cat /path/to/SOURCE_COMMIT)" --require-dispatch-evidence
 ```
 
+The separate `trustspan-staging-advisory-dispatch` artifact covers **owned staging**. An enrolled observer inspects the staged receiver's EC certificate over HTTPS. The installed coordinator sends the advisory to the current support group's configured endpoint. The receiver signs an initial rejection and a later acceptance using the same delivery ID. Offline review matches both receipts to the signed workflow revision, route fingerprint and peer certificate, and checks that the retry used a newer probe.
+
+```sh
+node test/control/staging-advisory-dispatch.mjs verify /path/to/staging-advisory-dispatch.json "$(cat /path/to/SOURCE_COMMIT)"
+```
+
 [Risk recommendations](trust-operations.md#review-cryptographic-risk) · [Release acceptance criteria](next-major-release-plan.md#risk-and-recommendation-engine)
 
 ## Verify a shorter certificate lifetime
