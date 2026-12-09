@@ -4,7 +4,7 @@ import { hash, identifier, requireShape } from './release-state.mjs';
 import { seal } from './operator-evidence.mjs';
 import { discoveryCredentialError } from './trust-discovery-health.mjs';
 import { integrationChangeFields, integrationChangeKind, integrationHistoryKind, integrationHistoryLimit } from './trust-integration-history.mjs';
-import { normalizeIncidentOrigin, validateIncidentBackup } from './trust-notification-status.mjs';
+import { normalizeIncidentOrigin, validateIncidentBackup, validateReceiverSigner } from './trust-notification-status.mjs';
 
 const permissions = ['integrations', 'topology'];
 const ciId = /^[a-f0-9]{32}$/;
@@ -188,13 +188,17 @@ export class TrustSetup {
     assert.ok(Array.isArray(notifications) && notifications.length <= 40, 'Configure up to 40 notification destinations');
     const routeIds = new Set();
     const routes = notifications.map(route => {
-      requireShape(route, ['id', 'type', 'group', ...(Object.hasOwn(route, 'backup') ? ['backup'] : [])]);
+      const requiresReceipt = Object.hasOwn(route, 'receiptSigner');
+      requireShape(route, ['id', 'type', 'group', ...(Object.hasOwn(route, 'backup') ? ['backup'] : []),
+        ...(requiresReceipt ? ['receiptSigner'] : [])]);
       assert.match(route.id, /^[a-z0-9-]{1,50}$/);
       assert.ok(!routeIds.has(route.id) && ['slack', 'teams', 'webhook'].includes(route.type), 'Use distinct supported notification routes');
       routeIds.add(route.id);
       assert.ok(!route.group || ciId.test(route.group), 'Enter a valid ServiceNow support group sys ID');
+      if (requiresReceipt) validateReceiverSigner(route.type, route.receiptSigner, this.scopes.get(target));
       return { id: route.id, type: route.type, group: route.group || '',
-        ...(Object.hasOwn(route, 'backup') && { backup: route.backup }) };
+        ...(Object.hasOwn(route, 'backup') && { backup: route.backup }),
+        ...(requiresReceipt && { receiptSigner: route.receiptSigner }) };
     });
     validateIncidentBackup(routes);
     const old = row ? JSON.parse(row.document) : null;

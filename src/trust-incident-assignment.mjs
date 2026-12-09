@@ -36,7 +36,8 @@ export function verifyOpeningOwnership(event, checkpoint) {
   return owners;
 }
 
-export function verifyIncidentActions(payload, target) {
+export function verifyIncidentActions(payload, scope) {
+  const target = scope.selected.targetId;
   assert.ok(Array.isArray(payload.actions), 'Invalid incident response records');
   const openedAt = payload.events[0].at;
   const latest = payload.events.at(-1);
@@ -89,7 +90,7 @@ export function verifyIncidentActions(payload, target) {
     const id = hash(message);
     const delivery = deliveries.get(id);
     assert.equal(delivery?.kind, 'trust-incident-reassigned', 'Missing matching incident assignment notification');
-    verifyIncidentDestinations(delivery, message, payload.at);
+    verifyIncidentDestinations(delivery, message, payload.at, scope);
     verifyIncidentRouteStates(delivery, message, payload.at);
     const acceptedDestinations = delivery.acceptedDestinations ?? [];
     const assignedTeamAcceptedAt = assignedTeamAcceptance(acceptedDestinations, action.group.id);

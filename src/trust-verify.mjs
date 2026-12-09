@@ -473,7 +473,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
           (delivery.kind === 'trust-incident-opened' ? event.open : !event.open), 'Destination receipt is outside an incident checkpoint');
         assert.equal(delivery.id, hash({ kind: delivery.kind, target: scope.selected.targetId, ...event }),
           'Destination receipt belongs to another incident notice');
-        verifyIncidentDestinations(delivery, event, payload.at);
+        verifyIncidentDestinations(delivery, event, payload.at, scope);
         verifyIncidentRouteStates(delivery, event, payload.at);
       }
       if (Object.hasOwn(delivery, 'backup')) {
@@ -534,7 +534,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       }
     }
     const openingOwners = verifyOpeningOwnership(payload.events[0], payload.checks[0]);
-    const responseAssignments = verifyIncidentActions(payload, scope.selected.targetId);
+    const responseAssignments = verifyIncidentActions(payload, scope);
     const closed = !payload.events.at(-1).open;
     return { kind, workflow: payload.workflow, incident: payload.id, status: closed ? 'recovered' : 'open',
       recoveryVerified: closed && Boolean(payload.checks.at(-1)), openingCutoffVerified, actions: payload.actions.length,

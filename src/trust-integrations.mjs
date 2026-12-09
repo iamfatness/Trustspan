@@ -4,7 +4,8 @@ import { discoverWorkflows, fetchDiscovery } from './trust-discovery.mjs';
 import { hash, identifier, sha256 } from './release-state.mjs';
 import { seal } from './operator-evidence.mjs';
 import { discoveryCoverage, discoveryCredentialError, discoveryFailure, discoveryHealthKind } from './trust-discovery-health.mjs';
-import { normalizeIncidentOrigin, validateIncidentBackup } from './trust-notification-status.mjs';
+import { incidentDestinationFingerprint, normalizeIncidentOrigin, validateIncidentBackup,
+  validateIncidentDestination } from './trust-notification-status.mjs';
 
 const parallelDeliveryTargets = 4;
 const discoveryRevision = config => config ? hash({ revision: config.revision ?? null, refreshSeconds: config.refreshSeconds,
@@ -34,6 +35,10 @@ export function loadTrustIntegrations(filename, targets) {
       'Invalid discovery refresh interval');
     const incidentOrigin = normalizeIncidentOrigin(config.notifications?.incidentOrigin);
     validateIncidentBackup(config.notifications?.routes);
+    for (const route of config.notifications?.routes ?? []) {
+      if (Object.hasOwn(route, 'receiptSigner')) validateIncidentDestination({ route: route.id, type: route.type,
+        endpointSha256: incidentDestinationFingerprint(route.url), receiptSigner: route.receiptSigner }, targets.get(target));
+    }
     integrations.set(target, { ...config, refreshSeconds,
       ...(incidentOrigin && { notifications: { ...config.notifications, incidentOrigin } }) });
   }

@@ -8,7 +8,7 @@ import { TrustRollouts } from '../src/trust-rollouts.mjs';
 import { transitionReport } from '../src/trust-transitions.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { verifyWorkflowCoverage } from '../src/trust-workflow-coverage.mjs';
-import { digest, openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
+import { digest, evidenceKeyId, openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
 import { hash } from '../src/release-state.mjs';
 
 const cmdbId = name => hash(name).slice(0, 32);
@@ -80,9 +80,10 @@ assert.deepEqual(expanded.cmdb.map(record => record.name), ['payments', 'settlem
 
 const observer = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const coordinator = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const receiver = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const target = 'stage-east';
 const scope = { selected: { targetId: target, targetSha256: hash(target), environment: 'stage' }, coordinator: coordinator.publicKey,
-  privateKey: coordinator.privateKey, trust: { evidenceKeys: [observer.publicKey] } };
+  privateKey: coordinator.privateKey, trust: { evidenceKeys: [observer.publicKey, receiver.publicKey] } };
 const db = new DatabaseSync(':memory:');
 db.exec('PRAGMA foreign_keys=ON');
 const trust = new TrustOperations(db, new Map([[target, scope]]));
@@ -142,16 +143,30 @@ const { response: recovered } = trust.incidentResponse(target, 'checkout', incid
 assert.deepEqual(recovered.requirements.map(row => [row.path, row.status]), [[payment.id, 'verified']]);
 assert.deepEqual(recovered.otherRequirements.map(row => [row.path, row.status]), otherPaths.map(path => [path, 'healthy']));
 const events = [];
-await trust.deliver(target, { url: 'https://notify.example/trust' }, async () => new Response(null, { status: 503 }), now + 12);
-const accept = async (_, options) => {
-  events.push({ delivery: options.headers['idempotency-key'], ...JSON.parse(options.body) });
+const signedRoute = { routes: [{ id: 'trust', type: 'webhook', url: 'https://notify.example/trust', receiptSigner: evidenceKeyId(receiver.publicKey) }] };
+let initialDeliveryId;
+await trust.deliver(target, signedRoute, async (_, options) => {
+  initialDeliveryId = options.headers['idempotency-key'];
   return new Response(null, { status: 204 });
+}, now + 12);
+const withoutReceipt = openSignedEnvelope(trust.exportIncident(target, 'checkout', incident.id, now + 12),
+  'trust-incident', [coordinator.publicKey]).payload.deliveries[0];
+assert.equal(withoutReceipt.confirmedAt, undefined);
+assert.equal(withoutReceipt.routeStates[0].status, 'confirmation-missing');
+const accept = receivedAt => async (_, options) => {
+  events.push({ delivery: options.headers['idempotency-key'], ...JSON.parse(options.body) });
+  const context = JSON.parse(Buffer.from(options.headers['x-trustspan-receipt-context'], 'base64url').toString());
+  const receipt = seal({ ...context, receivedAt }, receiver.privateKey);
+  return new Response(null, { status: 204, headers: { 'x-trustspan-receipt': Buffer.from(JSON.stringify(receipt)).toString('base64url') } });
 };
-await trust.deliver(target, { url: 'https://notify.example/trust' }, accept, now + 30013);
-await trust.deliver(target, { url: 'https://notify.example/trust' }, accept, now + 30014);
+await trust.deliver(target, signedRoute, accept(time(12)), now + 30013);
+await trust.deliver(target, signedRoute, accept(time(30014)), now + 30014);
 assert.deepEqual(events.map(item => item.kind), ['trust-incident-opened', 'trust-incident-recovered']);
 assert.equal(events[0].id, events[1].id);
+assert.equal(events[0].delivery, initialDeliveryId);
 assert.notEqual(events[0].delivery, events[1].delivery);
+const signedDelivery = trust.exportIncident(target, 'checkout', incident.id, now + 30014);
+assert.equal(verifyIncidentMetrics(signedDelivery, scope, now + 30014).recoveryNotice, 'confirmed');
 
 const east = '1'.repeat(32);
 const west = '2'.repeat(32);

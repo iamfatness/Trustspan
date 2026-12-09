@@ -454,6 +454,7 @@ try {
   await page.getByRole('heading', { name: 'Dynatrace' }).waitFor();
   await page.getByRole('button', { name: 'Add destination' }).click();
   await page.getByLabel('Delivery type').selectOption('teams');
+  assert.equal(await page.getByLabel('Receiver signing key ID').isVisible(), false);
   await page.getByLabel('Workflow ID').fill('checkout');
   await page.getByLabel('Workflow name').fill('Checkout');
   const dynatrace = page.locator('section.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'Dynatrace', exact: true }) });
@@ -476,6 +477,8 @@ try {
   await page.getByRole('button', { name: 'Add destination' }).click();
   const backupDestination = page.getByRole('group', { name: 'Destination', exact: true }).last();
   await backupDestination.getByLabel('Delivery type').selectOption('webhook');
+  const receiptSigner = evidenceKeyId(observer.publicKey);
+  await backupDestination.getByLabel('Receiver signing key ID').fill(receiptSigner);
   await backupDestination.getByRole('checkbox', { name: 'Use as incident backup' }).press('Space');
   assert.ok(await backupDestination.getByRole('checkbox', { name: 'Use as incident backup' }).isChecked());
   assert.equal(await backupDestination.getByLabel('ServiceNow support group sys ID').isVisible(), false);
@@ -488,8 +491,10 @@ try {
   assert.equal(response.request().postDataJSON().config.dynatrace.discoverSynthetic, true);
   assert.equal(response.request().postDataJSON().config.incidentOrigin, 'https://127.0.0.1:1');
   assert.deepEqual(response.request().postDataJSON().config.notifications.map(route => route.backup ?? false), [false, true]);
+  assert.equal(response.request().postDataJSON().config.notifications[1].receiptSigner, receiptSigner);
   await page.getByText('Stored. Leave blank to keep it.').first().waitFor();
   assert.ok(await backupDestination.getByRole('checkbox', { name: 'Use as incident backup' }).isChecked());
+  assert.equal(await backupDestination.getByLabel('Receiver signing key ID').inputValue(), receiptSigner);
   await page.setViewportSize({ width: 390, height: 840 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.ok(await discoverSynthetic.isChecked());

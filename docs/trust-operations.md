@@ -86,6 +86,14 @@ Open **Service and certificate map** to review workflow dependencies, service ow
 
 When you add a manual workflow dependency, the coordinator signs a declaration receipt with your enrolled principal ID, the workflow, the endpoints, and the time you saved the relationship. A signed graph impact export carries that receipt for offline verification. Subsequent connector refreshes retain it with the active correction. The receipt records the operator's declaration. Runtime probes and application acknowledgments supply their own evidence.
 
+### Require signed webhook receipts
+
+For a generic webhook you operate, enroll its public key as a target evidence key. Set **Receiver signing key ID** on the destination or set `receiptSigner` to that key's digest in the route configuration. The receiver uses a key distinct from the coordinator's key.
+
+On incident opening, reassignment and recovery notices, the coordinator sends `X-Trustspan-Receipt-Context`, a base64url-encoded JSON object. It carries the `trust-webhook-acceptance` kind, schema version, target digest, notification digest, delivery ID and destination fingerprint. After accepting the notice, the receiver adds `receivedAt` in UTC ISO 8601, signs the object with the enrolled key using the Trustspan signed envelope format, and returns the base64url-encoded envelope in `X-Trustspan-Receipt` with a successful HTTP status. The `Idempotency-Key` header matches the context's delivery ID. Preserve the original receipt when the same delivery is retried.
+
+A missing or invalid receipt leaves confirmation missing and follows the configured retry or backup policy. An incident export retains the receiver envelope and its signing key ID so an offline reviewer can verify them using the trusted target verification file. In a [pilot approval](#approve-the-partner-order-pilot), include the same `receiptSigner` for each destination that requires independent acceptance. [Pilot exit evidence](must-have-features.md#p0--first-partner-order-pilot)
+
 ### Triage across targets
 
 Open **Incidents** in the console or go straight to `/incidents` on your coordinator. The inbox lists incidents across the targets your role can access. Filter by workflow, support group, target, and open or recovered state. Confirmed failures appear before observation gaps, with the most recently updated issues first within each group. The coordinator returns 25 at a time and loads an incident's full history when you open it.

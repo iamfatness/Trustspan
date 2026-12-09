@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { evidenceKeyId, openSignedEnvelope } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 
 const routeName = /^[a-z0-9][a-z0-9-]{0,49}$/;
@@ -6,6 +7,7 @@ const configuredRouteName = /^[a-z0-9-]{1,50}$/;
 const incidentKinds = new Set(['trust-incident-opened', 'trust-incident-updated', 'trust-incident-recovered', 'trust-incident-reassigned']);
 const routeKinds = ['slack', 'teams', 'webhook'];
 const routeStates = ['confirmation-missing', 'delivered', 'destination-rejected', 'route-removed', 'route-unavailable', 'sending'];
+const receiverReceiptKind = 'trust-webhook-acceptance';
 const validDestinationTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
   new Date(value).toISOString() === value;
 
@@ -14,26 +16,57 @@ export const isIncidentCheckpointNotice = kind => ['trust-incident-opened', 'tru
 export const isIncidentReceiptNotice = kind => isIncidentCheckpointNotice(kind) || kind === 'trust-incident-reassigned';
 export const incidentBackupRouteId = (type, route) => type + ':incident-backup:' + route;
 
+export function validateReceiverSigner(type, signer, scope) {
+  assert.ok(type === 'webhook' && typeof signer === 'string' && sha256.test(signer),
+    'Use an enrolled receiver signing key on a webhook destination');
+  if (scope) {
+    assert.ok(signer !== evidenceKeyId(scope.coordinator) && scope.trust.evidenceKeys.some(key => evidenceKeyId(key) === signer),
+      'The receiver signing key must be independently enrolled on this target');
+  }
+}
+
+export function receiverReceiptContext(scope, notificationSha256, deliveryId, endpointSha256) {
+  return { schemaVersion: 1, kind: receiverReceiptKind, targetSha256: scope.selected.targetSha256,
+    notificationSha256, deliveryId, endpointSha256 };
+}
+
+export function verifyReceiverReceipt(document, receiptSigner, context, from, to, scope) {
+  validateReceiverSigner('webhook', receiptSigner, scope);
+  const { signer, payload } = openSignedEnvelope(document, receiverReceiptKind, scope.trust.evidenceKeys);
+  assert.equal(signer, receiptSigner, 'Webhook receipt was signed by a different receiver');
+  const { receivedAt, ...binding } = payload;
+  assert.deepEqual(binding, context, 'Webhook receipt belongs to a different target, notification, or destination');
+  assert.ok(validDestinationTime(receivedAt) && from <= receivedAt && receivedAt <= to, 'Webhook receipt is outside the notification timeline');
+}
+
+export function parseReceiverReceipt(value) {
+  assert.ok(typeof value === 'string' && value.length <= 4096 && /^[A-Za-z0-9_-]+$/.test(value),
+    'Expected an encoded webhook acceptance receipt');
+  return JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+}
+
 export function incidentDestinationFingerprint(value) {
   const url = new URL(value);
   assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.hash, 'Expected an HTTPS notification destination');
   return hash({ httpsEndpoint: url.href });
 }
 
-export function validateIncidentDestination(destination) {
-  requireShape(destination, ['route', 'type', 'endpointSha256']);
+export function validateIncidentDestination(destination, scope) {
+  const requiresReceipt = Object.hasOwn(destination ?? {}, 'receiptSigner');
+  requireShape(destination, ['route', 'type', 'endpointSha256', ...(requiresReceipt ? ['receiptSigner'] : [])]);
   assert.ok(typeof destination.route === 'string' && configuredRouteName.test(destination.route) && routeKinds.includes(destination.type),
     'Choose a named Slack, Teams, or webhook destination');
   assert.match(destination.endpointSha256, sha256, 'Supply the notification destination fingerprint');
+  if (requiresReceipt) validateReceiverSigner(destination.type, destination.receiptSigner, scope);
 }
 
-export function verifyIncidentDestinations(delivery, event, exportedAt) {
+export function verifyIncidentDestinations(delivery, event, exportedAt, scope) {
   if (delivery.acceptedDestinations === undefined) return;
   assert.ok(event && Array.isArray(delivery.acceptedDestinations) && delivery.acceptedDestinations.length > 0,
     'Destination receipts require an incident notice');
   const seen = new Set();
   for (const receipt of delivery.acceptedDestinations) {
-    const { deliveryId, group, backup, attemptedAt, acceptedAt, ...destination } = receipt;
+    const { deliveryId, group, backup, attemptedAt, acceptedAt, receiverReceipt, ...destination } = receipt;
     validateIncidentDestination(destination);
     assert.equal(typeof backup, 'boolean');
     assert.ok(group === null || (typeof group === 'string' && group.length > 0 && event.recipients.includes(group)),
@@ -45,6 +78,12 @@ export function verifyIncidentDestinations(delivery, event, exportedAt) {
     seen.add(deliveryId);
     assert.ok(validDestinationTime(attemptedAt) && validDestinationTime(acceptedAt) && event.at <= attemptedAt &&
       attemptedAt <= acceptedAt && acceptedAt <= (delivery.confirmedAt ?? exportedAt), 'Destination acceptance time is outside the incident notice');
+    if (destination.receiptSigner) {
+      verifyReceiverReceipt(receiverReceipt, destination.receiptSigner,
+        receiverReceiptContext(scope, delivery.id, deliveryId, destination.endpointSha256), event.at, acceptedAt, scope);
+    } else {
+      assert.equal(receiverReceipt, undefined, 'A receiver receipt must identify its enrolled signer');
+    }
   }
 }
 
@@ -169,10 +208,11 @@ export class TrustNotificationStatus {
     this.db.prepare('UPDATE trust_notification_routes SET state=? WHERE event_id=? AND delivery_id=?').run(state, event, deliveryId);
   }
 
-  accepted(destination, attemptedAt, acceptedAt, url, kind, dispatchSha256) {
-    const { deliveryId, name, kind: type, group = null, backup = false } = destination;
+  accepted(destination, attemptedAt, acceptedAt, url, kind, { dispatchSha256, receiverReceipt } = {}) {
+    const { deliveryId, name, kind: type, group = null, backup = false, receiptSigner } = destination;
     const binding = isIncidentReceiptNotice(kind) && typeof name === 'string' && configuredRouteName.test(name) ? JSON.stringify({
       route: name, type, endpointSha256: incidentDestinationFingerprint(url), group, backup, acceptedAt,
+      ...(receiverReceipt && { receiptSigner, receiverReceipt }),
     }) : dispatchSha256 ? JSON.stringify({
       endpointSha256: incidentDestinationFingerprint(url), group, acceptedAt, dispatchSha256,
     }) : null;
