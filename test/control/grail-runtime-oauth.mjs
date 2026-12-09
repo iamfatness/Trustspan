@@ -21,7 +21,7 @@ export async function exerciseGrailOAuth(binding, signingKey) {
   let tokenRequests = 0;
   let currentToken;
   try {
-    const keys = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+    const keys = await webcrypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
     const now = Date.now();
     const cert = (await X509CertificateGenerator.createSelfSigned({
       name: 'CN=trustspan-grail-oauth',
