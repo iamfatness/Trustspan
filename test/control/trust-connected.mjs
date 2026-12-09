@@ -2283,8 +2283,7 @@ try {
     observedAt: recoveredOrder.outcome.observedAt, receivedAt: recoveredOrder.outcome.receivedAt, receiptSha256: hash(recoveredOrder.outcome.evidence),
   });
   const missingTiming = openHealth(waitingForOrder);
-  const pendingPartner = observation(missingTiming, partnerPath);
-  pendingPartner.probeReceivedAt = null;
+  observation(missingTiming, partnerPath).probeReceivedAt = null;
   missingTiming.paths.find(item => item.path.id === partnerPath.id).probeReceivedAt = null;
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...liveReviewInputs, pending: seal(missingTiming, coordinator.privateKey) }, verifying),
     /Pending probe receipt is Unknown or outside the approved order window/);
