@@ -380,6 +380,42 @@ export function pilotDestinationReceipts(incident, destinations, group) {
     recovery: matched('trust-incident-recovered', incident.events.at(-1)) };
 }
 
+export function verifyPilotPendingIncident(document,
+  { initial, waiting, enrollment, approvedOrder, approvedDestinations, coordinatorBuild }, scope, now = Date.now()) {
+  const metrics = verifyIncidentMetrics(document, scope, now);
+  const { payload: incident } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
+  const opening = incident.events[0];
+  if (coordinatorBuild) assert.deepEqual(incident.coordinatorBuild, coordinatorBuild,
+    'Pending incident differs from the approved coordinator build');
+  assert.ok(incident.id === waiting.incident?.id && waiting.incident.open && incident.workflow === enrollment.workflow &&
+    initial.at <= opening.at && opening.at <= waiting.at && incident.at >= waiting.at && incident.events.at(-1).open,
+  'The approved incident must remain open during pending capture');
+  assert.ok(incident.checks.length === incident.events.length &&
+    incident.checks.every(check => check?.since === initial.since && check.version === enrollment.version &&
+    check.policy === enrollment.policy && check.maxAgeSeconds === initial.maxAgeSeconds),
+  'Pending incident evidence differs from the approved monitoring session');
+  const { partner } = enrollment.paths;
+  assert.ok(opening.findings.some(finding => finding.path === partner.path && (finding.vantage ?? null) === partner.observer &&
+    finding.supportGroup?.id === enrollment.supportGroup && ['broken', 'policy-violation'].includes(finding.status)),
+  'The opening incident must identify the approved partner failure and support group');
+  if (approvedOrder) assert.ok(opening.at >= approvedOrder.from && incident.at <= approvedOrder.to,
+    'Pending incident evidence is outside the approved order window');
+  if (approvedOrder?.failureOperationSha256) {
+    const failure = pilotPathCheck(incident.checks[0], partner);
+    assert.ok(failure.evidence && failure.operationSha256 === approvedOrder.failureOperationSha256 &&
+      failure.observedAt >= initial.at && failure.observedAt >= approvedOrder.from && failure.observedAt <= opening.at,
+    'Opening probe refers to another approved failure or falls outside its approved window');
+  }
+  assertPilotIncidentResponse(metrics, { pending: true });
+  const openingReceipts = approvedDestinations && pilotDestinationReceipts(incident, approvedDestinations, enrollment.supportGroup).opening;
+  if (approvedDestinations) assert.ok(openingReceipts.length, 'An approved destination must accept the opening notice before pending capture');
+  return { incident, openingReceipts, response: {
+    capturedAt: incident.at, acknowledgedAt: metrics.acknowledgedAt, acknowledgedBy: metrics.acknowledgedBy,
+    mitigationRecordedAt: metrics.mitigationRecordedAt, mitigationRecordedBy: metrics.mitigationRecordedBy,
+    ...(openingReceipts && { approvedOpening: measureApprovedNotice(opening, openingReceipts) }), evidenceSha256: metrics.evidenceSha256,
+  } };
+}
+
 export function assertPilotApprovedDestinations(review) {
   assert.ok(review.approvedDestinations, 'Pilot review requires approved notification destinations');
   assert.ok(review.destinationDeliveries.opening.length, 'An approved destination must accept the opening notice');
@@ -398,7 +434,8 @@ function measureApprovedNotice(event, receipts) {
 }
 
 export function verifyPilotReview(plan, {
-  baseline, baselineGraph, pending, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights, cbomEvidence, consumerImpact, incidentWindow,
+  baseline, baselineGraph, pending, pendingIncident, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights,
+  cbomEvidence, consumerImpact, incidentWindow,
 }, scope, now = Date.now()) {
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
@@ -666,6 +703,26 @@ export function verifyPilotReview(plan, {
   }
 
   const destinationDeliveries = approval?.destinations && pilotDestinationReceipts(incident, approval.destinations, enrollment.supportGroup);
+  let pendingResponse;
+  if (pendingIncident) {
+    const { incident: stillOpen, openingReceipts, response } = verifyPilotPendingIncident(pendingIncident,
+      { initial, waiting, enrollment, approvedOrder, approvedDestinations: approval?.destinations,
+        coordinatorBuild: approval?.coordinatorBuild }, scope, now);
+    assert.ok(stillOpen.at <= recovered.outcome.observedAt && stillOpen.at <= closure.at,
+      'Capture the pending incident response before the order acknowledgment and recovery');
+    assert.deepEqual(incident.events.slice(0, stillOpen.events.length), stillOpen.events,
+      'Recovery changed the signed pending incident timeline');
+    assert.deepEqual(incident.checks.slice(0, stillOpen.checks.length), stillOpen.checks,
+      'Recovery changed the signed pending incident checkpoints');
+    const actions = new Set(incident.actions.map(hash));
+    assert.ok(stillOpen.actions.every(action => actions.has(hash(action))), 'Recovery omitted a signed pending incident response action');
+    if (openingReceipts) {
+      const retained = new Set(destinationDeliveries.opening.map(hash));
+      assert.ok(openingReceipts.every(receipt => retained.has(hash(receipt))), 'Recovery omitted a signed opening delivery receipt');
+    }
+    verifyExportBuild('pending-incident', stillOpen);
+    pendingResponse = response;
+  }
   const review = { targetSha256: enrollment.targetSha256, environment: scope.selected.environment, workflow: enrollment.workflow,
     evidenceClass: approval?.evidenceClass ?? null,
     ...(approval && paths.partner.httpsObserver && { httpsEndpointsVerified: true }),
@@ -688,6 +745,7 @@ export function verifyPilotReview(plan, {
     ...(recoveryOriginsMatched && pendingOriginsMatched && impactOriginsMatched &&
       (!baselineGraph || dependencyQueries.baseline.connectorOriginsMatched) && { connectorOriginsVerified: true }),
     ...(baselineGraph && { baselineGraphVerified: true }),
+    ...(pendingResponse && { pendingResponseVerified: true, pendingResponse }),
     ...(pathOwnership && { pathOwnership }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     pendingOrder: { operationSha256: partial.operationSha256, checkpointAt: waiting.at,
@@ -708,6 +766,7 @@ export function verifyPilotReview(plan, {
     ...(pendingTraceCoverage && { pendingTraceCoverage }),
     evidenceSha256: { baseline: hash(baseline), pending: hash(pending), recovery: hash(recovery), graph: hash(dependencyGraph),
       ...(baselineGraph && { baselineGraph: hash(baselineGraph) }),
+      ...(pendingIncident && { pendingIncident: hash(pendingIncident) }),
       ...(pendingGraph && { pendingGraph: hash(pendingGraph) }), ...(reviewedIncidentWindow && { incidentWindow: hash(incidentWindow) }),
       ...(approval && { enrollment: hash(plan) }),
       ...(cbomCoverage && { cbomInventory: hash(cbomEvidence.inventory), cbomHealth: hash(cbomEvidence.health) }),
@@ -732,8 +791,9 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   assert.ok(preflights.dynatrace && preflights.serviceNow && requiredEvidence.every(field => evidence?.[field]) &&
     evidence.cbomEvidence.inventory && evidence.cbomEvidence.health,
   'Pilot bundle requires both preflights, all snapshots, scoped CBOM, and reverse impact evidence');
-  requireShape(evidence, [...requiredEvidence, ...['incidentWindow', 'baselineGraph'].filter(field => Object.hasOwn(evidence, field))]);
+  requireShape(evidence, [...requiredEvidence, ...['incidentWindow', 'baselineGraph', 'pendingIncident'].filter(field => Object.hasOwn(evidence, field))]);
   if (Object.hasOwn(evidence, 'baselineGraph')) assert.ok(evidence.baselineGraph, 'Supply the signed baseline dependency graph');
+  if (Object.hasOwn(evidence, 'pendingIncident')) assert.ok(evidence.pendingIncident, 'Supply the signed pending incident response');
   if (!Object.hasOwn(evidence.cbomEvidence, 'kind')) requireShape(evidence.cbomEvidence, ['inventory', 'health']);
   verifyPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
   const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
@@ -758,6 +818,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       authorization: { type: 'string' }, dynatrace: { type: 'string' }, servicenow: { type: 'string' },
       'require-live-evidence': { type: 'boolean' }, cbom: { type: 'string' }, 'cbom-health': { type: 'string' },
       'cbom-evidence': { type: 'string' }, 'baseline-graph': { type: 'string' }, 'require-baseline-graph': { type: 'boolean' },
+      'pending-incident': { type: 'string' }, 'require-pending-response': { type: 'boolean' },
       'consumer-impact': { type: 'string' }, 'incident-window': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
@@ -766,11 +827,15 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       { dynatrace: read(dynatraceFile), serviceNow: read(serviceNowFile) };
     const requireLive = values['require-live-evidence'];
     const requireBaselineGraph = values['require-baseline-graph'];
+    const requirePendingResponse = values['require-pending-response'];
     const baselineGraphFile = values['baseline-graph'];
-    assert.ok(!requireBaselineGraph || args[0] === 'verify-bundle',
-      'Use --require-baseline-graph when verifying a pilot bundle');
+    const pendingIncidentFile = values['pending-incident'];
+    assert.ok(!(requireBaselineGraph || requirePendingResponse) || args[0] === 'verify-bundle',
+      'Use --require-baseline-graph or --require-pending-response when verifying a pilot bundle');
     assert.ok(baselineGraphFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle'].includes(args[0]),
       'Supply --baseline-graph with the individual pilot exports');
+    assert.ok(pendingIncidentFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle'].includes(args[0]),
+      'Supply --pending-incident with the individual pilot exports');
     const requireResponse = values['require-incident-response'];
     const cbomHealth = values['cbom-health'];
     const cbomEvidence = values['cbom-evidence'];
@@ -832,10 +897,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     } else if (args[0] === 'verify-bundle') {
       const [, bundle, verification, ...extra] = args;
       assert.ok(bundle && verification && !extra.length &&
-        Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph'].includes(key)),
-        'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json [--require-live-evidence] [--require-baseline-graph]');
+        Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph', 'require-pending-response'].includes(key)),
+        'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json [--require-live-evidence] [--require-baseline-graph] [--require-pending-response]');
       const review = verifyPilotReviewBundle(read(bundle), verificationScope(read(verification)), requireLive);
       if (requireBaselineGraph) assert.equal(review.baselineGraphVerified, true, 'The pilot bundle is missing the signed baseline dependency graph');
+      if (requirePendingResponse) assert.equal(review.pendingResponseVerified, true, 'The pilot bundle is missing the signed pending incident response');
       console.log(JSON.stringify(review));
     } else {
       const createBundle = args[0] === 'create-bundle';
@@ -849,6 +915,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const evidence = {
         baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
         ...(baselineGraphFile !== undefined && { baselineGraph: read(baselineGraphFile) }),
+        ...(pendingIncidentFile !== undefined && { pendingIncident: read(pendingIncidentFile) }),
         ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
         ...(incidentWindowFile && { incidentWindow: read(incidentWindowFile) }),
         ...(values.authorization !== undefined && { authorization: readFileSync(values.authorization) }),

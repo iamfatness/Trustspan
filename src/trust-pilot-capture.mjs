@@ -9,7 +9,7 @@ import { requireShape, sha256 } from './release-state.mjs';
 import { verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
 import { createPilotReviewBundle, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
   verifyPilotBaselineGraph, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
-  verifyPilotGraphEndpoints } from './trust-pilot-review.mjs';
+  verifyPilotGraphEndpoints, verifyPilotPendingIncident } from './trust-pilot-review.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const captureKind = 'trust-pilot-capture';
@@ -121,12 +121,13 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     const initial = baselineHealth(baseline);
     const { document: baselineGraph, signedQuery } = await captureGraph('dependencies', view => view.root);
     verifyPilotBaselineGraph(signedQuery, initial, reviewed, approvedOrder?.to);
-    return { schemaVersion: 2, kind: captureKind, enrollmentSha256, baseline, baselineGraph };
+    return { schemaVersion: 3, kind: captureKind, enrollmentSha256, baseline, baselineGraph };
   }
-  assert.ok([1, 2].includes(prior?.schemaVersion), 'Unsupported pilot capture version');
-  const hasBaselineGraph = prior.schemaVersion === 2;
+  assert.ok([1, 2, 3].includes(prior?.schemaVersion), 'Unsupported pilot capture version');
+  const hasBaselineGraph = prior.schemaVersion >= 2;
+  const hasPendingIncident = mode === 'complete' && (prior.schemaVersion >= 3 || Object.hasOwn(prior, 'pendingIncident'));
   requireShape(prior, [...captureFields, ...(hasBaselineGraph ? ['baselineGraph'] : []),
-    ...(mode === 'complete' ? ['pending', 'pendingGraph'] : [])]);
+    ...(mode === 'complete' ? ['pending', 'pendingGraph'] : []), ...(hasPendingIncident ? ['pendingIncident'] : [])]);
   assert.equal(prior.kind, captureKind);
   assert.equal(prior.enrollmentSha256, enrollmentSha256, 'Capture belongs to another signed pilot approval');
   const initial = baselineHealth(prior.baseline);
@@ -140,20 +141,13 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     assert.ok(graph.at >= health.at && graph.monitoringSince === initial.since && graph.traceCoverage?.status === 'unknown' &&
       Date.parse(graph.traceCoverage.at) + graph.maxAgeSeconds * 1000 > Date.parse(graph.at),
     'Capture the incomplete dependency trace while the approved order is pending');
-    const incident = signed(await incidentExport(health.incident.id, 'signed opening incident'), 'trust-incident');
-    const opening = incident.events[0];
-    assert.ok(incident.id === health.incident.id && incident.workflow === enrollment.workflow && initial.at <= opening.at &&
-      opening.at <= health.at && incident.events.at(-1).open, 'The approved incident must remain open during pending capture');
-    if (approvedOrder?.failureOperationSha256) {
-      const failure = pilotPathCheck(incident.checks[0], enrollment.paths.partner);
-      assert.equal(failure.operationSha256, approvedOrder.failureOperationSha256, 'Opening probe refers to another approved failure');
-    }
-    if (approvedDestinations) assert.ok(pilotDestinationReceipts(incident, approvedDestinations, enrollment.supportGroup).opening.length,
-      'An approved destination must accept the opening notice before pending capture');
-    return { ...prior, pending, pendingGraph };
+    const pendingIncident = await incidentExport(health.incident.id, 'signed pending incident response');
+    verifyPilotPendingIncident(pendingIncident, { initial, waiting: health, ...reviewed }, scope);
+    return { ...prior, pending, pendingGraph, pendingIncident };
   }
 
   const waiting = pendingHealth(prior.pending, initial);
+  if (hasPendingIncident) verifyPilotPendingIncident(prior.pendingIncident, { initial, waiting, ...reviewed }, scope);
   const recovery = await incidentExport(waiting.incident.id, 'signed recovered incident');
   const recovered = verifyTrustExport(recovery, 'trust-incident', scope);
   assert.ok(recovered.recoveryVerified && recovered.incident === waiting.incident.id && recovered.workflow === enrollment.workflow,
@@ -179,6 +173,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     'signed incident window');
   return createPilotReviewBundle(approval, { baseline: prior.baseline, pending: prior.pending, pendingGraph: prior.pendingGraph,
     ...(hasBaselineGraph && { baselineGraph: prior.baselineGraph }),
+    ...(hasPendingIncident && { pendingIncident: prior.pendingIncident }),
     recovery, graph, cbomEvidence, consumerImpact, incidentWindow, authorization, preflights }, scope, requireLive);
 }
 
