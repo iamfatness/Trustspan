@@ -44,7 +44,8 @@ function verification(targetId) {
 const store = new DatabaseSync(':memory:');
 const complete = verification('checkout-east');
 const delayed = verification('checkout-west');
-const scopes = [complete, delayed].map(entry => [entry.manifest.targetId, { ...verificationScope(entry), privateKey: coordinator.privateKey }]);
+const rolloutTarget = verification('checkout-rollout');
+const scopes = [complete, delayed, rolloutTarget].map(entry => [entry.manifest.targetId, { ...verificationScope(entry), privateKey: coordinator.privateKey }]);
 const trust = new TrustOperations(store, new Map(scopes));
 const ingress = { id: 'entry:checkout', name: 'Customer ingress' };
 const support = { id: 'checkout-operations', name: 'Checkout operations' };
@@ -135,6 +136,51 @@ try {
 
   const input = { schemaVersion: 1, evidenceClass: 'fixture', from, to, workflows: [first, second] };
   const result = verifyWorkflowPortfolio(input);
+
+  const rollout = enroll(rolloutTarget, [edge, pinned], pathSupport);
+  rollout.check(-10_000, edge, 'MLKEM768');
+  rollout.check(-9_000, pinned, 'X25519MLKEM768');
+  rollout.check(-1_000, pinned, 'X25519');
+  const rolloutScope = verificationScope(rolloutTarget);
+  const { payload: rolloutHealth } = openSignedEnvelope(rollout.health(), 'workflow-health', [rolloutScope.coordinator]);
+  const latestCriteria = { ...criteria, schemaVersion: 3, requireLatestAcceptedSelection: true, requireApplicationOutcome: false };
+  const approveLatest = (windowEnd, rules = latestCriteria) => approveTransitionCriteria({ schemaVersion: 1, evidenceClass: 'fixture',
+    workflow, version: rolloutHealth.version, policy, monitoringSince: rolloutHealth.since, from, to: windowEnd, selections, criteria: rules },
+  rolloutScope, approval.privateKey, end - 130_000);
+  const latestApproval = approveLatest(to);
+  const strictRollout = { ...rollout.evidence(), transitionApproval: latestApproval };
+  const approvedReadiness = (entry, atWindowEnd = false) => verifyApprovedTransitionCoverage(entry.transition, entry.health,
+    entry.transitionApproval, rolloutScope, Date.now(), { assessAtWindowEnd: atWindowEnd }).readiness;
+  const legacyReadiness = approvedReadiness(rollout.evidence());
+  const latestHold = approvedReadiness(strictRollout);
+  assert.equal(legacyReadiness.status, 'meets-criteria');
+  assert.equal(latestHold.aggregate.meetsTarget, true);
+  assert.equal(latestHold.status, 'hold');
+  assert.deepEqual(latestHold.cohorts.find(row => row.observer === pinned[0]).reasons, ['latest-observation-not-accepted']);
+  assert.equal(latestHold.cohorts.find(row => row.observer === edge[0]).latestAccepted, true);
+  assert.throws(() => approveLatest(to, { ...latestCriteria, requireLatestAcceptedSelection: false }), /require the latest accepted selection/);
+  const beforeRegression = time(-2_000);
+  const earlierRollout = { ...rollout.evidence({ ...transitionInput, to: beforeRegression }), health: rollout.health(-2_000),
+    transitionApproval: approveLatest(beforeRegression) };
+  assert.equal(approvedReadiness(earlierRollout).status, 'meets-criteria');
+  assert.equal(approvedReadiness({ ...earlierRollout, health: strictRollout.health }, true).status, 'meets-criteria');
+  assert.equal(approvedReadiness({ ...earlierRollout, health: strictRollout.health }).status, 'hold');
+  rollout.check(100, pinned, 'MLKEM768');
+  const fixedHealth = rollout.health(200);
+  assert.equal(approvedReadiness({ ...strictRollout, health: fixedHealth }, true).status, 'hold');
+  assert.equal(approvedReadiness({ ...strictRollout, health: fixedHealth }).status, 'hold');
+  const fixedWindow = time(200);
+  const fixed = { ...strictRollout, health: fixedHealth, transitionApproval: approveLatest(fixedWindow),
+    transition: transitionReport(trust, rolloutTarget.manifest.targetId, { ...transitionInput, to: fixedWindow }, end + 200).evidence };
+  assert.equal(approvedReadiness(fixed).status, 'meets-criteria');
+  const combined = approvedReadiness({ ...fixed, transitionApproval: approveLatest(fixedWindow,
+    { ...latestCriteria, requireApplicationOutcome: true }) });
+  assert.equal(combined.status, 'hold');
+  assert.ok(combined.cohorts.every(row => row.latestAccepted && row.reasons.includes('application-outcome-not-enrolled')));
+  const latestHoldPortfolio = { ...input, workflows: [{ ...strictRollout, health: fixedHealth }, first] };
+  const heldPortfolio = verifyWorkflowPortfolio(latestHoldPortfolio);
+  assert.equal(heldPortfolio.transition.readiness.held, 1);
+  assert.equal(heldPortfolio.transition.readiness.meetsCriteria, 1);
   assert.equal(result.evidenceClassSource, 'reviewer-declared');
   assert.deepEqual(result.scope, { source: 'submitted-workflows', workflowCount: 2 });
   assert.deepEqual(result.coverage, { requiredPairs: 3, coveredPairs: 2, coveredPercent: 200 / 3 });
@@ -462,6 +508,8 @@ try {
   const crossSessionRecovered = writePacket(afterRecovery, 'cross-session-recovered');
   assert.deepEqual(offlineReview(crossSessionOpen.manifest, '--require-earlier-sessions'), carryInAcrossPolicy);
   assert.deepEqual(offlineReview(crossSessionRecovered.manifest, '--require-earlier-sessions'), verifiedAcrossPolicy);
+  const strictManifest = writePacket(latestHoldPortfolio, 'latest-selection-hold');
+  assert.deepEqual(offlineReview(strictManifest.manifest), heldPortfolio);
   if (process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE) cpSync(directory, process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE, { recursive: true });
   console.log('Verified the independent review signature, reviewer roster, cutoff-based coverage and readiness, and recovery across monitoring sessions.');
 } finally {
