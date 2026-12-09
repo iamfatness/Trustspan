@@ -14,6 +14,7 @@ const approvalKind = 'trust-transition-approval';
 const approvalFields = ['schemaVersion', 'evidenceClass', 'workflow', 'version', 'policy', 'monitoringSince', 'from', 'to', 'selections', 'criteria'];
 const date = time => new Date(time).toISOString();
 const isoTime = value => Number.isFinite(Date.parse(value)) && value === date(Date.parse(value));
+const observerPair = (path, observer) => JSON.stringify([path, observer]);
 
 function validateReadinessCriteria(criteria, purpose, selections) {
   const version = criteria?.schemaVersion;
@@ -48,22 +49,23 @@ function assessApplicationOutcome(cohort, acceptedSamples, check, health, scope,
   return payload.result;
 }
 
-function reviewLatestSelection(cohort, acceptedSamples, check, assessedAt) {
+function reviewLatestSelection(cohort, acceptedSamples, check, assessedAt, receiptCutoff) {
   const latest = cohort.samples.filter(sample => sample.at === cohort.latest);
   if (!check?.evidence || !latest.length) return false;
   const acceptedAtLatest = new Set(acceptedSamples.filter(sample => sample.at === cohort.latest)
     .map(sample => sample.observationSha256));
-  // At a historical cutoff the signed transition contains the last pre-cutoff attempt.
-  if (check.observedAt > assessedAt) return latest.every(sample => acceptedAtLatest.has(sample.observationSha256));
-  return acceptedAtLatest.has(hash(check.evidence));
+  const arrivedLater = check.probeReceivedAt > assessedAt;
+  // When later health shows a probe outside the cutoff, use the latest attempt in the signed window.
+  if (check.observedAt > assessedAt || (receiptCutoff && arrivedLater)) {
+    return latest.every(sample => acceptedAtLatest.has(sample.observationSha256));
+  }
+  return !arrivedLater && acceptedAtLatest.has(hash(check.evidence));
 }
 
-function reviewReadiness(report, health, criteria, assessedAt, scope) {
+function reviewReadiness(report, health, checks, criteria, assessedAt, scope) {
   validateReadinessCriteria(criteria, report.purpose, report.selections);
 
   const accepted = new Set(criteria.acceptedSelections);
-  const paths = (criteria.requireApplicationOutcome || criteria.requireLatestAcceptedSelection) &&
-    new Map(health.paths.map(item => [item.path.id, pathChecks(item)]));
   const freshnessCutoff = Date.parse(assessedAt) - report.maxAgeSeconds * 1000;
   const adoption = (successes, attempts) => ({
     attempts, successfulAcceptedAttempts: successes,
@@ -86,9 +88,9 @@ function reviewReadiness(report, health, criteria, assessedAt, scope) {
     if (current && !currentAccepted) reasons.push('no-current-accepted-selection');
     if (attempts < criteria.minimumAttemptsPerCohort) reasons.push('insufficient-attempts');
     if (attempts && !measures.meetsTarget) reasons.push('below-adoption-target');
-    const check = paths && paths.get(cohort.path).find(item => (item.vantage ?? null) === cohort.vantage);
+    const check = checks.get(observerPair(cohort.path, cohort.vantage));
     const latestAccepted = criteria.requireLatestAcceptedSelection ?
-      reviewLatestSelection(cohort, acceptedSamples, check, assessedAt) : undefined;
+      reviewLatestSelection(cohort, acceptedSamples, check, assessedAt, report.probeReceiptCutoff) : undefined;
     if (latestAccepted === false && attempts) reasons.push('latest-observation-not-accepted');
     const applicationOutcome = criteria.requireApplicationOutcome &&
       assessApplicationOutcome(cohort, acceptedSamples, check, health, scope, report.lowerBound, assessedAt);
@@ -141,7 +143,6 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
   assert.ok(report.to <= health.at && report.lowerBound === (report.from < health.since ? health.since : report.from) &&
     report.maxAgeSeconds === health.maxAgeSeconds, 'Transition window differs from the signed monitoring session');
 
-  const pair = (path, observer) => JSON.stringify([path, observer]);
   const profile = transitionVerifierProfile(report.purpose);
   const sshOnly = report.purpose === sshKeyExchangePurpose;
   const signedSshPaths = sshOnly ? report.sshPaths : report.excludedSshPaths;
@@ -157,10 +158,11 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
     assert.deepEqual(report.decisionRules, rules, 'Transition verifier rules differ from the signed workflow');
   }
   const enrolled = new Map(paths.flatMap(({ path }) => (health.requiredLocations?.[path.id] ?? [null])
-    .map(location => [pair(path.id, location?.id ?? null), location])));
+    .map(location => [observerPair(path.id, location?.id ?? null), location])));
+  const checks = new Map(paths.flatMap(item => pathChecks(item).map(check => [observerPair(item.path.id, check.vantage ?? null), check])));
   assert.equal(report.cohorts.length, enrolled.size, 'Transition report must include every enrolled path and observer');
   for (const cohort of report.cohorts) {
-    const key = pair(cohort.path, cohort.vantage);
+    const key = observerPair(cohort.path, cohort.vantage);
     assert.ok(enrolled.has(key), 'Transition cohort is outside the signed workflow');
     const location = enrolled.get(key);
     assert.equal(cohort.observerKey, location?.signer ?? null, 'Transition observer key differs from the signed workflow');
@@ -170,6 +172,13 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
       'Transition HTTPS endpoint differs from the signed workflow');
     assert.deepEqual(cohort.ldapsEndpoint, endpoint?.operation === ldapsOperation ? endpoint : undefined,
       'Transition LDAPS endpoint differs from the signed workflow');
+    const check = checks.get(key);
+    if (report.probeReceiptCutoff && check?.evidence && Object.hasOwn(check, 'probeReceivedAt')) {
+      const digest = hash(check.evidence);
+      const sample = cohort.samples.find(item => item.observationSha256 === digest);
+      if (sample) assert.equal(sample.probeReceivedAt, check.probeReceivedAt,
+        'Signed transition and workflow health have different receipt times for the same probe');
+    }
   }
 
   return {
@@ -179,7 +188,7 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
     observerCoverage: report.cohorts.map(({ path, vantage, available, counts, coverage, freshness }) =>
       ({ path, observer: vantage, available, counts, coverage, freshness })),
     evidenceSha256: { transition: hash(transition), workflowHealth: hash(workflowHealth) },
-    ...(criteria !== undefined && { readiness: reviewReadiness(report, health, criteria, assessAtWindowEnd ? report.to : health.at, scope) }),
+    ...(criteria !== undefined && { readiness: reviewReadiness(report, health, checks, criteria, assessAtWindowEnd ? report.to : health.at, scope) }),
   };
 }
 
