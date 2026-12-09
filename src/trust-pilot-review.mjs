@@ -17,7 +17,7 @@ import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
 
-function checkAt(snapshot, pair) {
+export function pilotPathCheck(snapshot, pair) {
   const path = snapshot.paths.find(item => item.path.id === pair.path);
   assert.ok(path, 'Pilot path is outside the signed workflow');
   const check = pathChecks(path).find(row => (row.vantage ?? null) === pair.observer);
@@ -25,8 +25,53 @@ function checkAt(snapshot, pair) {
   return { ...check, supportGroup: path.owner?.id ?? null, ownerSource: path.ownerSource, path: path.path };
 }
 
+export function verifyPilotControlCheckpoint({ snapshot, at, checkpoint }, enrollment, orderOperation, failureOperation) {
+  const { paths } = enrollment;
+  const control = pilotPathCheck(snapshot, paths.control);
+  assert.ok(control.status === 'healthy' && control.evidence && control.observedAt <= at &&
+    (!control.outcome || control.outcome.observedAt <= at), 'Healthy control evidence is missing at ' + checkpoint);
+  if (enrollment.controlOutcome) {
+    assert.deepEqual(snapshot.requiredOutcomes?.[paths.control.path], enrollment.controlOutcome,
+      'Signed control outcome requirement differs from the approved application outcome at ' + checkpoint);
+    assert.ok(control.outcome?.evidence && control.outcome.status === 'passed',
+      'Signed passing control application outcome is missing at ' + checkpoint);
+    assert.notEqual(control.operationSha256, orderOperation, 'Use a distinct control operation from the pilot order');
+    assert.notEqual(control.operationSha256, failureOperation,
+      'Use a distinct control operation from the approved failure');
+  }
+  return { checkpoint, at, observedAt: control.observedAt, probeSha256: hash(control.evidence),
+    ...(control.outcome?.evidence && { outcomeSha256: hash(control.outcome.evidence) }) };
+}
+
+export function pilotWorkflowRoute(snapshot, enrollment) {
+  const route = Object.fromEntries(Object.entries(enrollment.paths).map(([role, pair]) => [role, pilotPathCheck(snapshot, pair).path]));
+  assert.ok(route.ingress.from.id === 'entry:' + enrollment.workflow &&
+    route.ingress.to.id === route.partner.from.id && route.ingress.to.id === route.control.from.id &&
+    route.partner.to.id === route.internal.from.id, 'The approved pilot paths must connect ingress, partner, control, and order intake');
+  return route;
+}
+
+export function verifyPilotConnectorPaths(route, enrollment, connectorReview, evidenceClass) {
+  const connectorEntry = connectorReview && verifyPilotConnectorEntry(connectorReview, route.ingress, evidenceClass);
+  const pathOwnership = connectorReview?.ciOwnership && Object.fromEntries(Object.entries(route).map(([role, path]) => {
+    const ciId = path.to.ci?.id?.toLowerCase();
+    const row = connectorReview.ciOwnership.find(item => item.id === ciId);
+    assert.ok(row?.visible && row.ownerId && row.supportGroupId, 'ServiceNow ownership is missing for the approved ' + role + ' path');
+    assert.equal(path.to.ci.owner?.id?.toLowerCase(), row.ownerId, 'Enrolled CI owner differs from ServiceNow for the ' + role + ' path');
+    assert.equal(path.to.ci.support?.id?.toLowerCase(), row.supportGroupId, 'Enrolled CI support group differs from ServiceNow for the ' + role + ' path');
+    return [role, { path: path.id, observer: enrollment.paths[role].observer, ciId, ownerId: row.ownerId, supportGroupId: row.supportGroupId }];
+  }));
+  const partnerRelationship = connectorReview?.partnerRelationship;
+  if (partnerRelationship) {
+    assert.ok(partnerRelationship.from === route.partner.from.ci?.id?.toLowerCase() &&
+      partnerRelationship.to === route.partner.to.ci?.id?.toLowerCase(),
+    'The approved ServiceNow relationship does not connect the enrolled partner CIs');
+  }
+  return { connectorEntry, pathOwnership, partnerRelationship };
+}
+
 function reviewInternalObserverGap(graph, edge, pair, recovery, closedAt, scope) {
-  const closing = checkAt(recovery, pair);
+  const closing = pilotPathCheck(recovery, pair);
   const lastCurrentUntil = Date.parse(closing.observedAt) + recovery.maxAgeSeconds * 1000;
   assert.ok(closing.status === 'healthy' && closing.trust === 'accepted' && closing.evidence &&
     closing.observedAt <= closedAt && lastCurrentUntil > Date.parse(closedAt),
@@ -217,7 +262,7 @@ function assertLivePilotInputs(approval, authorization, connectorReview) {
   assert.ok(approval.approvedOrder.failureOperationSha256, 'Live pilot enrollment requires an approved failure operation');
 }
 
-function checkPilotEnrollment(document, authorization, preflights, scope, requireLive) {
+export function verifyPilotEnrollment(document, authorization, preflights, scope, requireLive) {
   const approval = openPilotEnrollment(document, scope);
   if (requireLive) assert.equal(approval.evidenceClass, 'live-customer', 'Live pilot verification requires a signed live-customer enrollment');
   const connectorReview = verifyEnrollmentInputs(approval, authorization, preflights);
@@ -230,7 +275,7 @@ function checkPilotEnrollment(document, authorization, preflights, scope, requir
     ...(coordinatorBuild && { coordinatorBuild }) };
 }
 
-function approvedDestinationReceipts(incident, destinations, group) {
+export function pilotDestinationReceipts(incident, destinations, group) {
   const matched = (kind, event) => {
     const delivery = incident.deliveries?.find(item => item.kind === kind);
     if (!delivery?.confirmedAt || !event.recipients.includes(group)) return [];
@@ -299,28 +344,12 @@ export function verifyPilotReview(plan, {
     'Pilot incident requires signed evidence for every recorded checkpoint');
   const firstCheck = incident.checks[0];
   const finalCheck = incident.checks.at(-1);
-  const route = Object.fromEntries(Object.entries(paths).map(([role, pair]) => [role, checkAt(initial, pair).path]));
-  assert.ok(route.ingress.from.id === 'entry:' + enrollment.workflow &&
-    route.ingress.to.id === route.partner.from.id && route.ingress.to.id === route.control.from.id &&
-    route.partner.to.id === route.internal.from.id, 'The approved pilot paths must connect ingress, partner, control, and order intake');
-  const connectorEntry = connectorReview && verifyPilotConnectorEntry(connectorReview, route.ingress, approval.evidenceClass);
-  const pathOwnership = connectorReview?.ciOwnership && Object.fromEntries(Object.entries(route).map(([role, path]) => {
-    const ciId = path.to.ci?.id?.toLowerCase();
-    const row = connectorReview.ciOwnership.find(item => item.id === ciId);
-    assert.ok(row?.visible && row.ownerId && row.supportGroupId, 'ServiceNow ownership is missing for the approved ' + role + ' path');
-    assert.equal(path.to.ci.owner?.id?.toLowerCase(), row.ownerId, 'Enrolled CI owner differs from ServiceNow for the ' + role + ' path');
-    assert.equal(path.to.ci.support?.id?.toLowerCase(), row.supportGroupId, 'Enrolled CI support group differs from ServiceNow for the ' + role + ' path');
-    return [role, { path: path.id, observer: paths[role].observer, ciId, ownerId: row.ownerId, supportGroupId: row.supportGroupId }];
-  }));
-  const partnerRelationship = connectorReview?.partnerRelationship;
-  if (partnerRelationship) {
-    assert.ok(partnerRelationship.from === route.partner.from.ci?.id?.toLowerCase() &&
-      partnerRelationship.to === route.partner.to.ci?.id?.toLowerCase(),
-    'The approved ServiceNow relationship does not connect the enrolled partner CIs');
-  }
+  const route = pilotWorkflowRoute(initial, enrollment);
+  const { connectorEntry, pathOwnership, partnerRelationship } = verifyPilotConnectorPaths(
+    route, enrollment, connectorReview, approval?.evidenceClass);
   function verifySnapshotPaths(snapshot) {
     for (const [role, pair] of Object.entries(paths)) {
-      const check = checkAt(snapshot, pair);
+      const check = pilotPathCheck(snapshot, pair);
       if (!pathOwnership) continue;
       const expected = pathOwnership[role];
       const { ci } = check.path.to;
@@ -337,27 +366,15 @@ export function verifyPilotReview(plan, {
     ...incident.events.map((event, index) => ({ snapshot: incident.checks[index], at: event.at,
       checkpoint: !event.open ? 'incident-recovered' : index === 0 ? 'incident-opened' : 'incident-updated' })),
   ].sort((left, right) => left.at.localeCompare(right.at));
-  const partial = checkAt(waiting, paths.partner);
+  const partial = pilotPathCheck(waiting, paths.partner);
   function verifyControlCheckpoint({ snapshot, at, checkpoint }) {
     verifyBuild(snapshot);
     assert.equal(snapshot.since, initial.since, 'Pilot checkpoints belong to different monitoring sessions');
     assert.equal(snapshot.maxAgeSeconds, initial.maxAgeSeconds, 'Pilot checkpoints use different observation freshness windows');
     verifyScope({ ...snapshot, workflow: snapshot.workflow ?? incident.workflow });
     verifySnapshotPaths(snapshot);
-    const control = checkAt(snapshot, paths.control);
-    assert.ok(control.status === 'healthy' && control.evidence && control.observedAt <= at &&
-      (!control.outcome || control.outcome.observedAt <= at), 'Healthy control evidence is missing at ' + checkpoint);
-    if (enrollment.controlOutcome) {
-      assert.deepEqual(snapshot.requiredOutcomes?.[paths.control.path], enrollment.controlOutcome,
-        'Signed control outcome requirement differs from the approved application outcome at ' + checkpoint);
-      assert.ok(control.outcome?.evidence && control.outcome.status === 'passed',
-        'Signed passing control application outcome is missing at ' + checkpoint);
-      assert.notEqual(control.operationSha256, partial.operationSha256, 'Use a distinct control operation from the pilot order');
-      assert.notEqual(control.operationSha256, approval?.approvedOrder?.failureOperationSha256,
-        'Use a distinct control operation from the approved failure');
-    }
-    return { checkpoint, at, observedAt: control.observedAt, probeSha256: hash(control.evidence),
-      ...(control.outcome?.evidence && { outcomeSha256: hash(control.outcome.evidence) }) };
+    return verifyPilotControlCheckpoint({ snapshot, at, checkpoint }, enrollment, partial.operationSha256,
+      approval?.approvedOrder?.failureOperationSha256);
   }
   const controlCheckpoints = checkpoints.map(verifyControlCheckpoint);
   assert.ok(incident.events.every(event => !event.affected?.some(item => item.path === paths.control.path &&
@@ -386,7 +403,7 @@ export function verifyPilotReview(plan, {
   const affectedPartner = opening.affected?.find(pair => pair.path === paths.partner.path && (pair.vantage ?? null) === paths.partner.observer);
   assert.ok(affectedPartner, 'The partner observer is missing from the incident recovery scope');
 
-  const recovered = checkAt(finalCheck, paths.partner);
+  const recovered = pilotPathCheck(finalCheck, paths.partner);
   assert.equal(partial.supportGroup, enrollment.supportGroup);
   assert.equal(recovered.supportGroup, enrollment.supportGroup);
   assert.equal(partial.trust, 'accepted');
@@ -419,7 +436,7 @@ export function verifyPilotReview(plan, {
       .every(time => time >= approvedOrder.from && time <= approvedOrder.to),
     'Partner order evidence is outside the approved order window');
     if (approvedOrder.failureOperationSha256) {
-      const failure = checkAt(firstCheck, paths.partner);
+      const failure = pilotPathCheck(firstCheck, paths.partner);
       assert.ok(failure.evidence && failure.operationSha256 === approvedOrder.failureOperationSha256,
         'The incident-opening probe refers to a different failure operation');
       assert.ok(failure.observedAt >= initial.at && failure.observedAt >= approvedOrder.from &&
@@ -515,8 +532,8 @@ export function verifyPilotReview(plan, {
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
     const health = openSignedEnvelope(cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload;
     postRecoveryControl = verifyControlCheckpoint({ snapshot: health, at: health.at, checkpoint: 'post-recovery-cbom' });
-    partnerHealthCheck = checkAt(health, paths.partner);
-    const internal = checkAt(health, paths.internal);
+    partnerHealthCheck = pilotPathCheck(health, paths.partner);
+    const internal = pilotPathCheck(health, paths.internal);
     assert.equal(internal.evidence ? hash(internal.evidence) : undefined, internalObserverGap.graphProbeSha256,
       'Post-recovery health and the graph use different internal observer evidence');
     assert.equal(internal.status, 'unverified', 'Post-recovery health does not confirm the internal observer gap');
@@ -570,7 +587,7 @@ export function verifyPilotReview(plan, {
   const review = { targetSha256: enrollment.targetSha256, environment: scope.selected.environment, workflow: enrollment.workflow,
     evidenceClass: approval?.evidenceClass ?? null,
     ...(approval?.destinations && { approvedDestinations: approval.destinations,
-      destinationDeliveries: approvedDestinationReceipts(incident, approval.destinations, enrollment.supportGroup) }),
+      destinationDeliveries: pilotDestinationReceipts(incident, approval.destinations, enrollment.supportGroup) }),
     ...(approval && { workflowOwner: approval.workflowOwner, authorizationSha256: approval.authorizationSha256,
       approvedAt: approval.approvedAt, approver: approval.approver }),
     ...(approvedOrder && { approvedOrder, approvedOrderVerified: true }),
@@ -629,7 +646,7 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   'Pilot bundle requires both preflights, all snapshots, scoped CBOM, and reverse impact evidence');
   requireShape(evidence, [...requiredEvidence, ...(Object.hasOwn(evidence, 'incidentWindow') ? ['incidentWindow'] : [])]);
   if (!Object.hasOwn(evidence.cbomEvidence, 'kind')) requireShape(evidence.cbomEvidence, ['inventory', 'health']);
-  checkPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
+  verifyPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
   const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
   assertPilotIncidentResponse(review.incidentMetrics);
   if (review.approvedDestinations) assertPilotApprovedDestinations(review);
@@ -705,7 +722,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const approval = approvePilotEnrollment({
         ...draft, ...(connectorReview && { preflightSha256: connectorReview.preflightSha256 }),
       }, readFileSync(key, 'utf8'), scope);
-      if (draft.evidenceClass === 'live-customer') checkPilotEnrollment(approval, authorization, preflights, scope, true);
+      if (draft.evidenceClass === 'live-customer') verifyPilotEnrollment(approval, authorization, preflights, scope, true);
       else if (preflights) verifyEnrollmentInputs(openPilotEnrollment(approval, scope), authorization, preflights);
       console.log(JSON.stringify(approval));
     } else if (args[0] === 'enrollment') {
@@ -714,7 +731,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         'Usage: node src/trust-pilot-review.mjs enrollment approved-pilot.json verification.json --authorization FILE --dynatrace FILE --servicenow FILE [--require-live-evidence]');
       assert.ok(values.authorization !== undefined && preflights,
         'Pilot enrollment verification requires --authorization and both connector reports');
-      const review = checkPilotEnrollment(read(plan), readFileSync(values.authorization), preflights,
+      const review = verifyPilotEnrollment(read(plan), readFileSync(values.authorization), preflights,
         verificationScope(read(verification)), requireLive);
       console.log(JSON.stringify(review));
     } else if (args[0] === 'verify-bundle') {
