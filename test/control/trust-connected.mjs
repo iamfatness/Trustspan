@@ -2282,13 +2282,25 @@ try {
   const laterProbe = (key) => editReverseImpact((graph, input) => {
     const certificate = graph.edges.find(edge => edge.to === input.subject && edge.sources.some(source => source.path === partnerPath.id));
     const source = certificate.sources.find(source => source.reference === hash(partnerHealthProbe));
-    const { payload } = openSignedEnvelope(graph.documents[source.reference], 'workflow-check', verifying.trust.evidenceKeys);
+    const previous = source.reference;
+    const { payload } = openSignedEnvelope(graph.documents[previous], 'workflow-check', verifying.trust.evidenceKeys);
     payload.observedAt = new Date(Date.parse(payload.observedAt) + 1).toISOString();
     assert.ok(payload.observedAt <= graph.at);
     const receipt = seal(payload, key);
-    source.at = payload.observedAt;
-    source.reference = hash(receipt);
-    graph.documents[source.reference] = receipt;
+    const reference = hash(receipt);
+    graph.documents[reference] = receipt;
+    for (const edge of graph.edges) {
+      for (const linked of edge.sources) {
+        if (linked.kind === 'probe' && linked.reference === previous) {
+          linked.at = payload.observedAt;
+          linked.reference = reference;
+        }
+        if (linked.probe === previous) linked.probe = reference;
+      }
+    }
+    for (const gap of [...graph.gaps, ...graph.tlsAlgorithmGaps]) {
+      if (gap.evidenceSha256 === previous) gap.evidenceSha256 = reference;
+    }
   });
   assert.notEqual(reviewReverseImpact(laterProbe(observer.privateKey)).certificateImpact.probeSha256, hash(partnerHealthProbe));
   const differentObserver = laterProbe(internalObserver.privateKey);
