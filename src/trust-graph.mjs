@@ -1067,7 +1067,9 @@ export class TrustGraph {
     published.gaps.push(...graphPathReviewGaps(published));
     const revision = hash(published);
     return { ...published, revision, at: context.at, name: workflow.name, configuration: config,
-      ...(includeEvidence && hasConsumerCoverage && { consumerCoverageEvidence: this.trust.consumerReport(target, id, now).evidence }),
+      ...(includeEvidence && hasConsumerCoverage && {
+        consumerCoverageEvidence: this.trust.consumerReport(target, id, now, { includeFirstUse: false }).evidence,
+      }),
       ...(includeEvidence && { evidenceSources: sources, documents: Object.fromEntries([...proof].filter(([id]) => retained.has(id))) }) };
   }
 

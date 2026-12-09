@@ -575,7 +575,7 @@ export class TrustOperations {
     });
   }
 
-  consumerReport(target, id, now = Date.now()) {
+  consumerReport(target, id, now = Date.now(), { includeFirstUse = true } = {}) {
     const scope = this.scope(target);
     const workflow = this.workflow(target, id);
     const { policy, monitoringSince: since } = workflow;
@@ -585,7 +585,7 @@ export class TrustOperations {
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
       paths: workflow.paths.map(path => path.id), requiredLocations: workflow.vantages ?? {},
       requiredOutcomes: workflow.outcomes ?? {}, requiredDecisions: workflow.decisions ?? {},
-      consumers: this.consumers.assess(workflow, scope, policy, 'live', now, since, {}, true, { includeFirstUse: true }) };
+      consumers: this.consumers.assess(workflow, scope, policy, 'live', now, since, {}, true, { includeFirstUse }) };
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 
