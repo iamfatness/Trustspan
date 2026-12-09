@@ -220,4 +220,5 @@ console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevisio
   ...(requireHeartbeatReplay && { sourceOutageAndResumptionVerified: true }),
   ...(requireWindowBoundaries && { carryInOutageVerified: true, futureObservationCutoffVerified: true }),
   ...(requireOperationReceiptTiming && { operationReceiptCutoffsVerified: true }),
-  ...(requireRuntimeRouting && { runtimeOwnershipChangeVerified: true }) }));
+  ...(requireRuntimeRouting && { runtimeOwnershipChangeVerified: true }),
+  ...(requireCollectorCoverage && { collectorCoverageReasonsVerified: true }) }));

@@ -1920,6 +1920,9 @@ try {
   const runtimeReview = verifyTrustExport(runtimeReport, 'trust-runtime-report', verificationScope(verification));
   assert.ok(runtimeReview.heartbeatCoverage.some(row => row.source === 'edge-listener' && row.status === 'receipt-verified'));
   assert.equal(runtimeReview.sourceCoverage.find(row => row.source === 'edge-listener').collectionIssues[0].reason, 'grail-access-denied');
+  const resumedTelemetry = signTelemetry({ ...signedTelemetry, observedAt: new Date().toISOString(),
+    batchSha256: hash('fixture restored heartbeat'), events: [] }, telemetryObserver.privateKey);
+  assert.equal((await send('collector', 'telemetry', resumedTelemetry)).status, 200);
   const runtimeEventsRoute = '**/checkout/runtime-report';
   await page.route(runtimeEventsRoute, async route => {
     const response = await route.fetch();
