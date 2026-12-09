@@ -10,7 +10,8 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { replay, verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, requireShape, validateApproval } from './release-state.mjs';
-import { pathChecks, summaryState, validateVantages, verifiedRetirement } from './trust-vantages.mjs';
+import { pathChecks, summaryState, validateHttpsEndpointPin, validateVantages, verifiedRetirement,
+  verifyHttpsEndpointPin } from './trust-vantages.mjs';
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { verifyTransition } from './trust-transitions.mjs';
@@ -157,6 +158,7 @@ function verifyPaths(paths, scope, expected) {
     assert.ok(!(expected.consumerProof ?? []).some(({ rule }) => [rule.issuer, rule.distribution, rule.runtime].includes(signer)),
       'A consumer evidence key signed the workflow probe');
     assert.equal(payload.vantage, location?.id);
+    verifyHttpsEndpointPin(payload, signer, location);
     if (location) {
       assert.equal(signer, location.signer, 'Probe signer differs from the location enrollment');
       if (location.endpoint) assert.deepEqual(payload.endpoint, location.endpoint, 'Probe endpoint differs from the enrollment');
@@ -550,6 +552,11 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         assert.equal(check.version, version);
         assert.equal(check.path, match.path.id);
         assert.equal(check.vantage, match.vantage);
+        if (Object.hasOwn(match, 'httpsLocation')) {
+          requireShape(match.httpsLocation, ['id', 'signer', 'endpoint']);
+          validateHttpsEndpointPin(match.httpsLocation.endpoint);
+        }
+        verifyHttpsEndpointPin(check, probeSigner, match.httpsLocation);
         assert.equal(check.lane, 'live');
         assert.equal(check.observedAt, match.observedAt);
         assert.ok(Date.parse(check.observedAt) <= Date.parse(payload.at) + 5000);

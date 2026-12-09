@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { seal } from './operator-evidence.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
-import { pathChecks } from './trust-vantages.mjs';
+import { hasHttpsEndpointPin, pathChecks } from './trust-vantages.mjs';
 import { consumerAssociation } from './trust-consumers.mjs';
 
 const types = ['certificate', 'credential', 'consumer-digest', 'dns', 'service'];
@@ -168,9 +168,12 @@ export function assessImpact(map, confirmed, input, now = Date.now(), runtime = 
         const observed = direct && chain.fromEntry;
         const confidence = observed ? 'observed' : runtimeAssociations.length && chain.fromEntry ? 'runtime-observed' :
           consumerAssociations.some(item => item.observed) && chain.fromEntry ? 'consumer-observed' : 'potential';
+        const httpsLocation = observed && hasHttpsEndpointPin(check.endpoint) &&
+          workflow.vantages?.[edge.id]?.find(location => location.id === check.vantage);
         matches.push({ path: edgeRecord(edge), chain, basis: associations, ...vantage, confidence,
           status: check?.status ?? 'unmonitored', owner: observation?.owner ?? edge.to.ci?.support ?? null,
           observedAt: check?.observedAt ?? null, evidence: observed ? evidence : null,
+          ...(httpsLocation && { httpsLocation }),
           ...(observed && trustAnchor && { certificateRole: 'trust-anchor' }),
           ...(runtimeAssociations.length && { runtimeAssociations, runtimePolicy: workflow.policy }),
           ...(consumerAssociations.length && { consumerAssociations }),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createPublicKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
+import { createHash, createPublicKey, generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
@@ -20,6 +20,7 @@ import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
+import { transitionReport } from '../../src/trust-transitions.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const fixtureKind = 'https-trust-anchor-fixture';
@@ -30,7 +31,8 @@ function review({ verification, evidence }, revision) {
   const scope = verificationScope(verification);
   const packet = opened(evidence, fixtureKind, scope);
   requireShape(packet, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'legacyAnchor', 'newAnchor',
-    'serverCertificate', 'rotation', 'pending', 'revocation', 'verifiedRevocation', 'retiredLeaf', 'graph', 'impact', 'inventory', 'health']);
+    'serverCertificate', 'rotation', 'pending', 'revocation', 'verifiedRevocation', 'retiredLeaf', 'graph', 'impact', 'inventory', 'health',
+    'endpoint', 'transition']);
   assert.equal(packet.schemaVersion, 1);
   assert.equal(packet.evidenceClass, 'fixture');
   assert.equal(packet.sourceRevision, revision);
@@ -60,6 +62,7 @@ function review({ verification, evidence }, revision) {
   const graphSummary = verify(graph, 'trust-graph-impact', scope);
   const graphPayload = opened(graph, 'trust-graph-impact', scope);
   assert.equal(graphPayload.result.subject.ref, newAnchor);
+  assert.deepEqual(Object.values(graphPayload.graph.requiredHttpsLocations)[0][0].endpoint, packet.endpoint);
   assert.ok(graphSummary.matchesByConfidence.confirmed > 0);
   const anchorEdge = graphPayload.graph.edges.find(edge => edge.to === graphPayload.result.subject.id && edge.relation === 'trusts');
   assert.ok(anchorEdge.sources.some(source => source.kind === 'probe' && source.status === 'observed' && source.fromRef === 'entry:checkout'));
@@ -67,6 +70,10 @@ function review({ verification, evidence }, revision) {
   const match = opened(impact, 'trust-impact', scope).workflows[0].matches[0];
   assert.equal(match.certificateRole, 'trust-anchor');
   assert.equal(match.owner.id, 'order-support');
+  assert.deepEqual(match.httpsLocation.endpoint, packet.endpoint);
+  const transition = opened(packet.transition, 'trust-transition', scope);
+  verify(packet.transition, 'trust-transition', scope);
+  assert.deepEqual(transition.cohorts[0].httpsEndpoint, packet.endpoint);
   const cbom = verifyCbomCoverage(inventory, health, scope);
   assert.equal(cbom.pairs[0].certificateSha256, serverCertificate);
   assert.equal(cbom.pairs[0].transport.trustAnchorSha256, newAnchor);
@@ -123,13 +130,19 @@ async function generate(revision) {
     const [coordinator, approver, observer, source, application] = Array.from({ length: 5 }, key);
     const root = certificate(directory, 'fixture-root');
     const ca = 'basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign\n';
-    const leaf = 'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1\n';
+    const leaf = 'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:127.0.0.1,DNS:localhost\n';
     const legacy = certificate(directory, 'legacy', root, ca);
     const successor = certificate(directory, 'successor', root, ca);
     const legacyLeaf = certificate(directory, 'legacy-checkout', legacy, leaf);
     const successorLeaf = certificate(directory, 'successor-checkout', successor, leaf);
+    const activeUrl = new URL(await serve(legacyLeaf));
+    const activeServer = servers.at(-1);
+    activeUrl.searchParams.set('lane', 'fixture');
     const legacyUrl = await serve(legacyLeaf, { requests: retiredRequests });
-    const successorUrl = await serve(successorLeaf);
+    const lookalikeUrl = new URL(await serve(successorLeaf));
+    lookalikeUrl.search = activeUrl.search;
+    const endpoint = { hostname: activeUrl.hostname, port: Number(activeUrl.port),
+      requestTargetSha256: createHash('sha256').update(activeUrl.pathname + activeUrl.search).digest('hex') };
     const signingKeyFile = join(directory, 'observer.pem');
     writeFileSync(signingKeyFile, observer.privateKey);
     const mixed = join(directory, 'multiple-anchors.pem');
@@ -160,7 +173,7 @@ async function generate(revision) {
     const vantage = 'order-client';
     const { version } = trust.confirm(targetId, workflow, 'operator', { snapshot: hash(snapshot), requiredPaths: [path],
       successCriterion: 'Accept and acknowledge the fixture order', maxAgeSeconds: 60,
-      vantages: { [path]: [{ id: vantage, signer: evidenceKeyId(observer.publicKey) }] },
+      vantages: { [path]: [{ id: vantage, signer: evidenceKeyId(observer.publicKey), endpoint }] },
       outcomes: { [path]: { ...outcome, signer: evidenceKeyId(application.publicKey) } },
     }, start);
     trust.monitor(targetId, workflow, 'operator', { version, policy: manifest.policySha256 }, start);
@@ -173,8 +186,8 @@ async function generate(revision) {
         to: { kind: 'certificate', ref: successor.sha256, name: 'Successor CA' }, relation: 'alternative' }],
     }, source.privateKey), start);
 
-    const config = { targetSha256, workflow, version, path, vantage, signingKeyFile, disallowedIdentities: [],
-      expectedStatus: 200, lane: 'live', policy: manifest.policySha256, url: legacyUrl, caFile: legacy.cert, trustAnchorSha256: legacy.sha256,
+    const config = { targetSha256, workflow, version, path, vantage, signingKeyFile, disallowedIdentities: [], bindEndpoint: true,
+      expectedStatus: 200, lane: 'live', policy: manifest.policySha256, url: activeUrl.href, caFile: legacy.cert, trustAnchorSha256: legacy.sha256,
       operationSha256: hash('baseline order') };
     const observerKey = createPublicKey(observer.publicKey);
     async function record(input) {
@@ -192,6 +205,7 @@ async function generate(revision) {
     }
     const { payload: baselineProbe } = openSignedEnvelope(await record(config), 'workflow-check', [observerKey]);
     assert.equal(baselineProbe.transport.trustAnchorSha256, legacy.sha256);
+    assert.deepEqual(baselineProbe.endpoint, endpoint);
     acknowledge(config);
 
     function study(anchor, action, now) {
@@ -211,7 +225,8 @@ async function generate(revision) {
     const retirementOperation = hash('approved synthetic CA retirement order');
     const retirementPlan = { ...plan, checks: [{ ...plan.checks[0], operationSha256: retirementOperation }] };
     const retirementApproval = approveAlternativeRehearsal(retirementPlan, revoke.evidence, scope, approver.privateKey, approvedAt);
-    const candidate = { ...config, url: successorUrl, caFile: successor.cert, trustAnchorSha256: successor.sha256,
+    activeServer.setSecureContext(material(successorLeaf));
+    const candidate = { ...config, caFile: successor.cert, trustAnchorSha256: successor.sha256,
       policy, lane: 'rehearsal', operationSha256, expectedIdentity: successorLeaf.sha256 };
     await assert.rejects(runTrustProbe({ ...candidate, caFile: mixed }), /only the pinned TLS CA/);
     await assert.rejects(runTrustProbe({ ...candidate, caFile: legacy.cert }), /only the pinned TLS CA/);
@@ -220,6 +235,20 @@ async function generate(revision) {
     async function read(input) {
       return openSignedEnvelope(await runTrustProbe(input), 'workflow-check', [observerKey]).payload;
     }
+    const otherHost = new URL(activeUrl);
+    otherHost.hostname = 'localhost';
+    for (const url of [otherHost, lookalikeUrl, new URL('/health' + activeUrl.search, activeUrl), new URL('?lane=other', activeUrl)]) {
+      const outside = await runTrustProbe({ ...candidate, url: url.href, operationSha256: hash(url.href) });
+      const { payload } = openSignedEnvelope(outside, 'workflow-check', [observerKey]);
+      assert.equal(payload.operation, 'passed', 'A lookalike HTTPS endpoint also returns a passing transport result');
+      assert.throws(() => trust.observe(targetId, workflow, outside, Date.now()), /enrolled HTTPS endpoint and request target/);
+    }
+    const unbound = await runTrustProbe({ ...candidate, bindEndpoint: false, operationSha256: hash('unbound request') });
+    assert.throws(() => trust.observe(targetId, workflow, unbound, Date.now()), /enrolled HTTPS endpoint and request target/);
+    const wrongOperation = await read({ ...candidate, operationSha256: hash('management request'), operation: 'wsman-identify' });
+    assert.equal(wrongOperation.endpoint.operation, 'wsman-identify');
+    assert.throws(() => trust.observe(targetId, workflow, seal(wrongOperation, observer.privateKey), Date.now()),
+      /enrolled HTTPS endpoint and request target/);
     const wrong = await read({ ...candidate, caFile: legacy.cert, trustAnchorSha256: legacy.sha256 });
     assert.equal(wrong.trust, 'rejected');
     assert.equal(wrong.transport, undefined);
@@ -246,7 +275,7 @@ async function generate(revision) {
     await assert.rejects(runTrustProbe({ ...candidate, retiredChallenge: { url: legacyUrl, identitySha256: successor.sha256,
       caFile: successor.cert } }), /different pinned CAs/);
     const unknown = await read({ ...candidate, operationSha256: hash('unknown retired peer'),
-      retiredChallenge: { ...retiredChallenge, url: successorUrl } });
+      retiredChallenge: { ...retiredChallenge, url: activeUrl.href } });
     assert.equal(unknown.retirement.outcome, 'unverified');
     assert.equal(unknown.retirement.anchorControl, undefined);
     const endpointRotation = { replacement: successorLeaf, connections: 0 };
@@ -270,7 +299,7 @@ async function generate(revision) {
     const { payload: mismatchedControl } = openSignedEnvelope(retiredDocument, 'workflow-check', [observerKey]);
     mismatchedControl.retirement.anchorControl.candidateAnchorSha256 = root.sha256;
     assert.throws(() => trust.observe(targetId, workflow, seal(mismatchedControl, observer.privateKey), Date.now()), /distinct current and retired anchors/);
-    assert.deepEqual(retiredRequests, [config.operationSha256], 'The retired endpoint must receive only the baseline HTTP operation');
+    assert.deepEqual(retiredRequests, [], 'The dedicated retired endpoint must receive no HTTP operation');
 
     const live = { ...candidate, lane: 'live', policy: config.policy, operationSha256: hash('replacement live order') };
     const liveDocument = await record(live);
@@ -287,6 +316,9 @@ async function generate(revision) {
     invalid.trust = 'disallowed';
     assert.throws(() => trust.observe(targetId, workflow, seal(invalid, observer.privateKey), now), /accepted HTTPS observation/);
     const impact = impactReport(trust, topology, targetId, caSubject, now).evidence;
+    const changedEnrollment = opened(impact, 'trust-impact', scope);
+    delete changedEnrollment.workflows[0].matches[0].httpsLocation;
+    assert.throws(() => verify(seal(changedEnrollment, scope.privateKey), 'trust-impact', scope), /enrolled HTTPS observer and endpoint/);
     const changedImpact = opened(impact, 'trust-impact', scope);
     changedImpact.subject.id = legacy.sha256;
     assert.throws(() => verify(seal(changedImpact, scope.privateKey), 'trust-impact', scope), /strictly equal/);
@@ -298,9 +330,20 @@ async function generate(revision) {
     const caEdge = changedGraph.graph.edges.find(edge => edge.to === changedGraph.result.subject.id && edge.relation === 'trusts');
     caEdge.sources[0].fromRef = to.id;
     assert.throws(() => verify(seal(changedGraph, scope.privateKey), 'trust-graph-impact', scope));
+    const unpinnedGraph = opened(caImpact.evidence, 'trust-graph-impact', scope);
+    delete unpinnedGraph.graph.requiredHttpsLocations;
+    const { revision: oldRevision, at, name, configuration, evidenceSources, documents, ...projection } = unpinnedGraph.graph;
+    unpinnedGraph.graph.revision = unpinnedGraph.input.revision = hash(projection);
+    assert.throws(() => verify(seal(unpinnedGraph, scope.privateKey), 'trust-graph-impact', scope), /enrolled HTTPS observer and endpoint/);
+    const transition = transitionReport(trust, targetId, { workflow, purpose: 'tls-key-establishment', lane: 'live', policy: null,
+      from: new Date(start - 1).toISOString(), to: new Date(now).toISOString(),
+      selections: { legacy: ['x25519'], successor: ['mlkem768'], hybrid: ['x25519mlkem768'] }, includeReceipts: true }, now).evidence;
+    const changedTransition = opened(transition, 'trust-transition', scope);
+    changedTransition.cohorts[0].httpsEndpoint.requestTargetSha256 = hash('other transition path');
+    assert.throws(() => verify(seal(changedTransition, scope.privateKey), 'trust-transition', scope), /enrolled HTTPS endpoint and request target/);
     const evidence = seal({ schemaVersion: 1, kind: fixtureKind, evidenceClass: 'fixture', sourceRevision: revision,
       newAnchor: successor.sha256, legacyAnchor: legacy.sha256, serverCertificate: successorLeaf.sha256, retiredLeaf: legacyLeaf.sha256,
-      rotation, pending, revocation, verifiedRevocation, graph: caImpact.evidence, impact, health, inventory }, scope.privateKey);
+      rotation, pending, revocation, verifiedRevocation, graph: caImpact.evidence, impact, health, inventory, endpoint, transition }, scope.privateKey);
     return { verification, evidence };
   } finally {
     await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));

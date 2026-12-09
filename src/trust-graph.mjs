@@ -4,7 +4,7 @@ import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs
 import { verifyReleaseExport } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { validateTlsAnchorObservation } from './trust-bundles.mjs';
-import { pathChecks, validateVantages } from './trust-vantages.mjs';
+import { hasHttpsEndpointPin, pathChecks, validateVantages, verifyHttpsEndpointPin } from './trust-vantages.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision } from './trust-decisions.mjs';
 import { matchConsumer, validateConsumerEvidence } from './trust-consumers.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
@@ -531,8 +531,10 @@ export class TrustGraph {
     }
     const selected = [...edges.values()].sort((a, b) => a.id.localeCompare(b.id)).slice(0, limits.collected);
     const nodeIds = new Set([rootId, ...selected.flatMap(edge => [edge.from, edge.to])]);
+    const httpsLocations = Object.entries(workflow.vantages ?? {}).filter(([, locations]) => hasHttpsEndpointPin(locations[0]?.endpoint));
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
+      ...(httpsLocations.length && { requiredHttpsLocations: Object.fromEntries(httpsLocations) }),
       ...(topology.connectorOriginSha256 && { connectorOriginSha256: topology.connectorOriginSha256 }),
       ...(traceCoverage && { traceCoverage }),
       ...(staleDiscovery && { discoveryHealth }),
@@ -640,6 +642,12 @@ export function verifyGraphImpact(payload, scope) {
   assert.match(graph.version, sha256);
   const now = Date.parse(at);
   assert.ok(validTime(at) && graph.edges.length <= limits.collected);
+  const httpsLocations = graph.requiredHttpsLocations ?? {};
+  const httpsPaths = Object.keys(httpsLocations);
+  assert.ok(httpsPaths.length <= 100 && httpsPaths.every(path => sha256.test(path)), 'Invalid graph HTTPS enrollment paths');
+  validateVantages(httpsLocations, httpsPaths.map(id => ({ id })), scope.trust.evidenceKeys);
+  assert.ok(Object.values(httpsLocations).flat().every(location => hasHttpsEndpointPin(location.endpoint)),
+    'Graph HTTPS enrollments must pin the request target');
   if (Object.hasOwn(graph, 'connectorOriginSha256')) {
     requireShape(graph.connectorOriginSha256, ['dynatrace', 'serviceNow']);
     assert.match(graph.connectorOriginSha256.dynatrace, sha256);
@@ -712,6 +720,9 @@ export function verifyGraphImpact(payload, scope) {
     assert.equal(parsed.payload.policy, graph.policy);
     assert.equal(parsed.payload.lane, 'live');
     assert.ok(parsed.payload.observedAt >= graph.monitoringSince);
+    const locations = httpsLocations[parsed.payload.path];
+    const location = locations?.find(item => item.id === parsed.payload.vantage);
+    verifyHttpsEndpointPin(parsed.payload, parsed.signer, location ?? locations?.[0]);
     validateTlsAnchorObservation(parsed.payload);
     return parsed.payload;
   }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { checkStream } from './trust-vantages.mjs';
+import { checkStream, hasHttpsEndpointPin, validateHttpsEndpointPin, verifyHttpsEndpointPin } from './trust-vantages.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { sshOperation } from './trust-ssh.mjs';
 
@@ -110,7 +110,8 @@ export function transitionReport(trust, target, input, now = Date.now()) {
   const cohorts = workflow.paths.filter(path => profile ? workflow.decisions?.[path.id]?.profile === profile : !excluded.has(path.id)).flatMap(path =>
     (workflow.vantages?.[path.id] ?? [null]).map(location => ({ path: path.id, from: path.from.name, to: path.to.name,
       vantage: location?.id ?? null, available: 0, latest: null, samples: [],
-      ...(includeReceipts && { observerKey: location?.signer ?? null }) })));
+      ...(includeReceipts && { observerKey: location?.signer ?? null,
+        ...(hasHttpsEndpointPin(location?.endpoint) && { httpsEndpoint: location.endpoint }) }) })));
   assert.ok(cohorts.length || excludedSshPaths.length, 'No required paths are enrolled for this cryptographic purpose');
   const probeReceipts = {};
   const verifierReceipts = {};
@@ -154,6 +155,7 @@ function verifyProbeReceipt(report, cohort, sample, scope, receipts) {
   const proof = report.probeReceipts[sample.observationSha256];
   assert.ok(proof && hash(proof) === sample.observationSha256, 'Missing or mismatched transition probe receipt');
   const { payload, signer } = openSignedEnvelope(proof, 'workflow-check', scope.trust.evidenceKeys);
+  verifyHttpsEndpointPin(payload, signer, { id: cohort.vantage, signer: cohort.observerKey, endpoint: cohort.httpsEndpoint });
   if (cohort.vantage !== null) assert.equal(signer, cohort.observerKey, 'Transition probe uses a different observer key');
   assert.equal(payload.targetSha256, report.targetSha256);
   assert.equal(payload.workflow, report.workflow.id);
@@ -240,6 +242,10 @@ export function verifyTransition(report, scope) {
     assert.match(cohort.path, sha256);
     assert.ok(!excluded.has(cohort.path), 'Transition report includes an excluded SSH path');
     if (cohort.vantage !== null) assert.match(cohort.vantage, identifier);
+    if (Object.hasOwn(cohort, 'httpsEndpoint')) {
+      assert.ok(includesReceipts && cohort.vantage !== null, 'An HTTPS endpoint requires signed observer receipts');
+      validateHttpsEndpointPin(cohort.httpsEndpoint);
+    }
     if (includesReceipts) {
       assert.ok(cohort.vantage === null ? cohort.observerKey === null : observerKeys.has(cohort.observerKey),
         'Transition observer key is outside target enrollment');

@@ -16,7 +16,7 @@ Trustspan should demonstrate directed impact down to a named workflow and owner,
 
 ## P0 · First partner-order pilot
 
-Keep the first pilot to one approved workflow on the self-hosted coordinator, one affected partner and a healthy control, and the signed acknowledgment of one dedicated test order. The candidate and synthetic test paths can be used before customer access is available. Close Phase 1 when a customer run shows the end-to-end path and owner, the Unknown observer, and an incident that stays open until the same order is acknowledged. Scope the first CBOM and impact review to the same workflow to establish a baseline for Phase 2.
+Keep the first pilot to one approved workflow on the self-hosted coordinator, one affected partner and a healthy control, and the signed acknowledgment of one dedicated test order. The candidate and synthetic test paths can be used before customer access is available. For each HTTPS path with a dedicated probe, enroll its exact request target and verify its observer receipts against that enrollment. Close Phase 1 when a customer run shows the end-to-end path and owner, the Unknown observer, and an incident that stays open until the same order is acknowledged. Scope the first CBOM and impact review to the same workflow to establish a baseline for Phase 2. [HTTPS enrollment](trust-operations.md#enroll-an-https-request-target)
 
 | Capability | Requirement and milestone | Evidence to collect in the first pilot |
 | --- | --- | --- |

@@ -1066,6 +1066,14 @@ A probe config has these fields:
 
 Omit optional fields when unused. Add clientCertFile and clientKeyFile together for mTLS. Add retiredChallenge with url and identitySha256 for the negative control. Use the approved policy artifact's SHA-256 as policy. The probe credential must be an operator scoped to its enrolled target. Keep review credentials separate. Refresh short-lived coordinator and ServiceNow credentials through the deployment's approved credential mechanism.
 
+### Enroll an HTTPS request target
+
+In **Trust health**, open the discovered workflow and the observer locations for a required path. Enter its HTTPS probe URL and the location and signing key digest for each observer. Confirm required paths and start monitoring the new workflow revision. The console records the hostname, port, and a SHA-256 digest of the request path and query. The URL path and query stay in the console and probe configuration. When editing the enrollment, enter a new URL to replace it or clear **Keep enrolled HTTPS endpoint** to remove it.
+
+Set `bindEndpoint` to `true` in each enrolled observer's probe JSON and keep its `url` identical to the approved request target. The coordinator rejects receipts for a different hostname, port, path, query, operation, or signer. For API enrollment, the endpoint has `hostname`, `port`, and `requestTargetSha256`. Compute the digest over the UTF-8 URL pathname followed by its search string, including the leading `?` when present. Include `operation: "wsman-identify"` when enrolling a WS-Management probe through the API. All observers on the required path use the same endpoint.
+
+The signed workflow health, impact, graph, and transition exports retain the endpoint proof for enrolled HTTPS observations. Application acknowledgment is still collected and verified separately for the same operation. [P0 acceptance](must-have-features.md) · [Offline CA and endpoint fixture](candidate-package.md#verify-an-alternate-trust-path-offline)
+
 ### Record the HTTPS trust anchor
 
 For a single-CA HTTPS observer, enter the public CA certificate's lowercase SHA-256 fingerprint as `trustAnchorSha256` and point `caFile` to a PEM containing just that CA. The probe allows the pinned CA to be a root or intermediate, uses it as its sole trust anchor, and records its fingerprint after a fresh, authorized handshake and a complete response. The served peer certificate fingerprint is recorded separately. Use a separate observer when testing another CA. A general-purpose bundle can still be used for HTTPS checks. Exact CA use remains Unknown for that bundle. [Node TLS secure context options](https://nodejs.org/api/tls.html#tlscreatesecurecontextoptions)

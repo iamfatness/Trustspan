@@ -1,8 +1,30 @@
 import assert from 'node:assert/strict';
+import { isIP } from 'node:net';
 import { evidenceKeyId } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { ldapsEndpoint } from './trust-ldaps.mjs';
 import { sshEndpoint, sshOperation } from './trust-ssh.mjs';
+
+export const hasHttpsEndpointPin = endpoint => Boolean(endpoint && Object.hasOwn(endpoint, 'requestTargetSha256'));
+
+export function validateHttpsEndpointPin(endpoint) {
+  const wsman = Object.hasOwn(endpoint, 'operation');
+  requireShape(endpoint, ['hostname', 'port', 'requestTargetSha256', ...(wsman ? ['operation'] : [])]);
+  assert.ok(!wsman || endpoint.operation === 'wsman-identify', 'Choose an HTTPS probe operation for the endpoint pin');
+  assert.ok(typeof endpoint.hostname === 'string' && endpoint.hostname.length <= 253 &&
+    endpoint.hostname === endpoint.hostname.toLowerCase() &&
+    (isIP(endpoint.hostname) || /^[a-z0-9][a-z0-9.-]*$/.test(endpoint.hostname)) &&
+    Number.isInteger(endpoint.port) && endpoint.port > 0 && endpoint.port <= 65535, 'Invalid HTTPS endpoint authority');
+  assert.match(endpoint.requestTargetSha256, sha256, 'Pin the HTTPS request target digest');
+}
+
+export function verifyHttpsEndpointPin(probe, signer, location) {
+  if (!hasHttpsEndpointPin(probe.endpoint) && !hasHttpsEndpointPin(location?.endpoint)) return;
+  assert.ok(hasHttpsEndpointPin(location?.endpoint) && location.id === probe.vantage && location.signer === signer,
+    'Use the enrolled HTTPS observer and endpoint for the required path');
+  validateHttpsEndpointPin(location.endpoint);
+  assert.deepEqual(probe.endpoint, location.endpoint, 'Probe must use the enrolled HTTPS endpoint and request target');
+}
 
 export function validateVantages(value, paths, evidenceKeys) {
   assert.ok(value && typeof value === 'object' && !Array.isArray(value), 'Set locations by required path');
@@ -18,7 +40,8 @@ export function validateVantages(value, paths, evidenceKeys) {
       requireShape(item, ['id', 'signer', ...(Object.hasOwn(item, 'endpoint') ? ['endpoint'] : [])]);
       if (Object.hasOwn(item, 'endpoint')) {
         const { hostname, port, operation, hostKeySha256, userCaSha256, hostCaSha256 } = item.endpoint;
-        if (operation === sshOperation) {
+        if (hasHttpsEndpointPin(item.endpoint)) validateHttpsEndpointPin(item.endpoint);
+        else if (operation === sshOperation) {
           assert.deepEqual(item.endpoint, sshEndpoint('ssh://' + hostname + ':' + port, hostKeySha256, userCaSha256, hostCaSha256),
             'Use the exact enrolled SSH endpoint and fingerprints');
         } else assert.deepEqual(item.endpoint, ldapsEndpoint('ldaps://' + hostname + ':' + port), 'Use the exact enrolled LDAPS endpoint');
