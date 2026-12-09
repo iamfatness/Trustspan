@@ -3145,10 +3145,12 @@ try {
       assert.equal(input.policy, eastPolicy);
       assert.equal(input.retiredIdentity, eastRetired);
       assert.equal(input.requireConsumerOutcomes, true);
+      assert.equal(input.requireLatestTransition, true);
       assert.deepEqual(input.waveConsumerTargets, { [selected.targetId]: { 'checkout-bundle': eastReplacement },
         [westTarget]: { 'west-bundle': westReplacement } });
       assert.deepEqual(input.waveRetiredCaControls, caControls);
       plannedRollout = { id: plannedId, workflowId: 'checkout', scope: selected.targetSha256, status: 'held',
+        requireLatestTransition: true, transitionApprovals: {},
         blockedReason: 'Rollout held: ' + westTarget + ' needs passing shadow checks',
         waves: approvedWaves.map(({ releaseId, ...item }, index) => ({ ...item, id: releaseId,
           proposalSha256: hash(releaseId), workflowBinding: { retiredCaControls: input.waveRetiredCaControls[item.target],
@@ -3224,6 +3226,7 @@ try {
   const westDigest = planned.getByLabel('Replacement digest for west-bundle in ' + westTarget);
   assert.equal(await westDigest.evaluate(node => node.required && !node.validity.valid), true);
   await westDigest.fill(westReplacement);
+  await planned.getByRole('checkbox', { name: 'Require approved latest cryptographic selections' }).check();
   const requireCa = planned.getByRole('checkbox', { name: 'Require approved HTTPS CA controls' });
   await requireCa.check();
   assert.equal(await planned.getByLabel('Retired CA SHA-256').evaluate(node => node.required), true);
@@ -3300,6 +3303,18 @@ try {
   await page.getByLabel('Role token').fill(roles.approver);
   await page.getByRole('button', { name: 'Connect' }).click();
   await rolloutCard.getByLabel('Signed rotation authorization').waitFor();
+  const transitionUpload = { protected: 'console-approval-fixture', payload: 'transition-criteria', signature: 'fixture' };
+  await page.route('**/' + plannedId + '/transition-approval', async route => {
+    assert.equal(route.request().headers().authorization, 'Bearer ' + roles.approver);
+    assert.deepEqual(route.request().postDataJSON(), { target: selected.targetId, approval: transitionUpload });
+    plannedRollout.transitionApprovals[selected.targetId] = { document: transitionUpload };
+    await route.fulfill({ json: plannedRollout });
+  });
+  await rolloutCard.getByLabel('Signed transition approval for ' + selected.targetId).setInputFiles({
+    name: 'transition-approval.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(transitionUpload)),
+  });
+  await rolloutCard.getByRole('button', { name: 'Enroll transition approval' }).click();
+  await rolloutCard.getByText('Transition approval enrolled', { exact: true }).waitFor();
   const caFile = page.waitForEvent('download');
   await rolloutCard.getByRole('button', { name: 'Download HTTPS CA control request for ' + westTarget }).click();
   const caDownload = await caFile;

@@ -1714,7 +1714,10 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
   requireCaControls.required = false;
   let plannedPolicy;
   let plannedRetirement;
+  let requireLatestTransition;
   if (!emergency) {
+    requireLatestTransition = field(form, 'Require approved latest cryptographic selections', 'checkbox');
+    requireLatestTransition.required = false;
     plannedPolicy = field(form, 'Rollout policy SHA-256', 'text');
     plannedPolicy.pattern = '[a-f0-9]{64}';
     plannedRetirement = field(form, 'Retired identity SHA-256 (optional)', 'text');
@@ -1822,7 +1825,8 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
     const replacements = row => Object.fromEntries(row.replacements.map(([id, input]) => [id, input.value.trim()]));
     const input = { version: context.workflow.version, since: new Date(since.value).toISOString(),
       waves: order.map(({ wave }) => wave.release.releaseId),
-      ...(requireConsumerOutcomes.checked && { requireConsumerOutcomes: true }) };
+      ...(requireConsumerOutcomes.checked && { requireConsumerOutcomes: true }),
+      ...(requireLatestTransition?.checked && { requireLatestTransition: true }) };
     if (requireCaControls.checked) {
       input.waveRetiredCaControls = Object.fromEntries(order.map(({ wave, caControls }) => [wave.target,
         caControls.map(({ path, observer, endpoint, leaf }) => ({
@@ -2169,11 +2173,26 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
     const card = put(listRollouts, 'article', '', 'details trust-workflow');
     put(card, 'h3', rollout.workflowId + (rollout.emergency ? ' · Emergency rotation · ' : ' · ') + label(rollout.status));
     if (rollout.requireConsumerOutcomes) put(card, 'p', 'Signed application outcomes required for consumer use', 'meta');
+    if (rollout.requireLatestTransition) put(card, 'p', 'Approved latest cryptographic selections required', 'meta');
     if (rollout.blockedReason) put(card, 'p', rollout.blockedReason, 'meta');
     for (const consumer of rollout.consumerReadiness ?? []) paintConsumer(card, consumer);
     const waves = put(card, 'ol', '');
     for (const wave of rollout.waves) {
       const row = put(waves, 'li', wave.target + ' · ' + label(wave.status));
+      if (rollout.requireLatestTransition && wave.status === 'verified' && rollout.status !== 'complete') {
+        const approval = rollout.transitionApprovals?.[wave.target];
+        put(row, 'p', approval ? 'Transition approval enrolled' : 'Transition approval required', 'meta');
+        if (role === 'approver') {
+          const form = put(row, 'form', '', 'trust-form');
+          const file = field(form, 'Signed transition approval for ' + wave.target, 'file');
+          file.accept = 'application/json,.json';
+          trustAction(form, 'Enroll transition approval', async credential => {
+            if (file.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+            return request('/' + rollout.id + '/transition-approval', credential,
+              { target: wave.target, approval: JSON.parse(await file.files[0].text()) }, '/trust-rollouts');
+          });
+        }
+      }
       const controls = waveCaControls(wave);
       if (!controls?.length) continue;
       const details = put(row, 'details', '', 'trust-draft');

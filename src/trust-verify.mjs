@@ -16,6 +16,7 @@ import { pathChecks, summaryState, validateHttpsEndpointPin, validateRetiredCaCo
 import { matchOutcomeRule, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { verifyTransition } from './trust-transitions.mjs';
+import { rolloutTransitionBlocker } from './trust-transition-coverage.mjs';
 import { incidentBackupRouteId, isIncidentCheckpointNotice, isIncidentNotice, validateIncidentBackup, verifyIncidentDestinations,
   verifyIncidentRouteStates } from './trust-notification-status.mjs';
 import { verifyIncidentActions, verifyOpeningOwnership } from './trust-incident-assignment.mjs';
@@ -718,7 +719,11 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   assert.equal(payload.scope, scope.selected.targetSha256);
   const scopedWaves = payload.waves.some(wave => wave.workflowBinding);
   const caControlRollout = payload.waves.some(wave => Object.hasOwn(wave.rotation ?? wave.workflowBinding ?? {}, 'retiredCaControls'));
-  const { requireConsumerOutcomes } = payload;
+  const { requireConsumerOutcomes, requireLatestTransition } = payload;
+  if (requireLatestTransition !== undefined) {
+    assert.ok(requireLatestTransition === true && scopedWaves && !payload.emergency && payload.dispatchApprovalRequired === true,
+      'Latest transition checks require scoped planned waves and signed dispatch rechecks');
+  }
   if (caControlRollout) assert.ok(payload.dispatchApprovalRequired === true && payload.dispatchEvidence === true &&
     (scopedWaves || payload.emergency), 'Approved CA controls require scoped waves with signed dispatch rechecks');
   if (requireConsumerOutcomes !== undefined) {
@@ -726,7 +731,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       'Consumer outcome gates require bound releases and signed dispatch rechecks');
   }
   if (scopedWaves) {
-    assert.ok(!payload.emergency && payload.waves.length >= (requireConsumerOutcomes || caControlRollout ? 1 : 2) &&
+    assert.ok(!payload.emergency && payload.waves.length >= (requireConsumerOutcomes || caControlRollout || requireLatestTransition ? 1 : 2) &&
       new Set(payload.waves.map(wave => wave.target)).size === payload.waves.length);
     assert.equal(payload.target, payload.waves[0].target);
     assert.equal(payload.version, payload.waves[0].workflowBinding?.version);
@@ -794,6 +799,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     if (!baseline && Object.keys(binding.consumerTargets).length) {
       verifyConsumerProof(consumerProof, binding.consumerTargets, evidence.paths, enrolled, context);
     } else assert.equal(consumerProof, null);
+    if (requireLatestTransition && lane === 'live' && !baseline) return rolloutTransitionBlocker(proof, enrolled, payload.actor);
+    assert.ok(!Object.hasOwn(proof, 'transition'), 'Transition evidence requires an enrolled live rollout gate');
+    return null;
   }
   function verifyConsumerOutcomes(proof) {
     if (!requireConsumerOutcomes) return;
@@ -803,6 +811,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
 
   function verifyDestinationGate(decision, wave) {
     assert.equal(decision.requireConsumerOutcomes, requireConsumerOutcomes, 'The signed wave must bind the rollout consumer outcome requirement');
+    assert.equal(decision.requireLatestTransition, requireLatestTransition, 'The signed wave must bind the rollout transition requirement');
     const since = (payload.recoveries ?? []).filter(item => item.position === wave.position && item.replacedAt <= decision.at)
       .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, payload.since);
     verifyWaveProof(decision.shadow, wave, decision.at, 'rehearsal', since);
@@ -825,7 +834,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       const earlier = confirmed[index];
       const previous = payload.waves[index];
       assert.equal(earlier.status, 'verified');
-      verifyWaveProof(proof, previous, decision.at, 'live', earlier.timeline.at(-1).at);
+      const transitionReason = verifyWaveProof(proof, previous, decision.at, 'live', earlier.timeline.at(-1).at);
+      assert.ok(!transitionReason, transitionReason);
       assert.ok(compliantRotationLive(proof, previous.rotation ?? previous.workflowBinding),
         'Preceding recovery or retirement is unverified');
       verifyConsumerOutcomes(proof);
@@ -974,12 +984,23 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       (payload.recoveries ?? []).filter(item => item.position === next)
         .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, payload.since);
     const lane = index < next ? 'live' : 'rehearsal';
-    verifyWaveProof(proof, wave, payload.at, lane, since);
-    return { proof, wave, lane };
+    const transitionReason = verifyWaveProof(proof, wave, payload.at, lane, since);
+    return { proof, wave, lane, transitionReason };
   }
   const consumerOutcomeHoldVerified = Object.hasOwn(payload, 'consumerOutcomeHold');
   const waveEvidenceHoldVerified = Object.hasOwn(payload, 'waveEvidenceHold');
-  assert.ok(!consumerOutcomeHoldVerified || !waveEvidenceHoldVerified, 'Rollout records competing evidence holds');
+  const transitionHoldVerified = Object.hasOwn(payload, 'transitionHold');
+  assert.ok([consumerOutcomeHoldVerified, waveEvidenceHoldVerified, transitionHoldVerified].filter(Boolean).length <= 1,
+    'Rollout records competing evidence holds');
+  if (transitionHoldVerified) {
+    requireShape(payload.transitionHold, ['release', 'proof']);
+    const { lane, transitionReason } = verifyActiveHold(payload.transitionHold);
+    assert.ok(requireLatestTransition && lane === 'live' && transitionReason && payload.blockedReason === transitionReason,
+      'Rollout transition hold does not match its signed evidence');
+    const { proof } = payload.transitionHold;
+    assert.deepEqual(proof.transition?.approval, payload.transitionApprovals?.[proof.target],
+      'The open transition hold must use the enrolled approval');
+  }
   if (waveEvidenceHoldVerified) {
     const hold = payload.waveEvidenceHold;
     requireShape(hold, ['release', 'criterion', 'proof']);
@@ -1065,7 +1086,10 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         'Planned live evidence must cover the deployed wave prefix');
       for (const [index, proof] of payload.waveLive.entries()) {
         assert.equal(released[index].status, 'verified');
-        verifyWaveProof(proof, payload.waves[index], payload.at, 'live', released[index].timeline.at(-1).at);
+        const transitionReason = verifyWaveProof(proof, payload.waves[index], payload.at, 'live', released[index].timeline.at(-1).at);
+        if (requireLatestTransition) assert.deepEqual(proof.transition?.approval, payload.transitionApprovals?.[proof.target],
+          'Current wave transition evidence must use the enrolled approval');
+        if (payload.status === 'verified') assert.ok(!transitionReason, transitionReason);
       }
     }
     if (payload.status === 'verified') {
@@ -1077,10 +1101,11 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(payload.retired, payload.status === 'verified' && payload.retiredIdentity !== null);
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
       ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
-      ...(waveEvidenceHoldVerified && { waveEvidenceHoldVerified }),
+      ...(waveEvidenceHoldVerified && { waveEvidenceHoldVerified }), ...(transitionHoldVerified && { transitionHoldVerified }),
       ...(hold && { hold }),
       ...(payload.blockedReason && { blockedReason: payload.blockedReason }),
       ...(payload.status === 'verified' && { waveTargetsVerified: payload.waves.length,
+        ...(requireLatestTransition && { transitionGateVerified: true }),
         ...(caControlRollout && { caRetirementControlsVerified: true }),
         ...(payload.dispatchEvidence && { waveDispatchesVerified: payload.waves.length }) }) };
   }

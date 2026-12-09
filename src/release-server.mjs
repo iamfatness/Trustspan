@@ -685,6 +685,12 @@ async function handle(req, res) {
     if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
     return json(res, 200, rollouts.authorizeRotation(rolloutAuthorization, principal, await body(req)));
   }
+  const rolloutTransition = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/transition-approval$/.exec(path)?.[1];
+  if (rolloutTransition && req.method === 'POST') {
+    if (principal.role !== 'approver') problem(403, 'Approver access is required');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    return json(res, 200, rollouts.authorizeTransition(rolloutTransition, principal, await body(req)));
+  }
   const rolloutReplacement = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/replace-wave$/.exec(path)?.[1];
   if (rolloutReplacement && req.method === 'POST') {
     if (principal.role !== 'operator') problem(403, 'Operator access is required');
