@@ -443,7 +443,7 @@ The release-control staging job exports `argo-rollout/argo-rollout.json` in the 
 node test/control/argo-rollout.mjs verify argo-rollout/argo-rollout.json "$SOURCE_COMMIT"
 ```
 
-Set `SOURCE_COMMIT` to the full revision recorded by the workflow run. The offline reviewer matches the actual Argo Application revisions, operation IDs, and deployment counts to the signed release journal and the workflow holds. The Kubernetes and Argo operations are real. The manual consumer receipts and checkout ledger use controlled staging inputs. [Controlled rollout requirements](must-have-features.md#p1--planned-cryptographic-change) · [Qualification gaps](trust-observability-gap-analysis.md)
+Set `SOURCE_COMMIT` to the full revision recorded by the workflow run. The offline reviewer matches the actual Argo Application revisions, operation IDs, and deployment counts to the signed release journal and the workflow holds. The Kubernetes and Argo operations are real. The manual consumer receipts and checkout ledger use controlled staging inputs. The report preserves the Argo sync state after deployment. A successful rollout receipt and live gateway check establish the applied revision even while resource pruning is pending. [Controlled rollout requirements](must-have-features.md#p1--planned-cryptographic-change) · [Qualification gaps](trust-observability-gap-analysis.md)
 
 ## Verify an alternate trust path offline
 

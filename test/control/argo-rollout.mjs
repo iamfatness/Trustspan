@@ -76,7 +76,8 @@ export function verifyOwnedArgoRollout(packet, source) {
       assert.equal(value.sourceRevision, source);
       assert.match(value.appUidSha256, sha256);
       assert.equal(value.requestedGit, value.observedGit);
-      assert.equal(value.sync, 'Synced');
+      if (checkpoint === 'applied') assert.ok(['Synced', 'OutOfSync'].includes(value.sync));
+      else assert.equal(value.sync, 'Synced');
       return value;
     };
     const baseline = observation(packet.observations.baseline[index], 'baseline');
@@ -102,7 +103,7 @@ export function verifyOwnedArgoRollout(packet, source) {
       }
       assert.equal(blocked.result.dispatchHoldHistory[0].operationId, acquired.operationId);
     }
-    return { target: wave.target, operationId: acquired.operationId, revision: acquired.observedGit };
+    return { target: wave.target, operationId: acquired.operationId, revision: acquired.observedGit, applicationSync: applied.sync };
   });
   return { evidenceClass: packet.evidenceClass, sourceRevision: source, manualHoldVerified: true,
     dispatchHoldVerified: true, applicationRecoveryVerified: true, deployed: finished };

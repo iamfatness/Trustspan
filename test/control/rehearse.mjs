@@ -121,7 +121,21 @@ const propose = (target, proposal, idem) => request(target, 'operator', '', { ta
 const revisionFor = (target, name) => readFileSync(stored(target, name + '.rev'), 'utf8').trim();
 
 async function gatewayObserve(target, workload, variant, phase, omit = false) {
-  await kubectl('-n', target, 'rollout', 'status', 'deployment/' + workload, '--timeout=70s');
+  if (mode === 'rollout') {
+    await until('the staged gateway deployment', async () => {
+      try {
+        const { stdout } = await kubectl('--request-timeout=8s', '-n', target, 'get', 'deployment/' + workload, '-o', 'json');
+        const { metadata, spec, status } = JSON.parse(stdout);
+        return status.observedGeneration === metadata.generation && status.updatedReplicas === spec.replicas &&
+          status.availableReplicas === spec.replicas;
+      } catch (error) {
+        if (error.killed || /timeout|deadline exceeded|connection reset by peer/i.test(error.stderr ?? '')) return false;
+        throw error;
+      }
+    }, 120_000);
+  } else {
+    await kubectl('-n', target, 'rollout', 'status', 'deployment/' + workload, '--timeout=70s');
+  }
   forward = child('kubectl', ['--context', context, '-n', target, 'port-forward', 'deployment/' + workload,
     '28444:8444', '29901:9901']);
   try {
