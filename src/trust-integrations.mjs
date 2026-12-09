@@ -47,6 +47,7 @@ export function loadTrustIntegrations(filename, targets) {
 
 export function discoveryWorker(trust, targetIds, integration, writable, collect = fetchDiscovery) {
   const active = new Map();
+  const refreshAgain = new Set();
   const delivering = new Set();
   let deliveryCursor = 0;
   let deliveryDeferred = false;
@@ -75,6 +76,7 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
         throw new Error(discoveryFailure);
       } finally {
         active.delete(target);
+        if (refreshAgain.delete(target)) void refresh(target).catch(() => {});
       }
     });
     active.set(target, operation);
@@ -120,7 +122,8 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
       return health(target, integration(target), now);
     },
     reconfigure(target) {
-      if (!active.has(target)) void refresh(target).catch(() => {});
+      if (active.has(target)) refreshAgain.add(target);
+      else void refresh(target).catch(() => {});
     },
     status(target, now = Date.now()) {
       const config = integration(target);

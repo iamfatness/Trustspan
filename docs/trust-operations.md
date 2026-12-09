@@ -1426,7 +1426,7 @@ To include reverse impact, open the same workflow’s [Directed trust graph](#tr
 
 In **Trust health**, check the discovery status above the target's workflows. The console shows the latest successful topology snapshot and the most recent failed refresh. It retains both across coordinator restarts. When Dynatrace and ServiceNow reads succeed but trace coverage is unavailable, the topology reports partial coverage.
 
-A failed refresh leaves the last accepted topology visible with stale coverage. A snapshot from a prior connection configuration is also stale. The coordinator expires a snapshot after twice the configured refresh interval. A snapshot saved before discovery status was recorded shows Unknown freshness until a successful refresh supplies the evidence.
+An explicit refresh requested during a collection starts a follow-up collection using the latest saved connection settings. Multiple requests while the same collection is active share that follow-up. A failed refresh leaves the last accepted topology visible with stale coverage. A snapshot from a prior connection configuration is also stale. The coordinator expires a snapshot after twice the configured refresh interval. A snapshot saved before discovery status was recorded shows Unknown freshness until a successful refresh supplies the evidence.
 
 Directed impact reports keep retained connector relationships visible with Unknown evidence and the discovery coverage gap. A relationship can still be confirmed by independent current evidence. A synthetic monitor's configured ingress is a declaration, with the enrolled monitor ID in the signed report. Request traces and qualifying workflow checks provide their own evidence.
 
