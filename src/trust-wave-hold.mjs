@@ -76,6 +76,15 @@ export function completionTransitionHold(proofs, scopeForTarget, actor) {
   return null;
 }
 
+export function matchesCompletionHoldReason(rollout, hold) {
+  if (!hold) return false;
+  if (hold.reason === rollout.blockedReason) return true;
+  const prefix = 'Rollout held: ';
+  return hold.criterion === 'consumer-outcome' && rollout.status === 'awaiting-final-evidence' &&
+    !Object.hasOwn(rollout, 'completionHolds') && !Object.hasOwn(rollout, 'completionReceiptScan') &&
+    hold.reason.startsWith(prefix) && rollout.blockedReason === hold.reason.slice(prefix.length);
+}
+
 export function completionHoldForRollout(rollout, scopeForTarget) {
   if (!['held', 'awaiting-final-evidence'].includes(rollout.status) ||
       !rollout.waves.every(wave => wave.status === 'verified')) return null;
@@ -83,7 +92,7 @@ export function completionHoldForRollout(rollout, scopeForTarget) {
   const hold = completionReceiptHold(proofs, scopeForTarget, { scanAllConsumers: rollout.completionReceiptScan === 'all-consumers' }) ??
     (rollout.requireConsumerOutcomes ? completionConsumerOutcomeHold(proofs, scopeForTarget) : null) ??
     (rollout.requireLatestTransition && completionTransitionHold(proofs, scopeForTarget, rollout.actor));
-  return hold?.reason === rollout.blockedReason ? hold : null;
+  return matchesCompletionHoldReason(rollout, hold) ? hold : null;
 }
 
 export function completionHoldId({ waves, release, criterion, reason }) {

@@ -267,10 +267,13 @@ export class TrustRollouts {
     }
     const evidence = { ...this.trust.evaluate(target, workflow, binding.policy, now, since, lane), probeReceiptTimingRequired: true,
       ...(plan.requireConsumerOutcomes && { consumerReceiptTimingRequired: true }) };
-    const consumerProof = Object.keys(binding.consumerTargets).length ? this.trust.consumers.assess(workflow, scope,
-      binding.policy, lane, now, since, binding.consumerTargets, includeEvidence) : null;
+    const hasConsumers = Object.keys(binding.consumerTargets).length > 0;
+    const includeFirstUse = Boolean(hasConsumers && includeEvidence && (wave.rotation || wave.workflowBinding));
+    const consumerProof = hasConsumers ? this.trust.consumers.assess(workflow, scope,
+      binding.policy, lane, now, since, binding.consumerTargets, includeEvidence, { includeFirstUse }) : null;
     const proof = { target, targetSha256: binding.targetSha256, workflow: plan.workflowId, version: binding.version,
       policy: binding.policy, maxAgeSeconds: workflow.maxAgeSeconds, at: new Date(now).toISOString(), lane, since, evidence, consumerProof,
+      ...(includeFirstUse && { firstUseOrder: 'state-time' }),
       ...(lane === 'live' && { monitoringSince: workflow.monitoringSince }) };
     const approval = lane === 'live' && plan.requireLatestTransition && Object.hasOwn(plan.transitionApprovals, target) &&
       plan.transitionApprovals[target];

@@ -387,10 +387,10 @@ export function verifyConsumerProof(proof, targets, paths, scope, context, { use
       .map(stage => [stage, verifiedRecord(row.stages[stage], stage)]));
     const expected = useLatest ? null : targets[row.rule.id];
     const summary = summarize(row.rule, records, expected, context.at, context.since, context.maxAgeSeconds);
-    if (useLatest && context.firstUseOrder === 'state-time') {
+    if (context.firstUseOrder === 'state-time') {
       assert.ok(Object.hasOwn(row, 'firstUse'), 'Supply the first-use projection for every consumer');
     }
-    if (useLatest && Object.hasOwn(row, 'firstUse')) {
+    if ((useLatest || context.firstUseOrder === 'state-time') && Object.hasOwn(row, 'firstUse')) {
       const firstUse = row.firstUse === null ? null : verifiedRecord(row.firstUse, 'exercised');
       if (firstUse) {
         assert.ok(firstUse.receivedAt && firstUseInLoad(summary, firstUse.event, context.since),

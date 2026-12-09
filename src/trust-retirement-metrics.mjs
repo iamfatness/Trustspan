@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { replay, verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
+import { consumerOutcome, consumerStageIntervals } from './trust-consumers.mjs';
 import { compliantRotationLive } from './trust-emergency.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
@@ -11,6 +12,28 @@ import { measureWavePaths, unresolvedWaveConsumers } from './trust-wave-hold.mjs
 
 const latestTime = times => times.filter(Boolean).sort().at(-1) ?? null;
 const duration = (from, to) => from && to ? Date.parse(to) - Date.parse(from) : null;
+
+function measureConsumers(proof, requireOutcomes, scope) {
+  const paths = new Map(proof.evidence.paths.map(item => [item.path.id, item]));
+  const receipt = entry => ({
+    stateAt: entry.event.stateAt, observedAt: entry.event.observedAt, receivedAt: entry.receivedAt ?? null,
+    receiptSha256: hash(entry.evidence),
+  });
+  return (proof.consumerProof ?? []).map(row => {
+    const { id, path, vantage, refresh } = row.rule;
+    const observed = stage => row.stages[stage].status === 'observed' ? row.stages[stage].event.stateAt : null;
+    const firstUse = row.firstUse ? { ...receipt(row.firstUse), operationSha256: row.firstUse.event.operationSha256 ?? null } : null;
+    const stages = Object.fromEntries(Object.entries(row.stages).map(([stage, entry]) =>
+      [stage, { status: entry.status, ...(entry.evidence && receipt(entry)) }]));
+    const owner = paths.get(path);
+    const applicationOutcome = requireOutcomes && row.status === 'ready' ? consumerOutcome(row, proof.evidence, proof, scope) : null;
+    return { consumer: id, path, observer: vantage, supportGroup: owner?.owner ?? null, ownerSource: owner?.ownerSource ?? null,
+      refresh, replacementSha256: row.expected, status: row.status, stages, firstUse,
+      timing: consumerStageIntervals({ issuedAt: observed('issued'), distributedAt: observed('distributed'), loadedAt: observed('loaded'),
+        exercisedAt: firstUse?.stateAt ?? null }),
+      ...(applicationOutcome && { applicationOutcome }) };
+  });
+}
 
 function measureWave(rollout, wave, index, scope, waveScope) {
   const binding = wave.rotation ?? wave.workflowBinding;
@@ -48,8 +71,10 @@ function measureWave(rollout, wave, index, scope, waveScope) {
     freshnessSeconds: proof?.maxAgeSeconds ?? null, requiredPairs: pairs?.length ?? null,
     verifiedPairs: pairs?.filter(pair => pair.status === 'verified').length ?? null, pairs,
     unresolvedPairs: pairs?.filter(pair => pair.status !== 'verified') ?? null, unresolvedConsumers: consumers,
+    consumers: proof ? measureConsumers(proof, rollout.requireConsumerOutcomes, waveScope) : null,
     ...(rehearsal && { rehearsal: { at: rehearsal.at, pairs: measureWavePaths(rehearsal, binding),
-      unresolvedConsumers: unresolvedWaveConsumers(rehearsal, binding, rollout.requireConsumerOutcomes, waveScope) } }),
+      unresolvedConsumers: unresolvedWaveConsumers(rehearsal, binding, rollout.requireConsumerOutcomes, waveScope),
+      consumers: measureConsumers(rehearsal, rollout.requireConsumerOutcomes, waveScope) } }),
     latestRequiredObservationAt, latestRequiredReceiptAt, evidenceAvailableAt, verifiedAt,
     receiptTiming: latestRequiredReceiptAt ? 'known' : 'unknown',
     timeFromMonitoringToRetirementObservationMs: duration(proof?.monitoringSince, latestRequiredObservationAt),
