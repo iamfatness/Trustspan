@@ -185,7 +185,9 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
     assert.throws(() => verifyTrustExport(seal(mislabeled, scope.privateKey), 'trust-impact', scope), /disagrees with signed stage receipts/);
     const omitted = { ...impact, gaps: impact.gaps.filter(gap => !gap.consumer) };
     assert.throws(() => verifyTrustExport(seal(omitted, scope.privateKey), 'trust-impact', scope), /Missing unknown consumer scope/);
-    unknownOnlyImpact = impactReport(trust, topology, target, { ...subject, id: hash('unobserved certificate') }, clock).evidence;
+    const inventoryCertificate = hash('certificate without an enrolled consumer');
+    const inventory = { map: () => ({ ...topology.map(), certificates: [{ sha256: inventoryCertificate }] }) };
+    unknownOnlyImpact = impactReport(trust, inventory, target, { ...subject, id: inventoryCertificate }, clock).evidence;
     const alone = verifyTrustExport(unknownOnlyImpact, 'trust-impact', scope);
     assert.equal(alone.workflows, 0);
     assert.equal(alone.unknownConsumerCoverage, 1);
