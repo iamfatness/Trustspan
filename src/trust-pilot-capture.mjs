@@ -121,8 +121,7 @@ function captureChecks(reviewed, scope) {
     const closure = incident.events.at(-1);
     const check = incident.checks.at(-1);
     assert.ok(check && check.version === enrollment.version && check.policy === enrollment.policy && check.since === waiting.since &&
-      check.maxAgeSeconds === waiting.maxAgeSeconds && waiting.at <= closure.at && (!approvedOrder || closure.at <= approvedOrder.to),
-    'Recovery belongs to another monitoring session or order window');
+      check.maxAgeSeconds === waiting.maxAgeSeconds && waiting.at <= closure.at, 'Recovery belongs to another monitoring session or interval');
     if (coordinatorBuild) {
       assert.deepEqual(incident.coordinatorBuild, coordinatorBuild, 'Recovery incident differs from the approved coordinator build');
       assert.deepEqual(check.coordinatorBuild, coordinatorBuild, 'Recovery checkpoint differs from the approved coordinator build');
@@ -139,8 +138,8 @@ function captureChecks(reviewed, scope) {
     assert.ok(partner.supportGroup === enrollment.supportGroup && partner.trust === 'accepted' && partner.evidence &&
       partner.decisions?.some(decision => decision.purpose === 'operation' && decision.status === 'accepted' && decision.evidence) &&
       partner.outcome?.status === 'passed' && partner.outcome.assertion === enrollment.outcome && partner.outcome.evidence &&
-      partner.outcome.provenance === 'application' && partner.outcome.observedAt >= waiting.at &&
-      partner.outcome.observedAt <= closure.at, 'Recovery requires the approved signed application acknowledgment');
+      partner.outcome.provenance === 'application' && partner.outcome.observedAt >= waiting.at && partner.outcome.observedAt <= closure.at &&
+      (!approvedOrder || partner.outcome.observedAt <= approvedOrder.to), 'Recovery requires the approved signed application acknowledgment');
     const route = pilotWorkflowRoute(check, enrollment);
     const { pathOwnership } = verifyPilotConnectorPaths(route, enrollment, reviewed.connectorReview, reviewed.evidenceClass);
     verifyPilotCheckpointOwnership(check, enrollment, pathOwnership, reviewed.requireCurrentOwnership);
