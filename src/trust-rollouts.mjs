@@ -9,6 +9,7 @@ import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest
   rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
 import { completionConsumerOutcomeHold, completionHoldForRollout, completionHoldId, completionReceiptHold } from './trust-wave-hold.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
+import { measureWaveConsumers } from './trust-retirement-metrics.mjs';
 
 const parsed = row => row ? JSON.parse(row.document) : null;
 
@@ -705,7 +706,13 @@ export class TrustRollouts {
     const waveScopes = new Map(plan.waves.map(wave => [wave.target, this.trust.scope(wave.target)]));
     waveScopes.set(plan.target, scope);
     const evidence = this.#exportPlan(plan, now);
-    return { evidence, review: verifyTrustExport(evidence, 'trust-rollout', scope, waveScopes, now) };
+    const review = verifyTrustExport(evidence, 'trust-rollout', scope, waveScopes, now);
+    const { payload } = openSignedEnvelope(evidence, 'trust-rollout', [scope.coordinator]);
+    const live = payload.rotationLive ?? payload.waveLive ?? [];
+    const consumerTiming = live.filter(proof => proof.consumerProof?.length).map(proof => ({
+      target: proof.target, consumers: measureWaveConsumers(proof, payload.requireConsumerOutcomes, waveScopes.get(proof.target)),
+    }));
+    return { evidence, review, ...(consumerTiming.length && { consumerTiming }) };
   }
 
   #recordCompletionHold(plan, current, actor) {
