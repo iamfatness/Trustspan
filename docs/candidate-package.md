@@ -437,10 +437,10 @@ node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(c
 
 ### Verify a workflow rollout against real Argo CD
 
-The release-control staging job exports `argo-rollout/argo-rollout.json` in the `trustspan-release-rehearsals` artifact. The drill uses two disposable checkout destinations. It checks that the second remains on its baseline while the first still reports the previous manual bundle. A later dispatch attempt holds when the checkout acknowledgment refers to a different order. Both destinations deploy the approved Git revision after their required checks pass.
+The dedicated release-control rollout job exports `argo-rollout.json` in the `trustspan-staged-argo-rollout` artifact. A separate job verifies it with networking disabled. The drill uses two disposable checkout destinations and starts each from its baseline Git revision. It checks that the second remains on its baseline while the first still reports the previous manual bundle. A later dispatch attempt holds when the checkout acknowledgment refers to a different order. Both destinations deploy the approved Git revision after their required checks pass.
 
 ```sh
-node test/control/argo-rollout.mjs verify argo-rollout/argo-rollout.json "$SOURCE_COMMIT"
+node test/control/argo-rollout.mjs verify argo-rollout.json "$SOURCE_COMMIT"
 ```
 
 Set `SOURCE_COMMIT` to the full revision recorded by the workflow run. The offline reviewer matches the actual Argo Application revisions, operation IDs, and deployment counts to the signed release journal and the workflow holds. The Kubernetes and Argo operations are real. The manual consumer receipts and checkout ledger use controlled staging inputs. The report preserves the Argo sync state after deployment. A successful rollout receipt and live gateway check establish the applied revision even while resource pruning is pending. [Controlled rollout requirements](must-have-features.md#p1--planned-cryptographic-change) · [Qualification gaps](trust-observability-gap-analysis.md)

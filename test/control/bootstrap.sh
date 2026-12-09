@@ -2,7 +2,7 @@
 set -euo pipefail
 work="$(realpath -m "$1")"
 mode="${2:-standard}"
-[[ "$mode" == standard || "$mode" == rsa ]]
+[[ "$mode" == standard || "$mode" == rsa || "$mode" == rollout ]]
 mkdir -p "$work"
 chmod 700 "$work"
 name="${TRUSTSPAN_RELEASE_CLUSTER:-trustspan-release}"
@@ -18,7 +18,7 @@ else
   kind create cluster --name "$name" --wait 100s
 fi
 source test/control/argo-fixture.sh
-argo_fixture_install "$work"
+argo_fixture_install "$work" "$mode"
 
 mkdir "$work/build"
 CGO_ENABLED=0 go -C staging/https-gate build -o "$work/build/https-gate" .
@@ -145,13 +145,15 @@ EOF
     "$fixture" operator-template --origin "origin-$origin" --ca "$dir/pki/root-$ca.pem" > "$dir/$stage.json"
     "$fixture" operator-template --origin "origin-$origin" --ca "$dir/pki/root-$ca.pem" --revision > "$dir/$stage.rev"
   done
-  if [[ "$mode" == rsa ]]; then
-    gateway "$env" preview-affected affected | "${kube[@]}" -n "$env" apply -f -
-    gateway "$env" preview-recovery recovery | "${kube[@]}" -n "$env" apply -f -
-  else
-    gateway "$env" preview-missing candidate | "${kube[@]}" -n "$env" apply -f -
+  if [[ "$mode" != rollout ]]; then
+    if [[ "$mode" == rsa ]]; then
+      gateway "$env" preview-affected affected | "${kube[@]}" -n "$env" apply -f -
+      gateway "$env" preview-recovery recovery | "${kube[@]}" -n "$env" apply -f -
+    else
+      gateway "$env" preview-missing candidate | "${kube[@]}" -n "$env" apply -f -
+    fi
+    gateway "$env" preview-stale stale | "${kube[@]}" -n "$env" apply -f -
   fi
-  gateway "$env" preview-stale stale | "${kube[@]}" -n "$env" apply -f -
   gateway "$env" preview-candidate candidate | "${kube[@]}" -n "$env" apply -f -
   for role in "${roles[@]}"; do
     "${kube[@]}" -n "$env" rollout status deployment/origin-"$role" --timeout=90s
