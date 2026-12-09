@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { evidenceKeyId, openSignedEnvelope, seal, target as enrollment } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
+import { signDecision } from '../src/trust-decisions.mjs';
 import { TrustGraph, signGraphSnapshot, traverseGraph, validateGraphSnapshot, graphSourceReceiptKind } from '../src/trust-graph.mjs';
 import { verifyGraphSourceIngestion, verifyGraphSourceLifecycle, verifyGraphSourceRecovery } from '../src/trust-graph-source-review.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
@@ -334,7 +335,7 @@ assert.deepEqual(incompleteGap, { workflow: workflow.id, node: entryNode(gateway
   vantage: null, evidenceSha256: hash(partialTlsProbe), reason: 'Unknown TLS key establishment, certificate signature algorithm, RSA modulus size' });
 assert.deepEqual(incompleteQuery.workflows[0].gaps.find(item => item.source === 'TLS algorithms'), incomplete.tlsAlgorithmGaps[0]);
 assert.ok(!incomplete.nodes.some(node => ['server-public-key:rsa:2048', 'key-establishment:X25519'].includes(node.ref)));
-function editAlgorithmQuery(document, edit) {
+function editGraphQuery(document, edit) {
   const { payload } = openSignedEnvelope(document, 'trust-graph-impact', [scope.coordinator]);
   edit(payload.graph);
   const { revision, at, name, configuration, evidenceSources, documents, ...projection } = payload.graph;
@@ -345,13 +346,13 @@ function editAlgorithmQuery(document, edit) {
 }
 const partialTlsQuery = graph.report(target, workflow.id, { revision: incomplete.revision, subject: knownRsa.id,
   direction: 'consumers', action: 'change-policy' }, incompleteAt);
-const omittedGap = editAlgorithmQuery(partialTlsQuery.evidence, edited => {
+const omittedGap = editGraphQuery(partialTlsQuery.evidence, edited => {
   edited.tlsAlgorithmGaps = [];
   edited.gaps = edited.gaps.filter(gap => gap.source !== 'TLS algorithms');
 });
 assert.throws(() => verifyTrustExport(omittedGap, 'trust-graph-impact', scope, new Map(), incompleteAt),
   /TLS algorithm gaps differ from signed client observations/);
-const omittedPath = editAlgorithmQuery(partialTlsQuery.evidence, edited => {
+const omittedPath = editGraphQuery(partialTlsQuery.evidence, edited => {
   const calls = edited.edges.find(item => item.relation === 'calls' && item.sources.some(source => source.reference === hash(partialTlsProbe)));
   calls.sources = calls.sources.filter(source => source.kind !== 'probe');
   edited.tlsAlgorithmGaps = [];
@@ -359,7 +360,7 @@ const omittedPath = editAlgorithmQuery(partialTlsQuery.evidence, edited => {
 });
 assert.throws(() => verifyTrustExport(omittedPath, 'trust-graph-impact', scope, new Map(), incompleteAt),
   /Graph omitted the path of a signed client observation/);
-const omittedAlgorithm = editAlgorithmQuery(algorithmQueries[0], edited => {
+const omittedAlgorithm = editGraphQuery(algorithmQueries[0], edited => {
   const signature = edited.nodes.find(node => node.ref === 'certificate-signature:1.2.840.113549.1.1.11').id;
   edited.edges = edited.edges.filter(item => item.to !== signature);
   edited.nodes = edited.nodes.filter(node => node.id !== signature);
@@ -409,6 +410,73 @@ trust.observe(target, second.id, seal({ ...returnsProbe, observedAt: at(188_002)
 const observedDifferentTls = targetRsa(targetAt + 2);
 assert.deepEqual(verifyTargetTls(observedDifferentTls).coverageWorkflows, []);
 assert.equal(verifyTargetTls(observedDifferentTls).affectedWorkflows, 1);
+
+const delegated = 'delegated-checkout';
+const delegatedEntry = { id: 'entry:' + delegated, name: 'Delegated checkout' };
+const controlSupport = { id: 'control-support', name: 'Control support' };
+const controlService = { id: 'ledger-control', name: 'Control ledger', ci: { ...returns.ci, owner: controlSupport, support: controlSupport } };
+const delegatedPaths = [entry, controlService].map(to => ({ id: hash({ from: delegatedEntry.id, to: to.id }), from: delegatedEntry, to,
+  sources: ['configured-entry'] }));
+const [affectedPath, controlPath] = delegatedPaths;
+const graphStart = 200_000;
+const discovery = discover();
+discovery.workflows.push({ id: delegated, name: 'Delegated checkout', entry, edges: delegatedPaths });
+trust.discover(target, discovery, start + graphStart);
+const sharedAgent = hash('shared delegated agent');
+const principal = hash('approved checkout principal');
+const controlPrincipal = hash('control checkout principal');
+const delegatedRule = { profile: 'delegated-action', action: 'settle-order', source: 'settlement-verifier', signer: evidenceKeyId(federation.publicKey),
+  issuerSha256: null, audienceSha256: null, retiredCredentialSha256: null, actorSha256: sharedAgent, principalSha256: principal };
+const controlRule = { ...delegatedRule, principalSha256: controlPrincipal };
+const rulesByPath = { [affectedPath.id]: delegatedRule, [controlPath.id]: controlRule };
+const delegatedWorkflow = trust.confirm(target, delegated, 'operator', { snapshot: hash(trust.snapshot(target)),
+  requiredPaths: delegatedPaths.map(item => item.id), successCriterion: 'Settle the delegated order', maxAgeSeconds: 60, decisions: rulesByPath }, start + graphStart);
+const identityImpact = (subject, offset) => {
+  const now = start + offset;
+  const view = graph.view(target, delegated, now);
+  const selected = view.nodes.find(node => node.ref === subject);
+  assert.ok(selected, 'An enrolled identity must be visible before a current receipt is available');
+  const query = graph.report(target, delegated, { revision: view.revision, subject: selected.id, direction: 'consumers', action: 'revoke' }, now);
+  return { query, summary: verifyTrustExport(query.evidence, 'trust-graph-impact', scope, new Map(), now) };
+};
+const initialIdentities = identityImpact(principal, graphStart);
+assert.equal(initialIdentities.summary.workflowDependency.confidence, 'unknown');
+assert.equal(initialIdentities.summary.workflowDependency.owner.id, owner.id);
+assert.ok(initialIdentities.query.gaps.some(gap => gap.source === 'delegated-identities' && gap.path === affectedPath.id));
+assert.ok(!initialIdentities.query.matches.some(match => match.node.ref === controlService.id));
+trust.monitor(target, delegated, 'operator', { version: delegatedWorkflow.version, policy }, start + graphStart);
+function observeDelegation(path, principalSha256, offset) {
+  const binding = { targetSha256: scope.selected.targetSha256, workflow: delegated, version: delegatedWorkflow.version, path: path.id,
+    policy, lane: 'live', operationSha256: hash({ path: path.id, offset }), observedAt: at(offset) };
+  trust.observe(target, delegated, seal({ ...binding, schemaVersion: 1, kind: 'workflow-check', identitySha256: hash('delegated test TLS'),
+    trust: 'accepted', operation: 'passed', detail: 'Connected to the delegated gateway' }, observer.privateKey), start + offset);
+  const { signer, retiredCredentialSha256, ...decision } = rulesByPath[path.id];
+  trust.observeDecision(target, delegated, signDecision({ ...binding, ...decision, principalSha256, purpose: 'operation',
+    result: 'accepted', reason: 'authorized', credentialSha256: hash('grant for ' + principalSha256), eventSha256: hash(binding) },
+  federation.privateKey), start + offset);
+}
+observeDelegation(affectedPath, controlPrincipal, graphStart + 1);
+observeDelegation(controlPath, controlPrincipal, graphStart + 2);
+const misboundIdentities = identityImpact(principal, graphStart + 2);
+assert.equal(misboundIdentities.summary.workflowDependency.confidence, 'unknown');
+const controlIdentities = identityImpact(controlPrincipal, graphStart + 2);
+assert.equal(controlIdentities.query.matches.find(match => match.node.ref === entry.id).confidence, 'unknown');
+assert.equal(controlIdentities.query.matches.find(match => match.node.ref === controlService.id).confidence, 'confirmed');
+assert.ok(controlIdentities.query.matches.some(match => match.node.kind === 'verifier' && match.confidence === 'confirmed' &&
+  match.owner.id === controlSupport.id));
+observeDelegation(affectedPath, principal, graphStart + 3);
+const recoveredIdentities = identityImpact(principal, graphStart + 3);
+assert.equal(recoveredIdentities.summary.workflowDependency.confidence, 'confirmed');
+assert.ok(!recoveredIdentities.query.matches.some(match => match.node.ref === controlService.id));
+const agentImpact = identityImpact(sharedAgent, graphStart + 3);
+assert.ok([entry, controlService].every(service => agentImpact.query.matches.some(match => match.node.ref === service.id && match.confidence === 'confirmed')));
+assert.equal(identityImpact(principal, graphStart + 60_003).summary.workflowDependency.confidence, 'unknown');
+const omittedIdentity = editGraphQuery(recoveredIdentities.query.evidence, edited => {
+  const link = edited.edges.find(edge => edge.to === recoveredIdentities.query.subject.id);
+  link.sources = link.sources.filter(source => source.kind !== 'verifier');
+});
+assert.throws(() => verifyTrustExport(omittedIdentity, 'trust-graph-impact', scope, new Map(), start + graphStart + 3),
+  /Graph omitted a signed delegated identity/);
 if (process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE) {
   const directory = process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE;
   mkdirSync(directory, { recursive: true });

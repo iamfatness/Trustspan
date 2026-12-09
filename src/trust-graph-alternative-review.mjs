@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { digest, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { probeAlgorithms } from './trust-graph.mjs';
+import { delegatedVerifierRef, probeAlgorithms } from './trust-graph.mjs';
 import { httpsProbeAuthority, httpsProbeUrl, matchesRetiredCaControl, pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
@@ -92,7 +92,8 @@ function observedUse(path, check, match) {
   const verification = check.decisions?.find(record => record.purpose === 'operation' && record.status === 'accepted');
   const decision = verification?.decision;
   const service = ['service', 'gateway'].includes(consumer.kind) && consumer.ref === path.to.id;
-  const verifier = consumer.kind === 'verifier' && decision?.source === consumer.ref;
+  const verifier = consumer.kind === 'verifier' && decision &&
+    (decision.source === consumer.ref || decision.profile === 'delegated-action' && delegatedVerifierRef(decision.source, path.id) === consumer.ref);
   const issuer = consumer.kind === 'issuer' && decision?.issuerSha256 === consumer.ref;
   if (consumer.kind === 'service' && consumer.ref === path.from.id && alternative.kind === 'certificate' &&
       alternative.ref === check.transport?.trustAnchorSha256) {
