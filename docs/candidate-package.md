@@ -254,6 +254,12 @@ node test/control/verify-pinned-consumer.mjs /path/to/pinned-consumer-reload.jso
 
 Current pinned-consumer packets also replay the moment issuance evidence expires. The completed local use remains visible while the stale issuance interval becomes Unknown and readiness holds. The reviewer derives separate timings from each consumer's current signed receipts.
 
+The candidate also carries `pinned-cohort-reload.json`. Readiness holds before load, on a signed settlement failure, while a second order is pending, and when the receipts expire. After both synthetic checkout clients load and exercise the replacement pin, the same-order acknowledgment verifies both consumers. An acknowledgment for a different later order holds the review again. The packet retains per-consumer receipt digests and support groups.
+
+```sh
+node test/control/verify-cohort-reload.mjs pinned-cohort-reload.json "$(cat SOURCE_COMMIT)"
+```
+
 The packaged and installed replays use fixture evidence. Use the [consumer review procedure](trust-operations.md#track-what-each-consumer-loaded) to collect the corresponding evidence from an enrolled customer workflow.
 
 ## Verify negotiated TLS transition counts

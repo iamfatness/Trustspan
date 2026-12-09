@@ -15,20 +15,26 @@ import { runtimeConsumerEvents } from '../../src/trust-consumer-collector.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { impactReport } from '../../src/trust-impact.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
+import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 
+const cohortOutcomes = process.argv.includes('--cohort-outcomes');
 const directory = mkdtempSync(join(tmpdir(), 'trustspan-pinned-consumer-'));
 const db = new DatabaseSync(':memory:');
 const servers = [];
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const [coordinator, approver, issuer, distribution, storefront, settlement] = Array.from({ length: 6 }, key);
+const [storefrontProbe, settlementProbe, ledger] = Array.from({ length: 3 }, key);
+const outcomeRule = { assertion: 'order-recorded', source: 'checkout-ledger', provenance: 'application' };
 const target = 'pinned-consumer-fixture';
 const manifest = { schemaVersion: 1, targetId: target, environment: 'loopback-pins', topology: 'operator-runner',
   profile: 'gateway-tls', policySha256: hash('certificate pin rehearsal') };
 const targetSha256 = enrolledTarget(manifest).targetSha256;
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey, trust: {
-  schemaVersion: 1, environment: manifest.environment, targetSha256, evidenceKeys: [issuer, distribution, storefront, settlement].map(pair => pair.publicKey),
+  schemaVersion: 1, environment: manifest.environment, targetSha256,
+  evidenceKeys: [issuer, distribution, storefront, settlement, ...(cohortOutcomes ? [storefrontProbe, settlementProbe, ledger] : [])]
+    .map(pair => pair.publicKey),
   approvalKeys: [approver.publicKey], maxObservationAgeSeconds: 120, maxApprovalAgeSeconds: 120,
 } };
 const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
@@ -62,11 +68,12 @@ function pinnedClient(binding, observer, certificateAuthorities, initialPin) {
   let exercised = null;
   return {
     reload(digest) { loaded = { digest, stateAt: time() }; },
-    checkout(endpoint, path = '/checkout') {
+    checkout(endpoint, path = '/checkout', operationSha256) {
       const expected = loaded.digest;
       return new Promise((resolve, reject) => {
         const check = request(endpoint.origin + path, {
           agent: false, ca: certificateAuthorities, rejectUnauthorized: true, signal: AbortSignal.timeout(3000),
+          ...(operationSha256 && { headers: { 'x-trustspan-operation': operationSha256 } }),
           checkServerIdentity(host, certificate) {
             return checkServerIdentity(host, certificate) ??
               (digest(certificate.raw) !== expected ? new Error('Pinned certificate differs from the peer') : undefined);
@@ -78,7 +85,7 @@ function pinnedClient(binding, observer, certificateAuthorities, initialPin) {
           response.on('error', reject);
           response.on('end', () => {
             if (response.statusCode !== 200 || body !== responseBody) return reject(new Error('Checkout acknowledgment failed'));
-            exercised = { digest: expected, stateAt: time() };
+            exercised = { digest: expected, stateAt: time(), ...(operationSha256 && { operationSha256 }) };
             resolve(body);
           });
         });
@@ -94,6 +101,66 @@ function pinnedClient(binding, observer, certificateAuthorities, initialPin) {
   };
 }
 
+function savePacket(kind, value) {
+  if (!process.env.TRUSTSPAN_PINNED_RELOAD_EVIDENCE) return;
+  const sourceRevision = process.env.GITHUB_SHA;
+  assert.match(sourceRevision, /^[a-f0-9]{40}$/, 'Set GITHUB_SHA to the source revision of the fixture');
+  const evidence = seal({ schemaVersion: 1, kind, evidenceClass: 'fixture', sourceRevision, ...value }, coordinator.privateKey);
+  writeFileSync(process.env.TRUSTSPAN_PINNED_RELOAD_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
+}
+
+async function exerciseCohort({ clients, bindings, replacement, previous, before, beforeImpact, topology, subject }) {
+  const checkedOrder = async (index, order, submitRuntime = true) => {
+    const { targetSha256, workflow, version, path, policy, lane } = bindings[index];
+    const operationSha256 = hash({ order, workflow, path, clock });
+    assert.equal(await clients[index].checkout(replacement, '/checkout', operationSha256), responseBody);
+    if (submitRuntime) clients[index].submit();
+    const operation = { targetSha256, workflow, version, path, policy, lane, operationSha256 };
+    const signer = [storefrontProbe, settlementProbe][index];
+    trust.observe(target, workflowId, seal({ ...operation, schemaVersion: 1, kind: 'workflow-check', observedAt: time(),
+      identitySha256: replacement.fingerprint, trust: 'accepted', operation: 'passed', detail: 'Checkout request accepted' }, signer.privateKey), clock);
+    return operation;
+  };
+  const acknowledge = (operation, result) => trust.observeOutcome(target, workflowId, signWorkflowOutcome({ ...operation, ...outcomeRule,
+    observedAt: time(), eventSha256: hash(operation.operationSha256 + result), result }, ledger.privateKey), clock);
+  const plan = { schemaVersion: 2, workflow: workflowId, version: bindings[0].version, policy, consumer: bindings[0].consumer,
+    previousDigest: previous.fingerprint, replacementDigest: replacement.fingerprint, requireCohortOutcomes: true };
+  const health = () => trust.healthReport(target, workflowId, clock);
+  const snapshot = () => ({ before, beforeImpact, after: trust.consumerReport(target, workflowId, clock).evidence,
+    afterImpact: impactReport(trust, topology, target, subject, clock).evidence, workflowHealth: health() });
+  time();
+  const awaitingReload = snapshot();
+  const stillLoaded = verifyReloadReview(plan, awaitingReload, scope);
+  assert.equal(stillLoaded.consumerReadiness, 'held');
+  assert.equal(stillLoaded.reloadMs, null);
+  assert.ok(stillLoaded.consumerProgress.every(row => row.after.status === 'previous-material-observed'));
+  clients.forEach(client => client.reload(replacement.fingerprint));
+  acknowledge(await checkedOrder(0, 'storefront-order'), 'passed');
+  const first = await checkedOrder(1, 'failed-settlement-order');
+  acknowledge(first, 'failed');
+  const failed = snapshot();
+  const order = await checkedOrder(1, 'pending-settlement-order');
+  const pending = snapshot();
+  acknowledge(order, 'passed');
+  const completed = health();
+  const expiresAt = clock + 120_000;
+  const expiredHealth = trust.healthReport(target, workflowId, expiresAt);
+  const expired = verifyReloadReview(plan, { ...pending, workflowHealth: expiredHealth }, scope, expiresAt);
+  assert.equal(expired.consumerReadiness, 'held');
+  assert.ok(expired.consumerProgress.every(row => row.after.applicationOutcome.status === 'unverified'));
+  acknowledge(await checkedOrder(1, 'different-settlement-order', false), 'passed');
+  const differentOrder = health();
+  const states = [failed, pending, { ...pending, workflowHealth: completed }, { ...pending, workflowHealth: differentOrder }]
+    .map(evidence => verifyReloadReview(plan, evidence, scope));
+  assert.deepEqual(states.map(state => state.consumerReadiness), ['held', 'held', 'verified', 'held']);
+  assert.deepEqual(states.map(state => state.consumerProgress.find(row => row.id === 'settlement-pin').after.applicationOutcome.status),
+    ['failed', 'unverified', 'passed', 'unverified']);
+  assert.equal(states[2].consumerProgress.find(row => row.id === 'settlement-pin').after.applicationOutcome.proof.operationSha256,
+    order.operationSha256);
+  savePacket('pinned-consumer-cohort-reload', { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth });
+  console.log('Verified signed checkout outcomes for both replacement consumers and held on another order.');
+}
+
 try {
   const previous = await endpoint('previous');
   const replacement = await endpoint('replacement');
@@ -104,7 +171,7 @@ try {
     ci: { id, owner: { id, name }, support: { id, name } } });
   const pinned = downstream('settlement', 'Settlement support');
   const external = downstream('external', 'External partner support');
-  const paths = [[edge, entry, 'configured-entry'], [entry, pinned, 'manual'], [entry, external, 'manual']]
+  const paths = [[edge, entry, 'configured-entry'], [entry, pinned, 'manual'], ...(!cohortOutcomes ? [[entry, external, 'manual']] : [])]
     .map(([from, to, source]) => ({ id: hash({ from: from.id, to: to.id }), from, to, sources: [source] }));
   const tracked = (id, path, runtime) => ({ id, path, vantage: null, store: 'certificate-pin', refresh: 'manual',
     declaredDigest: previous.fingerprint, issuer: runtime ? evidenceKeyId(issuer.publicKey) : null,
@@ -112,11 +179,13 @@ try {
   const consumers = [
     tracked('application-pin', paths[0].id, storefront),
     tracked('settlement-pin', paths[1].id, settlement),
-    tracked('external-pin', paths[2].id, null),
+    ...(!cohortOutcomes ? [tracked('external-pin', paths[2].id, null)] : []),
   ];
   const discovery = trust.discover(target, { workflows: [{ id: workflowId, name: 'Checkout', entry, edges: paths }], unmatched: [] }, clock);
   const workflow = trust.confirm(target, workflowId, 'fixture-operator', { snapshot: hash(discovery),
-    requiredPaths: paths.map(path => path.id), successCriterion: responseBody, maxAgeSeconds: 120, consumers }, clock);
+    requiredPaths: paths.map(path => path.id), successCriterion: responseBody, maxAgeSeconds: 120, consumers,
+    ...(cohortOutcomes && { outcomes: Object.fromEntries(paths.map(path => [path.id,
+      { ...outcomeRule, signer: evidenceKeyId(ledger.publicKey) }])) }) }, clock);
   trust.monitor(target, workflowId, 'fixture-operator', { version: workflow.version, policy }, clock);
   const bindings = consumers.slice(0, 2).map(({ id, path }) =>
     ({ targetSha256, workflow: workflowId, version: workflow.version, path, policy, lane: 'live', vantage: null, consumer: id }));
@@ -142,79 +211,81 @@ try {
   const subject = { kind: 'certificate', id: previous.fingerprint };
   const before = trust.consumerReport(target, workflowId, clock).evidence;
   const beforeImpact = impactReport(trust, topology, target, subject, clock).evidence;
-  application.reload(replacement.fingerprint);
-  await assert.rejects(application.checkout(replacement, '/unavailable'), /acknowledgment failed/);
-  application.submit();
-  const awaitingUse = trust.consumerReport(target, workflowId, clock).consumers.find(row => row.rule.id === 'application-pin');
-  assert.equal(awaitingUse.status, 'exercised-different-digest');
-  assert.equal(awaitingUse.stages.exercised.event.digest, previous.fingerprint);
-  assert.equal(await application.checkout(replacement), responseBody);
-  await assert.rejects(partner.checkout(replacement), /Pinned certificate differs/);
-  assert.equal(await partner.checkout(previous), responseBody);
-  application.submit();
-  partner.submit();
+  if (cohortOutcomes) {
+    await exerciseCohort({ clients: [application, partner], bindings, replacement, previous, before, beforeImpact, topology, subject });
+  } else {
+    application.reload(replacement.fingerprint);
+    await assert.rejects(application.checkout(replacement, '/unavailable'), /acknowledgment failed/);
+    application.submit();
+    const awaitingUse = trust.consumerReport(target, workflowId, clock).consumers.find(row => row.rule.id === 'application-pin');
+    assert.equal(awaitingUse.status, 'exercised-different-digest');
+    assert.equal(awaitingUse.stages.exercised.event.digest, previous.fingerprint);
+    assert.equal(await application.checkout(replacement), responseBody);
+    await assert.rejects(partner.checkout(replacement), /Pinned certificate differs/);
+    assert.equal(await partner.checkout(previous), responseBody);
+    application.submit();
+    partner.submit();
 
-  const after = trust.consumerReport(target, workflowId, clock).evidence;
-  const afterImpact = impactReport(trust, topology, target, subject, clock).evidence;
-  const plan = { schemaVersion: 1, workflow: workflowId, version: workflow.version, policy, consumer: consumers[0].id,
-    previousDigest: previous.fingerprint, replacementDigest: replacement.fingerprint };
-  const evidence = { before, after, beforeImpact, afterImpact };
-  const review = verifyReloadReview(plan, evidence, scope);
-  const progress = new Map(review.consumerProgress.map(row => [row.id, row]));
-  assert.equal(review.consumerReadiness, 'held');
-  assert.equal(progress.get('application-pin').after.status, 'replacement-verified');
-  const primary = progress.get('application-pin').after.replacementTiming;
-  assert.deepEqual([primary.distributionMs, primary.reloadMs, primary.firstUseMs], [review.distributionMs, review.reloadMs, review.firstUseMs]);
-  assert.deepEqual(progress.get('settlement-pin').after.previousStages, ['loaded', 'exercised']);
-  assert.equal(progress.get('settlement-pin').after.status, 'previous-material-observed');
-  assert.equal(progress.get('settlement-pin').supportGroup, 'settlement');
-  const pinnedTiming = progress.get('settlement-pin').after.replacementTiming;
-  assert.equal(pinnedTiming.distributionMs, review.distributionMs);
-  assert.deepEqual([pinnedTiming.loadedAt, pinnedTiming.exercisedAt, pinnedTiming.reloadMs, pinnedTiming.firstUseMs], [null, null, null, null]);
-  assert.equal(progress.get('external-pin').after.status, 'runtime-unknown');
-  assert.equal(progress.get('external-pin').after.loaded, null);
-  assert.equal(progress.get('external-pin').after.declaredPrevious, true);
-  assert.ok(Object.values(progress.get('external-pin').after.replacementTiming).every(value => value === null));
-  assert.ok(review.remainingImpact.some(row => row.path === paths[1].id && row.confidence === 'consumer-observed'));
-  assert.ok(review.remainingImpact.some(row => row.path === paths[2].id && row.confidence === 'potential'));
-  const { payload: afterReport } = openSignedEnvelope(after, 'trust-consumer-report', [scope.coordinator]);
-  const { issued } = afterReport.consumers.find(row => row.rule.id === 'application-pin').stages;
-  const expiry = Date.parse(issued.event.observedAt) + afterReport.maxAgeSeconds * 1000;
-  const expiryImpact = impactReport(trust, topology, target, subject, expiry).evidence;
-  const afterExpiry = verifyReloadReview(plan, { ...evidence, afterImpact: expiryImpact }, scope, expiry);
-  const expiredPrimary = afterExpiry.consumerProgress.find(row => row.id === 'application-pin').after;
-  assert.equal(expiredPrimary.status, 'replacement-unverified');
-  assert.equal(expiredPrimary.replacementTiming.issuedAt, null);
-  assert.equal(expiredPrimary.replacementTiming.distributionMs, null);
-  assert.equal(expiredPrimary.replacementTiming.firstUseMs, review.firstUseMs);
-  partner.submit(false);
-  const unavailable = verifyReloadReview(plan, { before, beforeImpact,
-    after: trust.consumerReport(target, workflowId, clock).evidence,
-    afterImpact: impactReport(trust, topology, target, subject, clock).evidence,
-  }, scope);
-  assert.equal(unavailable.consumerProgress.find(row => row.id === 'settlement-pin').after.status, 'runtime-unknown');
-  assert.equal(unavailable.consumerReadiness, 'held');
-  clock += 121_000;
-  confirmDelivery();
-  assert.equal(await application.checkout(replacement), responseBody);
-  application.submit();
-  partner.submit();
-  const staleUse = verifyReloadReview(plan, { before, beforeImpact,
-    after: trust.consumerReport(target, workflowId, clock).evidence,
-    afterImpact: impactReport(trust, topology, target, subject, clock).evidence,
-  }, scope, clock);
-  const lastPin = staleUse.consumerProgress.find(row => row.id === 'settlement-pin').after;
-  assert.deepEqual(lastPin.previousStages, ['loaded']);
-  assert.equal(lastPin.exercised, null);
-  assert.equal(staleUse.consumerReadiness, 'held');
-  if (process.env.TRUSTSPAN_PINNED_RELOAD_EVIDENCE) {
-    const sourceRevision = process.env.GITHUB_SHA;
-    assert.match(sourceRevision, /^[a-f0-9]{40}$/, 'Set GITHUB_SHA to the source revision of the fixture');
-    const report = seal({ schemaVersion: 1, kind: 'pinned-consumer-reload', evidenceClass: 'fixture', sourceRevision,
-      plan, evidence, expiryImpact }, coordinator.privateKey);
-    writeFileSync(process.env.TRUSTSPAN_PINNED_RELOAD_EVIDENCE, JSON.stringify({ verification, evidence: report }, null, 2) + '\n');
+    const after = trust.consumerReport(target, workflowId, clock).evidence;
+    const afterImpact = impactReport(trust, topology, target, subject, clock).evidence;
+    const plan = { schemaVersion: 1, workflow: workflowId, version: workflow.version, policy, consumer: consumers[0].id,
+      previousDigest: previous.fingerprint, replacementDigest: replacement.fingerprint };
+    const evidence = { before, after, beforeImpact, afterImpact };
+    const review = verifyReloadReview(plan, evidence, scope);
+    const progress = new Map(review.consumerProgress.map(row => [row.id, row]));
+    assert.equal(review.consumerReadiness, 'held');
+    assert.equal(progress.get('application-pin').after.status, 'replacement-verified');
+    const primary = progress.get('application-pin').after.replacementTiming;
+    assert.deepEqual([primary.distributionMs, primary.reloadMs, primary.firstUseMs], [review.distributionMs, review.reloadMs, review.firstUseMs]);
+    assert.deepEqual(progress.get('settlement-pin').after.previousStages, ['loaded', 'exercised']);
+    assert.equal(progress.get('settlement-pin').after.status, 'previous-material-observed');
+    assert.equal(progress.get('settlement-pin').supportGroup, 'settlement');
+    const pinnedTiming = progress.get('settlement-pin').after.replacementTiming;
+    assert.equal(pinnedTiming.distributionMs, review.distributionMs);
+    assert.deepEqual([pinnedTiming.loadedAt, pinnedTiming.exercisedAt, pinnedTiming.reloadMs, pinnedTiming.firstUseMs], [null, null, null, null]);
+    assert.equal(progress.get('external-pin').after.status, 'runtime-unknown');
+    assert.equal(progress.get('external-pin').after.loaded, null);
+    assert.equal(progress.get('external-pin').after.declaredPrevious, true);
+    assert.ok(Object.values(progress.get('external-pin').after.replacementTiming).every(value => value === null));
+    assert.ok(review.remainingImpact.some(row => row.path === paths[1].id && row.confidence === 'consumer-observed'));
+    assert.ok(review.remainingImpact.some(row => row.path === paths[2].id && row.confidence === 'potential'));
+    const withoutEnrollment = verifyReloadReview({ ...plan, schemaVersion: 2, requireCohortOutcomes: true },
+      { ...evidence, workflowHealth: trust.healthReport(target, workflowId, clock) }, scope);
+    assert.equal(withoutEnrollment.consumerProgress.find(row => row.id === 'application-pin').after.applicationOutcome.status, 'not-enrolled');
+    assert.equal(withoutEnrollment.consumerReadiness, 'held');
+    const { payload: afterReport } = openSignedEnvelope(after, 'trust-consumer-report', [scope.coordinator]);
+    const { issued } = afterReport.consumers.find(row => row.rule.id === 'application-pin').stages;
+    const expiry = Date.parse(issued.event.observedAt) + afterReport.maxAgeSeconds * 1000;
+    const expiryImpact = impactReport(trust, topology, target, subject, expiry).evidence;
+    const afterExpiry = verifyReloadReview(plan, { ...evidence, afterImpact: expiryImpact }, scope, expiry);
+    const expiredPrimary = afterExpiry.consumerProgress.find(row => row.id === 'application-pin').after;
+    assert.equal(expiredPrimary.status, 'replacement-unverified');
+    assert.equal(expiredPrimary.replacementTiming.issuedAt, null);
+    assert.equal(expiredPrimary.replacementTiming.distributionMs, null);
+    assert.equal(expiredPrimary.replacementTiming.firstUseMs, review.firstUseMs);
+    partner.submit(false);
+    const unavailable = verifyReloadReview(plan, { before, beforeImpact,
+      after: trust.consumerReport(target, workflowId, clock).evidence,
+      afterImpact: impactReport(trust, topology, target, subject, clock).evidence,
+    }, scope);
+    assert.equal(unavailable.consumerProgress.find(row => row.id === 'settlement-pin').after.status, 'runtime-unknown');
+    assert.equal(unavailable.consumerReadiness, 'held');
+    clock += 121_000;
+    confirmDelivery();
+    assert.equal(await application.checkout(replacement), responseBody);
+    application.submit();
+    partner.submit();
+    const staleUse = verifyReloadReview(plan, { before, beforeImpact,
+      after: trust.consumerReport(target, workflowId, clock).evidence,
+      afterImpact: impactReport(trust, topology, target, subject, clock).evidence,
+    }, scope, clock);
+    const lastPin = staleUse.consumerProgress.find(row => row.id === 'settlement-pin').after;
+    assert.deepEqual(lastPin.previousStages, ['loaded']);
+    assert.equal(lastPin.exercised, null);
+    assert.equal(staleUse.consumerReadiness, 'held');
+    savePacket('pinned-consumer-reload', { plan, evidence, expiryImpact });
+    console.log('Verified a pinned client still exercising its previous certificate, fresh replacement use, and an unobserved partner.');
   }
-  console.log('Verified a pinned client still exercising its previous certificate, fresh replacement use, and an unobserved partner.');
 } finally {
   await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
   db.close();
