@@ -544,7 +544,7 @@ vaultRenewal.addEventListener('toggle', () => {
         facts.push(['Evidence cutoff', review.at]);
       } else if (native) {
         const leaf = native.status === 'rollback-verified' ? 'Predecessor verified' : 'Vault-issued leaf verified';
-        facts.push(['Listener', 'NGINX ' + rehearsal.nginxVersion], ['Deployment', nativeStage[native.status]],
+        facts.push(['Listener', native.server], ['Deployment', nativeStage[native.status]],
           ['Certificate served', native.served ? leaf : 'Unknown']);
         for (const check of native.checks) facts.push([check.id,
           { passed: 'Order lookup verified', failed: 'Order lookup held', missing: 'Unknown' }[check.outcome]]);
