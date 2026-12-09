@@ -12,6 +12,7 @@ const maxMinutes = { order: 1440, exception: 15, 'ca-control': 1440 };
 export function orderRequest(plan) {
   return { type: 'order', rollout: plan.id, workflow: plan.workflowId, targetSha256: plan.scope, since: plan.since,
     ...(plan.requireConsumerOutcomes && { requireConsumerOutcomes: true }),
+    ...(plan.consumerReceiptTimingRequired && { consumerReceiptTimingRequired: true }),
     order: plan.waves.map(wave => ({ target: wave.target, ...wave.rotation })) };
 }
 
@@ -41,7 +42,8 @@ export function exceptionRequest(plan, wave, proof) {
   'Only missing, stale, unknown, or lagging consumer evidence can have an emergency exception');
   return { type: 'exception', rollout: plan.id, workflow: plan.workflowId, targetSha256: plan.scope,
     release: wave.id, proposalSha256: wave.proposalSha256, wave: wave.rotation,
-    ...(plan.requireConsumerOutcomes && { requireConsumerOutcomes: true }), exposures };
+    ...(plan.requireConsumerOutcomes && { requireConsumerOutcomes: true }),
+    ...(plan.consumerReceiptTimingRequired && { consumerReceiptTimingRequired: true }), exposures };
 }
 
 function authorization(request, reason, approvedAt, expiresAt) {

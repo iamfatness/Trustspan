@@ -7,6 +7,7 @@ import { openTransitionApproval, rolloutTransitionBlocker, rolloutTransitionWind
 import { transitionReport } from './trust-transitions.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, RotationApprovals, rotationExposures,
   rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
+import { completionReceiptHold } from './trust-wave-hold.mjs';
 
 const parsed = row => row ? JSON.parse(row.document) : null;
 
@@ -149,7 +150,7 @@ export class TrustRollouts {
         policy: input.policy, since: input.since, retiredIdentity: input.retiredIdentity, waves, probeReceiptTimingRequired: true,
         ...(targets && { consumerTargets: targets }),
         ...(input.emergency && { emergency: true }),
-        ...(requireConsumerOutcomes && { requireConsumerOutcomes }),
+        ...(requireConsumerOutcomes && { requireConsumerOutcomes, consumerReceiptTimingRequired: true }),
         ...(requireLatestTransition && { requireLatestTransition, transitionApprovals: {} }),
         ...((scopedWaves || input.emergency) && { dispatchEvidence: true, dispatchApprovalRequired: true }),
         createdAt: new Date(now).toISOString(), actor: principal.id };
@@ -261,7 +262,8 @@ export class TrustRollouts {
       assert.equal(workflow.policy, binding.policy, 'Rollout held: enable the candidate live policy in ' + target);
       if (workflow.monitoringSince > since) since = workflow.monitoringSince;
     }
-    const evidence = { ...this.trust.evaluate(target, workflow, binding.policy, now, since, lane), probeReceiptTimingRequired: true };
+    const evidence = { ...this.trust.evaluate(target, workflow, binding.policy, now, since, lane), probeReceiptTimingRequired: true,
+      ...(plan.requireConsumerOutcomes && { consumerReceiptTimingRequired: true }) };
     const consumerProof = Object.keys(binding.consumerTargets).length ? this.trust.consumers.assess(workflow, scope,
       binding.policy, lane, now, since, binding.consumerTargets, includeEvidence) : null;
     const proof = { target, targetSha256: binding.targetSha256, workflow: plan.workflowId, version: binding.version,
@@ -456,6 +458,7 @@ export class TrustRollouts {
         at: new Date(now).toISOString(), rollout: plan.id, release: wave.id, proposalSha256: wave.proposalSha256,
         position: membership.position, ...(dispatch && { operationId: release.intent.operationId }),
         ...(plan.requireConsumerOutcomes && { requireConsumerOutcomes: true }),
+        ...(plan.consumerReceiptTimingRequired && { consumerReceiptTimingRequired: true }),
         ...(plan.requireLatestTransition && { requireLatestTransition: true }), ...gate },
       this.trust.scope(plan.target).privateKey);
       if (dispatch) {
@@ -597,10 +600,10 @@ export class TrustRollouts {
           if (ready && evidence.state === 'healthy' && (plan.retiredIdentity === null || retired)) status = 'verified';
         }
         const liveProofs = rotationLive ?? waveLive ?? (evidence ? [{ target: plan.target, evidence }] : []);
-        const receiptHold = liveProofs.map(proof => rolloutProbeReceiptHoldReason(proof.target, proof.evidence)).find(Boolean);
+        const receiptHold = completionReceiptHold(liveProofs, target => this.trust.scope(target));
         if (receiptHold) {
           status = 'held';
-          blockedReason = receiptHold;
+          blockedReason = receiptHold.reason;
           retired = false;
         }
       } catch (error) {

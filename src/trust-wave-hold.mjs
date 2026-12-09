@@ -1,5 +1,5 @@
 import { hash } from './release-state.mjs';
-import { consumerOutcome } from './trust-consumers.mjs';
+import { consumerOutcome, consumerOutcomeBlocker } from './trust-consumers.mjs';
 import { rolloutProbeReceiptHoldReason, rotationExposures } from './trust-emergency.mjs';
 import { pathChecks, verifiedPathRetirement } from './trust-vantages.mjs';
 
@@ -38,16 +38,30 @@ export function unresolvedWaveConsumers(proof, binding, requireOutcomes, scope) 
     if (!requireOutcomes) return [];
     const outcome = consumerOutcome(row, proof.evidence, proof, scope);
     return outcome.status === 'passed' ? [] : [{ consumer: id, path, vantage, ...ownership,
-      status: 'application-outcome-unverified', reason: outcome.reason }];
+      status: 'application-outcome-unverified', reason: outcome.reason,
+      ...(outcome.receiptHold && { receiptHold: outcome.receiptHold }) }];
   });
+}
+
+export function completionReceiptHold(proofs, scopeForTarget) {
+  for (const proof of proofs) {
+    const reason = rolloutProbeReceiptHoldReason(proof.target, proof.evidence);
+    if (reason) return { proof, reason, criterion: 'probe-receipt-timing' };
+  }
+  for (const proof of proofs) {
+    if (!proof.evidence?.consumerReceiptTimingRequired) continue;
+    const reason = consumerOutcomeBlocker(proof, scopeForTarget(proof.target), { receiptOnly: true });
+    if (reason) return { proof, reason: proof.target + ' · ' + reason, criterion: 'consumer-outcome' };
+  }
+  return null;
 }
 
 export function measureWaveHold(rollout, waveScopes) {
   const current = rollout.waveEvidenceHold ?? rollout.consumerOutcomeHold;
   const completion = !current && rollout.status === 'held' && rollout.waves.every(wave => wave.status === 'verified') &&
-    (rollout.rotationLive ?? rollout.waveLive)?.find(proof => rolloutProbeReceiptHoldReason(proof.target, proof.evidence) === rollout.blockedReason);
-  if (!current && !completion) return null;
-  const proof = current?.proof ?? completion;
+    completionReceiptHold(rollout.rotationLive ?? rollout.waveLive ?? [], target => waveScopes.get(target));
+  if (!current && (!completion || completion.reason !== rollout.blockedReason)) return null;
+  const proof = current?.proof ?? completion.proof;
   const waiting = rollout.waves.find(wave => current ? wave.id === current.release : wave.target === proof.target);
   const observed = rollout.waves.find(wave => wave.target === proof.target);
   const binding = current?.criterion === 'baseline-live' ? { retiredIdentity: null, consumerTargets: {} } :
@@ -55,7 +69,7 @@ export function measureWaveHold(rollout, waveScopes) {
   return {
     release: waiting.id, destination: waiting.target,
     gate: completion ? 'completion' : rollout.queuedWithdrawal?.release === waiting.id ? 'dispatch' : 'promotion',
-    criterion: completion ? 'probe-receipt-timing' : current.criterion ?? 'consumer-outcome', target: observed.target, lane: proof.lane, at: proof.at,
+    criterion: completion ? completion.criterion : current.criterion ?? 'consumer-outcome', target: observed.target, lane: proof.lane, at: proof.at,
     reason: rollout.blockedReason, proofSha256: hash(proof), pairs: measureWavePaths(proof, binding),
     unresolvedConsumers: unresolvedWaveConsumers(proof, binding, rollout.requireConsumerOutcomes, waveScopes.get(observed.target)),
   };
