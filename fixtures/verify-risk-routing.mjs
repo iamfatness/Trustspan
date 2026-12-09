@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { validateCoordinatorBuild } from '../src/coordinator-build.mjs';
 import { openSignedEnvelope } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { verifyRiskNotification } from '../src/trust-risk-evidence.mjs';
 
-const [directory, source, requirement, ...extra] = process.argv.slice(2);
-assert.ok(directory && !extra.length && (requirement === undefined || requirement === '--require-dispatch-evidence'),
-  'Usage: node fixtures/verify-risk-routing.mjs evidence-directory [source-commit] [--require-dispatch-evidence]');
+const [directory, source, ...requirements] = process.argv.slice(2);
+assert.ok(directory && requirements.every(flag => ['--require-dispatch-evidence', '--require-probe-receipts'].includes(flag)),
+  'Usage: node fixtures/verify-risk-routing.mjs evidence-directory [source-commit] [--require-dispatch-evidence] [--require-probe-receipts]');
 const read = name => JSON.parse(readFileSync(join(directory, name + '.json'), 'utf8'));
 const scope = verificationScope(read('verification'));
 
@@ -39,7 +39,7 @@ const expired = checkpoint('expired-match-held', 'held', undefined, 'fresh-match
 const retryEvidence = read('retry-delivered');
 const { payload: retry } = openSignedEnvelope(retryEvidence, 'trust-risk-notification', [scope.coordinator]);
 const hasDispatch = Boolean(retry.delivery.dispatchProofs);
-if (requirement) assert.ok(hasDispatch, 'Current advisory fixtures require signed dispatch evidence');
+if (requirements.includes('--require-dispatch-evidence')) assert.ok(hasDispatch, 'Current advisory fixtures require signed dispatch evidence');
 const retryRoutes = hasDispatch ? [['gateway', 'delivered'], ['shared-review', 'delivered']] : [['gateway', 'delivered']];
 const recovered = checkpoint('retry-delivered', 'delivered', retryRoutes);
 assert.equal(pending.notification, delivered.notification);
@@ -62,5 +62,23 @@ if (hasDispatch) {
   const [first, last] = recovered.delivery.dispatches.sort((a, b) => a.at.localeCompare(b.at));
   assert.ok(expired.delivery.hold.at < first.matches[0].observedAt && first.at < last.matches[0].observedAt);
 }
+const hasReceiptHold = existsSync(join(directory, 'unknown-receipt-held.json'));
+if (requirements.includes('--require-probe-receipts')) assert.ok(hasReceiptHold, 'Current advisory fixtures require the signed receipt hold');
+if (hasReceiptHold) {
+  const unknown = checkpoint('unknown-receipt-held', 'held', undefined, 'fresh-match-required');
+  assert.equal(unknown.notification, recovered.notification);
+  assert.equal(unknown.approvalProbeReceiptsVerified, true);
+  assert.equal(unknown.delivery.hold.probeReceiptsChecked, true);
+  const [gap] = unknown.delivery.hold.receiptGaps;
+  assert.equal(unknown.delivery.hold.receiptGaps.length, 1);
+  assert.equal(gap.path, recovered.matches[0].path);
+  assert.equal(gap.owner.id, 'gateway');
+  assert.equal(gap.algorithm, 'RSA');
+  assert.equal(gap.probeReceiptStatus, 'unknown');
+  assert.equal(gap.probeReceivedAt, null);
+  assert.ok(unknown.delivery.hold.at < expired.delivery.hold.at);
+  assert.ok(recovered.delivery.dispatches.every(item => item.probeReceiptsVerified && item.matches.every(check =>
+    check.probeReceiptStatus === 'verified' && check.probeReceivedAt > unknown.delivery.hold.at && check.probeReceivedAt <= item.at)));
+}
 console.log(JSON.stringify({ evidenceClass: 'fixture', formerRouteHeld: true, rerouteVerified: true, expiredMatchHeld: true, retryVerified: true,
-  ...(hasDispatch && { dispatchEvidenceVerified: true }) }));
+  ...(hasDispatch && { dispatchEvidenceVerified: true }), ...(hasReceiptHold && { unknownReceiptHoldVerified: true }) }));

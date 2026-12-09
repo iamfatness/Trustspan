@@ -335,9 +335,38 @@ try {
   assert.equal(verifyRiskNotification(reroutedProof, scope, now + 26).status, 'delivered');
 
   trust.monitor(targetId, revised.id, operator.id, { version: revised.version, policy: otherPolicy }, now + 27);
-  observe(revised, legacyTransport, otherPolicy, now + 28);
-  const delayed = risk.notify(targetId, operator.id, request, now + 29);
-  const expired = now + 28 + revised.maxAgeSeconds * 1000;
+  function retainWithReceipt(at, receivedAt) {
+    observe(revised, legacyTransport, otherPolicy, at);
+    assert.equal(store.db.prepare('UPDATE trust_checks SET received_at=? WHERE scope=? AND workflow=? AND version=? AND path=? AND observed_at=?')
+      .run(receivedAt, scope.selected.targetSha256, revised.id, revised.version, revised.paths[0].id, date(at)).changes, 1);
+  }
+  retainWithReceipt(now + 28, date(now + 26));
+  const early = risk.report(targetId, actionable.advisory.id, 0, now + 29).results.find(row => row.workflow === revised.id);
+  assert.equal(early.canNotify, false);
+  assert.equal(early.checks[0].probeReceiptStatus, 'outside-window');
+  retainWithReceipt(now + 29, null);
+  const unknown = risk.report(targetId, actionable.advisory.id, 0, now + 29).results.find(row => row.workflow === revised.id);
+  assert.equal(unknown.canNotify, false);
+  assert.deepEqual(unknown.recipients, []);
+  assert.equal(unknown.checks[0].state, 'coverage-gap');
+  assert.equal(unknown.checks[0].probeReceiptStatus, 'unknown');
+  assert.throws(() => risk.notify(targetId, operator.id, request, now + 29), /fresh signed match/);
+
+  observe(revised, legacyTransport, otherPolicy, now + 30);
+  const delayed = risk.notify(targetId, operator.id, request, now + 31);
+  retainWithReceipt(now + 32, null);
+  await trust.deliver(targetId, nextRoutes, send, now + 33);
+  assert.ok(!attempts.some(({ event }) => event.id === delayed.id));
+  const unknownReceiptProof = risk.notificationEvidence(targetId, delayed.id, now + 33);
+  const receiptHold = verifyRiskNotification(unknownReceiptProof, scope, now + 33);
+  assert.equal(receiptHold.status, 'held');
+  assert.equal(receiptHold.delivery.hold.reason, 'fresh-match-required');
+  assert.equal(receiptHold.delivery.hold.probeReceiptsChecked, true);
+  assert.equal(receiptHold.delivery.hold.receiptGaps[0].probeReceiptStatus, 'unknown');
+  assert.equal(receiptHold.delivery.hold.receiptGaps[0].probeReceivedAt, null);
+
+  observe(revised, legacyTransport, otherPolicy, now + 34);
+  const expired = now + 34 + revised.maxAgeSeconds * 1000;
   await trust.deliver(targetId, nextRoutes, send, expired);
   assert.deepEqual(attempts.filter(({ event }) => event.kind === 'trust-risk-recommendation')
     .map(({ event }) => event.id), [rerouted.id]);
@@ -371,7 +400,22 @@ try {
   assert.equal(retried.delivery.acceptedDestinations.find(row => row.route === 'shared-review').group, null);
   assert.deepEqual(retried.delivery.dispatches.map(item => item.at).sort(), [date(retry), date(settledAt)]);
   assert.deepEqual(retried.delivery.dispatches.map(item => item.matches[0].observedAt).sort(), [date(retry - 1), date(settledAt - 1)]);
+  assert.equal(retried.approvalProbeReceiptsVerified, true);
+  assert.ok(retried.delivery.dispatches.every(item => item.probeReceiptsVerified &&
+    item.matches.every(check => check.probeReceiptStatus === 'verified')));
   assert.deepEqual(risk.notify(targetId, operator.id, request, settledAt), delayed);
+  const { payload: receiptMissing } = openSignedEnvelope(retryProof, 'trust-risk-notification', [scope.coordinator]);
+  const missingReceipt = receiptMissing.delivery.acceptedDestinations[0];
+  const { payload: receiptMissingHealth } = openSignedEnvelope(receiptMissing.delivery.dispatchProofs[missingReceipt.dispatchSha256],
+    'workflow-health', [scope.coordinator]);
+  receiptMissingHealth.paths[0].probeReceivedAt = null;
+  const unverifiableDispatch = seal(receiptMissingHealth, coordinator.privateKey);
+  delete receiptMissing.delivery.dispatchProofs[missingReceipt.dispatchSha256];
+  missingReceipt.dispatchSha256 = hash(unverifiableDispatch);
+  receiptMissing.delivery.dispatchProofs[missingReceipt.dispatchSha256] = unverifiableDispatch;
+  assert.throws(() => verifyRiskNotification(seal(receiptMissing, coordinator.privateKey), scope, settledAt),
+    /dispatch requires a fresh match/);
+
   const { payload: alteredRetry } = openSignedEnvelope(retryProof, 'trust-risk-notification', [scope.coordinator]);
   const { payload: expiredExport } = openSignedEnvelope(expiredProof, 'trust-risk-notification', [scope.coordinator]);
   const { payload: staleHealth } = openSignedEnvelope(expiredExport.delivery.hold.workflowHealth, 'workflow-health', [scope.coordinator]);
@@ -405,7 +449,7 @@ try {
     mkdirSync(output, { recursive: true });
     for (const [name, document] of Object.entries({ 'pending.json': queuedProof, 'delivered.json': deliveredProof,
       'former-route-held.json': formerRouteProof, 'rerouted.json': reroutedProof, 'expired-match-held.json': expiredProof,
-      'retry-partial.json': partialProof,
+      'unknown-receipt-held.json': unknownReceiptProof, 'retry-partial.json': partialProof,
       'retry-delivered.json': retryProof, 'verification.json': verification })) {
       writeFileSync(join(output, name), JSON.stringify(document, null, 2) + '\n');
     }

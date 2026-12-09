@@ -126,7 +126,9 @@ function businessImpact(value) {
   return { criticality: criticality || 'Unassigned', weight };
 }
 
-export function advisoryChecks(paths, selectors, now, maxAgeSeconds, requiredLocations) {
+export function advisoryChecks(paths, selectors, now, maxAgeSeconds, requiredLocations, receiptWindowStart) {
+  const checkReceipts = receiptWindowStart !== undefined;
+  const at = new Date(now).toISOString();
   const checks = [];
   const owners = new Map();
   for (const path of paths) {
@@ -134,20 +136,26 @@ export function advisoryChecks(paths, selectors, now, maxAgeSeconds, requiredLoc
       const algorithms = values(observation.evidence ? observation : null);
       const location = requiredLocations?.[path.path.id]?.find(item => item.id === observation.vantage);
       const fresh = Date.parse(observation.observedAt) + maxAgeSeconds * 1000 > now && observation.trust === 'accepted';
+      const probeReceivedAt = observation.probeReceivedAt ?? null;
+      const probeReceiptStatus = !observation.evidence ? 'missing' : !probeReceivedAt ? 'unknown' :
+        probeReceivedAt >= receiptWindowStart && probeReceivedAt <= at ? 'verified' : 'outside-window';
+      const receiptGap = checkReceipts && ['unknown', 'outside-window'].includes(probeReceiptStatus);
       for (const selector of selectors) {
         if (selector.purpose === sshKeyExchangePurpose && location?.endpoint?.operation !== sshOperation) continue;
         const value = algorithms[selector.purpose] ?? null;
         const selection = algorithmFor(selector.purpose, value);
         const matched = outcome(selection, selector);
-        if (fresh && matched === 'other') continue;
-        const state = matched === 'match' ? (fresh ? 'observed' : 'stale') : 'coverage-gap';
+        if (fresh && matched === 'other' && !receiptGap) continue;
+        const state = receiptGap || matched !== 'match' ? 'coverage-gap' : fresh ? 'observed' : 'stale';
         if (state === 'observed' && path.owner?.id) owners.set(path.owner.id, path.owner);
         checks.push({ path: path.path.id, from: path.path.from.name, to: path.path.to.name, location: observation.vantage ?? null,
           purpose: selector.purpose, algorithm: selector.algorithm,
           parameter: matchesAlgorithm(selection, selector.algorithm) ? selection.parameter : null,
-          state, detail: matched === 'missing-parameters' ? 'Parameter unverified' :
+          state, detail: receiptGap ? (probeReceiptStatus === 'unknown' ? 'Probe receipt time unknown' : 'Probe received outside the monitoring window') :
+            matched === 'missing-parameters' ? 'Parameter unverified' :
             state === 'coverage-gap' ? 'Fresh purpose-specific observation unavailable' : value,
-          observedAt: observation.observedAt ?? null, evidenceSha256: observation.evidence ? hash(observation.evidence) : null,
+          observedAt: observation.observedAt ?? null, ...(checkReceipts && { probeReceivedAt, probeReceiptStatus }),
+          evidenceSha256: observation.evidence ? hash(observation.evidence) : null,
           owner: path.owner ?? null });
       }
     }
@@ -168,12 +176,12 @@ export function riskDeliveryHold(trust, target, event, now) {
     return { reason: 'workflow-changed', workflowHealth: null };
   }
   const hold = reason => ({ reason, workflowHealth: workflow.policy && workflow.monitoringSince ?
-    trust.healthReport(target, workflow.id, now) : null });
+    trust.healthReport(target, workflow.id, now, { advisoryReceiptTiming: true }) : null });
   if (workflow.version !== event.workflowRevision || workflow.policy !== event.policy || workflow.monitoringSince !== event.monitoringSince) {
     return hold('workflow-changed');
   }
   const health = trust.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
-  const { recipients } = advisoryChecks(health.paths, event.advisory.selectors, now, workflow.maxAgeSeconds, health.requiredLocations);
+  const { recipients } = advisoryChecks(health.paths, event.advisory.selectors, now, workflow.maxAgeSeconds, health.requiredLocations, workflow.monitoringSince);
   if (!recipients.length) return hold('fresh-match-required');
   const expected = riskNotificationId(trust.scope(target).selected.targetSha256, hash(event.advisory),
     workflow.id, workflow.version, workflow.policy, workflow.monitoringSince, recipients);
@@ -219,7 +227,7 @@ export class RiskRecommendations {
     const { advisory } = record;
     const impact = businessImpact(workflow.entry.ci.criticality);
     const health = this.trust.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
-    const { checks, recipients } = advisoryChecks(health.paths, advisory.selectors, now, workflow.maxAgeSeconds, health.requiredLocations);
+    const { checks, recipients } = advisoryChecks(health.paths, advisory.selectors, now, workflow.maxAgeSeconds, health.requiredLocations, workflow.monitoringSince);
     const declarations = [];
     for (const edge of this.graph.settings(target, workflow.id).declared) {
       if (edge.relation !== 'uses-algorithm' || edge.to.kind !== 'algorithm') continue;
@@ -324,7 +332,7 @@ export class RiskRecommendations {
         ...binding,
         findings: recommendation.checks.filter(row => row.state === 'observed').map(row => ({ from: row.from, to: row.to,
           ...(row.location && { vantage: row.location }), status: row.algorithm + (row.parameter ? '-' + row.parameter : ''), detail: recommendation.action })) };
-      const workflowHealth = this.trust.healthReport(target, workflow.id, now);
+      const workflowHealth = this.trust.healthReport(target, workflow.id, now, { advisoryReceiptTiming: true });
       this.db.prepare('INSERT INTO trust_risk_decisions VALUES (?,?,?)').run(scope, id, JSON.stringify({ ...decision, workflowHealth }));
       this.db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
         .run(id, scope, now, JSON.stringify(event));
