@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { checkStream } from './trust-vantages.mjs';
+import { checkStream, pathChecks } from './trust-vantages.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 
 const stages = ['issued', 'distributed', 'loaded', 'exercised'];
@@ -60,6 +60,45 @@ export function currentConsumerStage(row, stage, context) {
   const age = context.maxAgeSeconds * 1000;
   if (event.observedAt < context.since || Date.parse(event.observedAt) + age <= at) return false;
   return stage === 'loaded' || (event.stateAt >= context.since && Date.parse(event.stateAt) + age > at);
+}
+
+export function consumerOutcome(row, health, context, scope) {
+  const { loaded, exercised } = row.stages;
+  const { path, vantage, issuer, distribution, runtime } = row.rule;
+  const unverified = reason => ({ status: 'unverified', reason });
+  if (!['loaded', 'exercised'].every(stage => currentConsumerStage(row, stage, context))) {
+    return unverified('The replacement load and use evidence is stale at workflow verification');
+  }
+  const { operationSha256 } = exercised.event;
+  if (!operationSha256) return unverified('The replacement use receipt requires a signed operation reference');
+  const required = health.paths.find(item => item.path.id === path);
+  const check = required && pathChecks(required).find(item => (item.vantage ?? null) === vantage);
+  const { outcome } = check ?? {};
+  if (check?.operationSha256 !== operationSha256) return unverified('The signed workflow check refers to a different operation');
+  if (!check.evidence || check.trust !== 'accepted' || !(check.expiresAt > context.at) || outcome?.provenance !== 'application' ||
+      !outcome.evidence || !(outcome.expiresAt > context.at) || outcome.observedAt < loaded.event.stateAt ||
+      !['passed', 'failed'].includes(outcome.status) || (outcome.status === 'passed' && check.status !== 'healthy')) {
+    return unverified('The same operation requires a fresh passing signed application outcome under the replacement');
+  }
+  const { signer: probeSigner } = openSignedEnvelope(check.evidence, 'workflow-check', scope.trust.evidenceKeys);
+  const { signer: outcomeSigner } = openSignedEnvelope(outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
+  const consumerSigners = [issuer, distribution, runtime];
+  if (consumerSigners.includes(probeSigner) || consumerSigners.includes(outcomeSigner)) {
+    return unverified('Application and probe evidence require signers separate from the enrolled consumer evidence keys');
+  }
+  const proof = { operationSha256, assertion: outcome.assertion, observedAt: outcome.observedAt,
+    probeSha256: hash(check.evidence), outcomeSha256: hash(outcome.evidence), ...(exercised.evidence && { useSha256: hash(exercised.evidence) }) };
+  return { status: outcome.status, proof,
+    ...(outcome.status === 'failed' && { reason: 'The signed application outcome failed under the replacement' }) };
+}
+
+export function consumerOutcomeBlocker(proof, scope) {
+  for (const row of proof.consumerProof ?? []) {
+    if (row.status !== 'ready') continue;
+    const outcome = consumerOutcome(row, proof.evidence, proof, scope);
+    if (outcome.status !== 'passed') return row.rule.id + ' · ' + outcome.reason;
+  }
+  return null;
 }
 
 export function consumerAssociation(row, digest, context, kind = 'consumer-digest') {

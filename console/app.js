@@ -1625,6 +1625,8 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
   }
   const form = put(details, 'form', '', 'trust-form');
   const since = field(form, emergency ? 'Shadow checks started' : 'Rollout rehearsal started', 'datetime-local');
+  const requireConsumerOutcomes = field(form, 'Require signed application outcomes for consumer use', 'checkbox');
+  requireConsumerOutcomes.required = false;
   let plannedPolicy;
   let plannedRetirement;
   if (!emergency) {
@@ -1644,7 +1646,7 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
   function updateRequiredDigests() {
     if (emergency) return;
     const inputs = replacementInputs();
-    const required = Boolean(plannedRetirement.value || inputs.some(input => input.value));
+    const required = Boolean(requireConsumerOutcomes.checked || plannedRetirement.value || inputs.some(input => input.value));
     for (const input of inputs) input.required = required;
   }
   function updateOptions() {
@@ -1698,12 +1700,14 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
   append(true);
   add.addEventListener('click', () => append(false));
   plannedRetirement?.addEventListener('input', updateRequiredDigests);
+  requireConsumerOutcomes.addEventListener('change', updateRequiredDigests);
   trustAction(form, emergency ? 'Create emergency rotation' : 'Create gated rollout', credential => {
     if (emergency && configured.size < 2) { add.focus(); throw new Error('Add at least one more release wave.'); }
     const order = [...configured.values()];
     const replacements = row => Object.fromEntries(row.replacements.map(([id, input]) => [id, input.value.trim()]));
     const input = { version: context.workflow.version, since: new Date(since.value).toISOString(),
-      waves: order.map(({ wave }) => wave.release.releaseId) };
+      waves: order.map(({ wave }) => wave.release.releaseId),
+      ...(requireConsumerOutcomes.checked && { requireConsumerOutcomes: true }) };
     if (emergency) {
       input.emergency = order.map(row => ({
         version: row.wave.workflow.version, policy: row.policy.value.trim(), retiredIdentity: row.retired.value.trim(),
@@ -2025,6 +2029,7 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
   for (const rollout of rollouts) {
     const card = put(listRollouts, 'article', '', 'details trust-workflow');
     put(card, 'h3', rollout.workflowId + (rollout.emergency ? ' · Emergency rotation · ' : ' · ') + label(rollout.status));
+    if (rollout.requireConsumerOutcomes) put(card, 'p', 'Signed application outcomes required for consumer use', 'meta');
     if (rollout.blockedReason) put(card, 'p', rollout.blockedReason, 'meta');
     for (const consumer of rollout.consumerReadiness ?? []) paintConsumer(card, consumer);
     const waves = put(card, 'ol', '');

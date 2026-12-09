@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { replay, verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
+import { consumerOutcome } from './trust-consumers.mjs';
 import { compliantRotationLive } from './trust-emergency.mjs';
 import { pathChecks, verifiedRetirement } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
@@ -35,9 +36,13 @@ function measureWave(rollout, wave, index, scope, waveScope) {
   })) ?? null;
   const unresolvedConsumers = Object.keys(rotation.consumerTargets).map(consumer => {
     const row = proof?.consumerProof?.find(item => item.rule.id === consumer);
+    if (rollout.requireConsumerOutcomes && row?.status === 'ready') {
+      const outcome = consumerOutcome(row, proof.evidence, proof, waveScope);
+      if (outcome.status !== 'passed') return { consumer, status: 'application-outcome-unverified', reason: outcome.reason };
+    }
     return { consumer, status: row?.status ?? 'awaiting-live-evidence' };
   }).filter(row => row.status !== 'ready');
-  const verified = Boolean(proof && compliantRotationLive(proof, rotation.retiredIdentity));
+  const verified = Boolean(proof && compliantRotationLive(proof, rotation.retiredIdentity) && !unresolvedConsumers.length);
   const verifiedAt = verified ? proof.at : null;
   const latestRequiredObservationAt = verified ? latestTime([
     ...pairs.map(pair => pair.requiredEvidenceAt),

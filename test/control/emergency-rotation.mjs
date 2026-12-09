@@ -13,6 +13,7 @@ import { signRotationAuthorization } from '../../src/trust-emergency.mjs';
 import { inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
 import { TrustGraph } from '../../src/trust-graph.mjs';
 import { impactReport } from '../../src/trust-impact.mjs';
+import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { TrustRollouts } from '../../src/trust-rollouts.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
@@ -25,6 +26,7 @@ const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: '
   publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const fixture = ['east', 'west'].map(environment => {
   const observer = key();
+  const application = key();
   const reviewer = key();
   const coordinator = key();
   const issuer = key();
@@ -35,9 +37,9 @@ const fixture = ['east', 'west'].map(environment => {
     policySha256: hash(environment) };
   const config = { manifest, mode: 'deploy', deploymentBinding: hash('fixture ' + environment), coordinatorKey: coordinator.publicKey,
     trust: { schemaVersion: 1, environment, targetSha256: target(manifest).targetSha256,
-      evidenceKeys: [observer, issuer, delivery, runtime].map(pair => pair.publicKey), approvalKeys: [reviewer.publicKey],
+      evidenceKeys: [observer, application, issuer, delivery, runtime].map(pair => pair.publicKey), approvalKeys: [reviewer.publicKey],
       maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 120 } };
-  return { id, config, scope: { ...verificationScope(config), privateKey: coordinator.privateKey }, reviewer, observer, issuer, delivery, runtime,
+  return { id, config, scope: { ...verificationScope(config), privateKey: coordinator.privateKey }, reviewer, observer, application, issuer, delivery, runtime,
     policy: hash(id + ' candidate policy'), retired: hash(id + ' old certificate'), replacement: hash(id + ' replacement bundle') };
 });
 const [east, west] = fixture;
@@ -69,7 +71,7 @@ function measurementFor(ctx, phase, revision) {
 function submit(ctx, action, data, id = ctx.release, actor = operator.id) {
   return store.append({ id, target: ctx.id, actor, action, data, now, idempotency: hash(nonce()) });
 }
-function prepare(ctx, names) {
+function prepare(ctx, names, applicationOutcome = false) {
   const from = { id: 'entry:checkout', name: 'Checkout client in ' + ctx.id };
   const owner = { id: 'platform', name: 'Checkout operations' };
   const to = { id: ctx.id + '-api', name: 'Checkout API', ci: { id: ctx.id + '-ci', owner, support: owner } };
@@ -80,8 +82,11 @@ function prepare(ctx, names) {
   const consumers = names.map(id => ({ id, path: ctx.path, vantage: null, store: id === 'pinned-verifier' ? 'certificate-pin' : 'static-bundle',
     refresh: id === 'west-runtime' ? 'automatic' : 'manual', issuer: evidenceKeyId(ctx.issuer.publicKey),
     distribution: evidenceKeyId(ctx.delivery.publicKey), runtime: evidenceKeyId(ctx.runtime.publicKey) }));
+  ctx.outcome = applicationOutcome ? { assertion: 'settlement-recorded', source: 'checkout-ledger',
+    provenance: 'application', signer: evidenceKeyId(ctx.application.publicKey) } : null;
   ctx.workflow = trust.confirm(ctx.id, 'checkout', operator.id, { snapshot: hash(snapshot), requiredPaths: [ctx.path],
-    successCriterion: 'Authorize and settle a payment', maxAgeSeconds: 60, consumers }, now);
+    successCriterion: 'Authorize and settle a payment', maxAgeSeconds: 60, consumers,
+    ...(ctx.outcome && { outcomes: { [ctx.path]: ctx.outcome } }) }, now);
   trust.monitor(ctx.id, 'checkout', operator.id, { version: ctx.workflow.version, policy: ctx.policy }, now);
   prepareRelease(ctx);
 }
@@ -93,25 +98,42 @@ function prepareRelease(ctx) {
   submit(ctx, 'approve', { baselineApproval: seal(approvalFor(baseline, ctx.scope.selected, ctx.scope.trust, now), ctx.reviewer.privateKey),
     approval: seal(approvalRequest(state, at()), ctx.reviewer.privateKey) }, ctx.release, approver.id);
 }
-function probe(ctx, lane, outcome = 'rejected', group = 'X25519MLKEM768') {
+function probe(ctx, lane, outcome = 'rejected', group = 'X25519MLKEM768', operationSha256) {
   now++;
   return trust.observe(ctx.id, 'checkout', seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: ctx.scope.selected.targetSha256,
     workflow: 'checkout', version: ctx.workflow.version, policy: ctx.policy, path: ctx.path, lane, observedAt: at(),
     identitySha256: group === 'X25519' ? ctx.retired : hash(ctx.id + ' replacement certificate'), trust: 'accepted', operation: 'passed',
-    detail: 'Checkout synthetic result', retirement: { identitySha256: ctx.retired, outcome },
+    ...(operationSha256 && { operationSha256 }), detail: 'Checkout synthetic result', retirement: { identitySha256: ctx.retired, outcome },
     transport: { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: group,
       publicKeyAlgorithm: 'rsa', rsaBits: 2048, curve: null, signatureOid: '1.2.840.113549.1.1.11' } }, ctx.observer.privateKey), now);
 }
-function stages(ctx, lane, consumer, effective = ctx.replacement) {
+function stages(ctx, lane, consumer, effective = ctx.replacement, operationSha256) {
   for (const [stage, digest, signer] of [['issued', ctx.replacement, ctx.issuer], ['distributed', ctx.replacement, ctx.delivery],
     ['loaded', effective, ctx.runtime], ['exercised', effective, ctx.runtime]]) {
     if (stage === 'exercised' && effective === null) continue;
     now++;
     trust.observeConsumer(ctx.id, 'checkout', signConsumerEvidence({ targetSha256: ctx.scope.selected.targetSha256,
       workflow: 'checkout', version: ctx.workflow.version, policy: ctx.policy, path: ctx.path, lane, vantage: null,
-      consumer, stage, digest, observedAt: at(), stateAt: digest ? at() : null, validUntil: null }, signer.privateKey), now);
+      consumer, stage, digest, observedAt: at(), stateAt: digest ? at() : null, validUntil: null,
+      ...(stage === 'exercised' && operationSha256 && { operationSha256 }) }, signer.privateKey), now);
   }
 }
+function checkout(ctx, lane, { correlate = true, retirement = 'rejected', group = 'X25519MLKEM768', result = 'passed' } = {}) {
+  const operationSha256 = hash({ lane, at: at(), target: ctx.id });
+  if (correlate) {
+    for (const consumer of ctx.names) stages(ctx, lane, consumer, ctx.replacement, operationSha256);
+  }
+  probe(ctx, lane, retirement, group, operationSha256);
+  if (result) {
+    const { assertion, source, provenance } = ctx.outcome;
+    now++;
+    trust.observeOutcome(ctx.id, 'checkout', signWorkflowOutcome({ targetSha256: ctx.scope.selected.targetSha256,
+      workflow: 'checkout', version: ctx.workflow.version, path: ctx.path, policy: ctx.policy, lane,
+      assertion, source, provenance, operationSha256, eventSha256: hash({ operationSha256, result }),
+      observedAt: at(), result }, ctx.application.privateKey), now);
+  }
+}
+
 function authorize(request, reason, duration) {
   return signRotationAuthorization(request, reason, at(), at(duration), east.reviewer.privateKey);
 }
@@ -128,10 +150,27 @@ function apply(ctx) {
   assert.equal(submit(ctx, 'complete', {}).status, 'verified');
 }
 
+function verifySingleTargetRollout() {
+  const ctx = east;
+  prepareRelease(ctx);
+  const single = rollouts.create(ctx.id, 'checkout', operator, { version: ctx.workflow.version, policy: ctx.policy,
+    since: at(), waves: [ctx.release], retiredIdentity: null, requireConsumerOutcomes: true,
+    consumerTargets: Object.fromEntries(ctx.names.map(name => [name, ctx.replacement])) }, now);
+  checkout(ctx, 'rehearsal');
+  submit(ctx, 'promote', {});
+  apply(ctx);
+  checkout(ctx, 'live');
+  rollouts.complete(single.id, operator, now);
+  const document = rollouts.export(single.id, operator, now);
+  const verified = verifyTrustExport(document, 'trust-rollout', ctx.scope, new Map([[ctx.id, ctx.scope]]), now);
+  assert.equal(verified.waveTargetsVerified, 1);
+  assert.equal(verified.waveDispatchesVerified, 1);
+}
+
 try {
-  prepare(east, ['pinned-verifier', 'reload-process', 'partner-bundle']);
-  prepare(west, ['west-runtime']);
-  for (const ctx of fixture) probe(ctx, 'live', 'unverified', 'X25519');
+  prepare(east, ['pinned-verifier', 'reload-process', 'partner-bundle'], true);
+  prepare(west, ['west-runtime'], true);
+  for (const ctx of fixture) checkout(ctx, 'live', { correlate: false, retirement: 'unverified', group: 'X25519' });
   const externalPartner = { kind: 'partner', ref: 'checkout-settlement-partner', name: 'External settlement partner' };
   graph.configure(east.id, 'checkout', operator.id, { version: east.workflow.version, revision: null, sources: [], declared: [
     { from: { kind: 'service', ref: east.id + '-api', name: 'Checkout API' }, to: externalPartner, relation: 'calls' },
@@ -142,11 +181,16 @@ try {
   const before = fixture.map(ctx => ({ target: ctx.id, cbom: cbomFor(ctx, now),
     impact: impactReport(trust, topology, ctx.id, { kind: 'certificate', id: ctx.retired }, now).evidence }));
   const plan = rollouts.create(east.id, 'checkout', operator, { version: east.workflow.version, policy: east.policy, since: at(),
-    waves: fixture.map(ctx => ctx.release), retiredIdentity: east.retired, emergency: fixture.map(ctx => ({ version: ctx.workflow.version,
+    waves: fixture.map(ctx => ctx.release), retiredIdentity: east.retired, requireConsumerOutcomes: true, emergency: fixture.map(ctx => ({ version: ctx.workflow.version,
       policy: ctx.policy, retiredIdentity: ctx.retired, consumerTargets: Object.fromEntries(ctx.names.map(name => [name, ctx.replacement])) })) }, now);
   const scopes = new Map(fixture.map(ctx => [ctx.id, ctx.scope]));
   assert.throws(() => submit(east, 'promote', {}), /independent, current emergency order/);
   const order = rollouts.rotationRequest(plan.id, approver, 'order', now);
+  assert.equal(order.requireConsumerOutcomes, true);
+  const legacyOrder = { ...order };
+  delete legacyOrder.requireConsumerOutcomes;
+  assert.throws(() => rollouts.authorizeRotation(plan.id, approver,
+    authorize(legacyOrder, 'Approval without the application outcome gate', 30_000), now), /different emergency scope/);
   assert.throws(() => rollouts.authorizeRotation(plan.id, operator, authorize(order, 'Internal approval is invalid', 30_000), now), /Independent approver/);
   const limitedApprover = { ...approver, targets: [east.id] };
   for (const inaccessible of [plan.id, hash('unknown rollout')]) {
@@ -155,15 +199,15 @@ try {
   }
   rollouts.authorizeRotation(plan.id, approver, authorize(order, 'Validate east before switching west', 90_000), now);
   assert.throws(() => rollouts.rotationRequest(plan.id, approver, 'exception', now), /passing shadow/);
-  probe(east, 'rehearsal');
+  checkout(east, 'rehearsal', { correlate: false });
   stages(east, 'rehearsal', east.names[0], east.retired);
   stages(east, 'rehearsal', east.names[1], east.retired);
   stages(east, 'rehearsal', east.names[2], null);
-  probe(west, 'rehearsal');
-  stages(west, 'rehearsal', west.names[0]);
+  checkout(west, 'rehearsal');
   const held = rollouts.export(plan.id, operator, now);
   assert.equal(verifyTrustExport(held, 'trust-rollout', east.scope, scopes, now).status, 'held');
   const request = rollouts.rotationRequest(plan.id, approver, 'exception', now);
+  assert.equal(request.requireConsumerOutcomes, true);
   assert.deepEqual(request.exposures.map(item => item.status), ['loaded-unknown', 'loaded-different-digest', 'loaded-different-digest']);
   assert.throws(() => authorize(request, 'Too long for this exposure', 16 * 60_000), /permitted window/);
   rollouts.authorizeRotation(plan.id, approver, authorize(request, 'Short rehearsal permission for the three named gaps', 1000), now);
@@ -185,7 +229,7 @@ try {
   rollouts.withdraw(plan.id, operator, { release: expiredWave.releaseId, operationId: expiredWave.intent.operationId }, hash(nonce()), ++now);
   prepareRelease(east);
   rollouts.replaceWave(plan.id, operator, { previous: expiredWave.releaseId, replacement: east.release }, ++now);
-  probe(east, 'rehearsal');
+  checkout(east, 'rehearsal', { correlate: false });
   stages(east, 'rehearsal', east.names[0], east.retired);
   stages(east, 'rehearsal', east.names[1], east.retired);
   stages(east, 'rehearsal', east.names[2], null);
@@ -195,29 +239,27 @@ try {
     authorize(replacementException, 'Approve corrective work for the replacement release while consumers are serviced', 20_000), now);
   submit(east, 'promote', {});
   apply(east);
-  probe(east, 'live');
+  checkout(east, 'live', { correlate: false });
   stages(east, 'live', east.names[0], east.retired);
   stages(east, 'live', east.names[1], east.retired);
   stages(east, 'live', east.names[2], null);
   assert.throws(() => submit(west, 'promote', {}), /rotation-east needs current live replacement/);
   const interveningHold = rollouts.export(plan.id, operator, now);
   assert.equal(verifyTrustExport(interveningHold, 'trust-rollout', east.scope, scopes, now).retired, false);
-  for (const consumer of east.names) stages(east, 'live', consumer);
-  probe(east, 'live', 'accepted');
+  checkout(east, 'live', { retirement: 'accepted' });
   assert.throws(() => submit(west, 'promote', {}), /retired-identity rejection/);
   const incident = trust.view(east.id, now).workflows[0].incident;
   assert.ok(incident.open);
   trust.respond(east.id, 'checkout', operator.id, { incident: incident.id, request: randomUUID(), type: 'acknowledged', note: '' }, ++now);
   trust.respond(east.id, 'checkout', operator.id, { incident: incident.id, request: randomUUID(), type: 'mitigation',
     note: 'Updated the pinned verifier, reloaded the process, and confirmed the partner bundle before rechecking the retired identity.' }, ++now);
-  probe(east, 'live');
+  checkout(east, 'live');
   const response = trust.exportIncident(east.id, 'checkout', incident.id, now);
   assert.equal(verifyTrustExport(response, 'trust-incident', east.scope, scopes, now).recoveryVerified, true);
   submit(west, 'promote', {});
   apply(west);
   assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover/);
-  probe(west, 'live');
-  stages(west, 'live', west.names[0]);
+  checkout(west, 'live');
   assert.equal(rollouts.complete(plan.id, operator, now).status, 'complete');
   const completed = rollouts.export(plan.id, operator, now);
   const verifiedEmergency = verifyTrustExport(completed, 'trust-rollout', east.scope, scopes, now);
@@ -269,28 +311,31 @@ try {
     ctx.policy = policy;
     ctx.retired = retiredIdentity;
     now++;
-    prepare(ctx, ctx.names);
+    prepare(ctx, ctx.names, true);
   }
   const waveConsumerTargets = Object.fromEntries(fixture.map(ctx =>
     [ctx.id, Object.fromEntries(ctx.names.map(name => [name, ctx.replacement]))]));
   const planned = rollouts.create(east.id, 'checkout', operator, { version: east.workflow.version,
-    policy, since: at(), waves: fixture.map(ctx => ctx.release), retiredIdentity, waveConsumerTargets }, now);
+    policy, since: at(), waves: fixture.map(ctx => ctx.release), retiredIdentity, waveConsumerTargets, requireConsumerOutcomes: true }, now);
   assert.throws(() => submit(east, 'promote', {}), /rotation-east needs passing shadow/);
-  probe(east, 'rehearsal');
-  for (const consumer of east.names) stages(east, 'rehearsal', consumer);
+  checkout(east, 'rehearsal', { result: null });
+  assert.throws(() => submit(east, 'promote', {}), /rotation-east needs passing shadow/);
+  checkout(east, 'rehearsal', { correlate: false });
+  assert.throws(() => submit(east, 'promote', {}), /signed workflow check refers to a different operation/);
+  checkout(east, 'rehearsal');
   submit(east, 'promote', {});
   apply(east);
-  probe(east, 'live');
-  for (const consumer of east.names) stages(east, 'live', consumer);
+  checkout(east, 'live');
   assert.throws(() => submit(west, 'promote', {}), /rotation-west needs passing shadow/);
   const destinationHold = rollouts.export(planned.id, operator, now);
   assert.equal(verifyTrustExport(destinationHold, 'trust-rollout', east.scope, scopes, now).status, 'held');
-  probe(west, 'rehearsal');
-  stages(west, 'rehearsal', west.names[0]);
+  checkout(west, 'rehearsal', { result: 'failed' });
+  assert.throws(() => submit(west, 'promote', {}), /rotation-west needs passing shadow/);
+  checkout(west, 'rehearsal');
   submit(west, 'promote', {});
-  probe(west, 'rehearsal', 'accepted');
+  checkout(west, 'rehearsal', { correlate: false });
   assert.throws(() => store.assertDispatch(store.pending().find(state => state.releaseId === west.release), now),
-    /rotation-west needs passing shadow/);
+    /signed workflow check refers to a different operation/);
   const dispatchHold = rollouts.export(planned.id, operator, now);
   const queued = openSignedEnvelope(dispatchHold, 'trust-rollout', [east.scope.coordinator]).payload;
   assert.equal(queued.waveDispatches[1], null);
@@ -310,10 +355,11 @@ try {
   prepareRelease(west);
   rollouts.replaceWave(planned.id, operator, { previous: withdrawn.releaseId, replacement: west.release }, ++now);
   assert.equal(rollouts.withdraw(planned.id, operator, withdrawalRequest, withdrawalKey, now).waves[1].id, west.release);
-  probe(east, 'live');
-  for (const consumer of east.names) stages(east, 'live', consumer);
-  probe(west, 'rehearsal');
-  stages(west, 'rehearsal', west.names[0]);
+  checkout(east, 'live');
+  checkout(east, 'live', { correlate: false });
+  checkout(west, 'rehearsal');
+  assert.throws(() => submit(west, 'promote', {}), /rotation-east.*different operation/);
+  checkout(east, 'live');
   submit(west, 'promote', {});
   const admitted = store.pending().find(state => state.releaseId === west.release);
   store.assertDispatch(admitted, now);
@@ -323,8 +369,16 @@ try {
   assert.throws(() => rollouts.complete(planned.id, operator, now), /Fresh post-cutover/);
   const completionHold = rollouts.export(planned.id, operator, now);
   assert.equal(verifyTrustExport(completionHold, 'trust-rollout', east.scope, scopes, now).status, 'awaiting-final-evidence');
-  probe(west, 'live');
-  stages(west, 'live', west.names[0]);
+  checkout(west, 'live');
+  checkout(west, 'live', { correlate: false });
+  assert.throws(() => rollouts.complete(planned.id, operator, now), /Fresh post-cutover/);
+  const unrelatedOperation = rollouts.export(planned.id, operator, now);
+  const forgedCompletion = openSignedEnvelope(unrelatedOperation, 'trust-rollout', [east.scope.coordinator]).payload;
+  forgedCompletion.status = 'verified';
+  forgedCompletion.retired = true;
+  assert.throws(() => verifyTrustExport(seal(forgedCompletion, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /signed workflow check refers to a different operation/);
+  checkout(west, 'live');
   assert.equal(rollouts.complete(planned.id, operator, now).status, 'complete');
   const plannedCompletion = rollouts.export(planned.id, operator, now);
   const verified = verifyTrustExport(plannedCompletion, 'trust-rollout', east.scope, scopes, now);
@@ -346,7 +400,7 @@ try {
   swapped.waveDispatches[1] = seal(westDispatch, east.scope.privateKey);
   assert.throws(() => verifyTrustExport(seal(swapped, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
     /different deployment operation/);
-  rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, dispatchHold, expiredApproval, completionHold, completed: plannedCompletion };
+  rotation.plannedRollout = { evidenceClass: 'fixture', destinationHold, dispatchHold, expiredApproval, completionHold, unrelatedOperation, completed: plannedCompletion };
   verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true,
     requireDispatchEvidence: true, requireQueuedWithdrawal: true, requireEmergencyDispatch: true });
   const footprintDir = mkdtempSync(join(tmpdir(), 'trustspan-rollout-footprint-'));
@@ -366,6 +420,7 @@ try {
     rmSync(join(footprintDir, 'rollout.sqlite'), { force: true });
     rmdirSync(footprintDir);
   }
+  verifySingleTargetRollout();
   if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify(rotation, null, 2) + '\n');
   console.log('Emergency and planned rotation verified destination gates, signed dispatch rechecks, post-cutover checks, and offline retirement.');
 } finally {

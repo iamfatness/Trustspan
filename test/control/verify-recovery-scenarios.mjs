@@ -185,7 +185,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
   }
   if (requireScopedWaves || requireDispatchEvidence || requireQueuedWithdrawal) assert.ok(report.plannedRollout, 'Current package requires scoped planned rollout evidence');
   if (report.plannedRollout) {
-    const { evidenceClass, destinationHold, dispatchHold, expiredApproval, completionHold, completed: plannedCompletion } = report.plannedRollout;
+    const { evidenceClass, destinationHold, dispatchHold, expiredApproval, completionHold, unrelatedOperation, completed: plannedCompletion } = report.plannedRollout;
     assert.equal(evidenceClass, 'fixture');
     const [destination, cutover, final] = [destinationHold, completionHold, plannedCompletion].map(verifiedRollout);
     assert.ok(destination.rollout.id === cutover.rollout.id && cutover.rollout.id === final.rollout.id);
@@ -203,7 +203,8 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
       assert.ok(destination.rollout.at < dispatch.rollout.at && dispatch.rollout.at < cutover.rollout.at);
       assert.equal(dispatch.result.status, 'held');
       assert.deepEqual(dispatch.rollout.waves.map(wave => wave.status), ['verified', 'deploying']);
-      assert.ok(dispatch.rollout.blockedReason.includes(manifest.targets[1] + ' needs passing shadow'));
+      const reason = final.rollout.requireConsumerOutcomes ? 'signed workflow check refers to a different operation' : 'needs passing shadow';
+      assert.ok(dispatch.rollout.blockedReason.startsWith('Rollout held: ' + manifest.targets[1]) && dispatch.rollout.blockedReason.includes(reason));
       assert.ok(dispatch.rollout.promotionDecisions[1]);
       assert.equal(dispatch.rollout.waveDispatches[1], null);
       assert.equal(final.result.waveDispatchesVerified, manifest.targets.length);
@@ -229,6 +230,22 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
       assert.equal(receipt.data.operationId, queued.intent.operationId);
       assert.equal(final.rollout.recoveryDispatches[0], null);
       assert.equal(final.rollout.dispatchApprovalRequired, true);
+    }
+    if (final.rollout.requireConsumerOutcomes) {
+      const held = verifiedRollout(unrelatedOperation);
+      assert.equal(held.rollout.id, final.rollout.id);
+      assert.ok(cutover.rollout.at < held.rollout.at && held.rollout.at < final.rollout.at);
+      assert.equal(held.result.status, 'awaiting-final-evidence');
+      const west = held.rollout.waveLive[1];
+      assert.equal(west.evidence.state, 'healthy');
+      assert.ok(west.consumerProof.length && west.consumerProof.every(row => row.status === 'ready'));
+      for (const row of west.consumerProof) {
+        const path = west.evidence.paths.find(item => item.path.id === row.rule.path);
+        const check = pathChecks(path).find(item => (item.vantage ?? null) === row.rule.vantage);
+        assert.equal(check.outcome.status, 'passed');
+        assert.match(row.stages.exercised.event.operationSha256, /^[a-f0-9]{64}$/);
+        assert.notEqual(row.stages.exercised.event.operationSha256, check.operationSha256);
+      }
     }
     assert.equal(final.result.waveTargetsVerified, manifest.targets.length);
     assert.equal(final.result.retired, true);
