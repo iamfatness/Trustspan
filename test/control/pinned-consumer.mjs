@@ -276,10 +276,25 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
     const certificate = snapshot.nodes.find(node => node.kind === 'certificate' && node.ref === replacement.fingerprint);
     const query = { revision: snapshot.revision, subject: certificate.id, direction: 'consumers', action: 'revoke' };
     const local = typed.report(target, workflowId, query, clock);
-    assert.equal(verifyTrustExport(local.evidence, 'trust-graph-impact', scope).consumerCoverageGaps[0].consumer.id, 'external-pin');
+    const localReview = verifyTrustExport(local.evidence, 'trust-graph-impact', scope);
+    assert.equal(localReview.consumerCoverageGaps[0].consumer.id, 'external-pin');
+    assert.deepEqual(localReview.coordinatorBuild, build);
+    const { payload: changedLocal } = openSignedEnvelope(local.evidence, 'trust-graph-impact', [scope.coordinator]);
+    changedLocal.coordinatorBuild = laterBuild;
+    assert.throws(() => verifyTrustExport(seal(changedLocal, scope.privateKey), 'trust-graph-impact', scope),
+      /Graph and consumer coverage identify different coordinator builds/);
     graphImpact = typed.report(target, workflowId, { ...query, scope: 'target' }, clock).evidence;
     const targetReview = verifyTrustExport(graphImpact, 'trust-target-graph-impact', scope);
     assert.equal(targetReview.matched, 1);
+    assert.deepEqual(targetReview.coordinatorBuild, build);
+    for (const key of ['records', 'coverageRecords']) {
+      const { payload: mismatched } = openSignedEnvelope(graphImpact, 'trust-target-graph-impact', [scope.coordinator]);
+      const graph = mismatched[key][0].graph;
+      const { payload: report } = openSignedEnvelope(graph.consumerCoverageEvidence, 'trust-consumer-report', [scope.coordinator]);
+      graph.consumerCoverageEvidence = seal({ ...report, coordinatorBuild: laterBuild }, scope.privateKey);
+      assert.throws(() => verifyTrustExport(seal(mismatched, scope.privateKey), 'trust-target-graph-impact', scope),
+        /Graph and consumer coverage identify different coordinator builds/);
+    }
     const returnsGap = targetReview.coverageWorkflows.find(item => item.workflow === 'returns').gaps[0];
     assert.equal(returnsGap.consumer.id, 'returns-pin');
     assert.equal(returnsGap.owner.id, 'returns-team');

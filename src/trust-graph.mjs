@@ -447,14 +447,17 @@ function credentialRetirementChecks(graph, input, subject) {
   });
 }
 
-function graphConsumerReport(graph, scope) {
+function graphConsumerReport(graph, scope, coordinatorBuild) {
   const reference = graph.consumerCoverageSha256;
   if (reference === undefined) {
     assert.equal(graph.consumerCoverageEvidence, undefined, 'Consumer coverage requires a graph commitment');
     return null;
   }
   const { payload } = openSignedEnvelope(graph.consumerCoverageEvidence, 'trust-consumer-report', [scope.coordinator]);
-  verifyConsumerReport(payload, scope);
+  const report = verifyConsumerReport(payload, scope);
+  if (coordinatorBuild && report.coordinatorBuild) {
+    assert.deepEqual(report.coordinatorBuild, coordinatorBuild, 'Graph and consumer coverage identify different coordinator builds');
+  }
   for (const field of ['targetSha256', 'workflow', 'version', 'policy', 'at', 'maxAgeSeconds']) {
     assert.equal(payload[field], graph[field], 'Consumer coverage differs from the signed graph ' + field);
   }
@@ -1076,6 +1079,7 @@ export class TrustGraph {
     const graph = this.view(target, id, now, true, state);
     assert.equal(input.revision, graph.revision, 'The graph changed; reload the current revision');
     const result = traverseGraph(graph, input);
+    const coordinatorBuild = this.trust.coordinatorBuild;
     if (input.scope === 'target') {
       assert.equal(input.direction, 'consumers', 'Target-wide graph queries trace consumers');
       const includeConsumers = state.workflows.some(workflow => workflow.policy && workflow.consumers?.length);
@@ -1139,6 +1143,7 @@ export class TrustGraph {
         ...queryGraphSize(included.map(record => record.graph), scanned) };
       const payload = { schemaVersion: 1, kind: 'trust-target-graph-impact', targetSha256: graph.targetSha256, at: graph.at, input,
         scanned, truncated, records, queryMeasurement, ...(subject && { coverageRecords }),
+        ...(coordinatorBuild && { coordinatorBuild }),
         ...(subject?.consumer && { includeConsumerCoverage: true }) };
       return { revision: graph.revision, scanned, truncated, queryMeasurement, workflows: records.map(({ graph, result }) => ({
         ...result, name: graph.name, nodes: graph.nodes, edges: graph.edges, revision: graph.revision,
@@ -1149,7 +1154,6 @@ export class TrustGraph {
     }
     assert.ok(input.scope === undefined || input.scope === 'workflow', 'Choose a graph search scope');
     const queryMeasurement = { elapsedMicros: Math.round((performance.now() - started) * 1000), ...queryGraphSize([graph], 1) };
-    const coordinatorBuild = this.trust.coordinatorBuild;
     const evidence = seal({ schemaVersion: 1, kind: 'trust-graph-impact', graph, input, result, at: graph.at, queryMeasurement,
       ...(coordinatorBuild && { coordinatorBuild }) }, scope.privateKey);
     const subject = input.direction === 'consumers' && targetCoverageSubject(result.subject, graph, true);
@@ -1168,6 +1172,7 @@ export class TrustGraph {
 }
 
 export function verifyTargetGraphImpact(payload, scope) {
+  const coordinatorBuild = Object.hasOwn(payload, 'coordinatorBuild') ? validateCoordinatorBuild(payload.coordinatorBuild) : undefined;
   assert.equal(payload.targetSha256, scope.selected.targetSha256);
   assert.equal(payload.input.scope, 'target');
   assert.equal(payload.input.direction, 'consumers');
@@ -1197,7 +1202,8 @@ export function verifyTargetGraphImpact(payload, scope) {
   function verifyRecord(item) {
     assert.ok(!workflows.has(item.graph.workflow), 'The graph report repeats a workflow');
     workflows.add(item.graph.workflow);
-    const valid = verifyGraphImpact({ ...item, kind: 'trust-graph-impact', at: payload.at }, scope);
+    const valid = verifyGraphImpact({ ...item, kind: 'trust-graph-impact', at: payload.at,
+      ...(coordinatorBuild && { coordinatorBuild }) }, scope);
     if (valid.truncated) assert.ok(payload.truncated);
     for (const gap of valid.ownershipGaps ?? []) ownershipGaps.push({ workflow: valid.workflow, ...gap });
     for (const gap of valid.probeReceiptTimingGaps ?? []) receiptTimingGaps.push({ workflow: valid.workflow, ...gap });
@@ -1237,7 +1243,8 @@ export function verifyTargetGraphImpact(payload, scope) {
     ...(coverageProtocol && { coverageProtocol }),
     ...(retirementControls.length && { retirementControls }),
     ...(federation.length && { federation }),
-    truncated: payload.truncated, at: payload.at, ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
+    truncated: payload.truncated, at: payload.at, ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }),
+    ...(coordinatorBuild && { coordinatorBuild }) };
 }
 
 function sourceStatus(latest, deadline, now) {
@@ -1248,7 +1255,7 @@ function sourceStatus(latest, deadline, now) {
 }
 
 export function verifyGraphImpact(payload, scope) {
-  if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
+  const coordinatorBuild = Object.hasOwn(payload, 'coordinatorBuild') ? validateCoordinatorBuild(payload.coordinatorBuild) : undefined;
   const { graph, input, result } = payload;
   const { revision, at, name, configuration, evidenceSources, documents, consumerCoverageEvidence, ...projection } = graph;
   assert.equal(graph.targetSha256, scope.selected.targetSha256);
@@ -1922,7 +1929,7 @@ export function verifyGraphImpact(payload, scope) {
       'Probe receipt timing gaps differ from the signed graph evidence');
   }
   assert.deepEqual(result, traverseGraph(graph, input), 'Graph traversal differs from the signed dependency snapshot');
-  const consumerReport = graphConsumerReport(graph, scope);
+  const consumerReport = graphConsumerReport(graph, scope, coordinatorBuild);
   const consumerGaps = input.direction === 'consumers' ?
     graphConsumerGaps(graph, graphConsumerSubject(result.subject, graph), consumerReport) : [];
   verifyQueryMeasurement(payload.queryMeasurement, [graph], 1);
@@ -1957,7 +1964,8 @@ export function verifyGraphImpact(payload, scope) {
     ...(bindings.length && { federation: [{ workflow: graph.workflow, name, bindings }] }),
     ...(retirementChecks.length && { retirementControls: [{ workflow: graph.workflow, name, checks: retirementChecks }] }),
     ...(staleDiscovery && { discoveryCoverage: graph.discoveryHealth.coverage }),
-    ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
+    ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }),
+    ...(coordinatorBuild && { coordinatorBuild }) };
 }
 
 export function traverseGraph(graph, input) {
