@@ -136,13 +136,34 @@ async function gatewayObserve(target, workload, variant, phase, omit = false) {
   } else {
     await kubectl('-n', target, 'rollout', 'status', 'deployment/' + workload, '--timeout=70s');
   }
-  forward = child('kubectl', ['--context', context, '-n', target, 'port-forward', 'deployment/' + workload,
-    '28444:8444', '29901:9901']);
+  const forwardArgs = ['--context', context, '-n', target, 'port-forward', 'deployment/' + workload];
+  let gatewayPort = 28444;
+  let adminPort = 29901;
+  let forwarded = '';
+  let diagnostic = '';
+  if (mode === 'rollout') {
+    forward = spawn('kubectl', [...forwardArgs, '--address', '127.0.0.1', ':8444', ':9901'], { stdio: ['ignore', 'pipe', 'pipe'] });
+    forward.on('error', error => { diagnostic = error.message; });
+    forward.stdout.on('data', chunk => { forwarded += chunk; });
+    forward.stderr.on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-1200); });
+  } else {
+    forward = child('kubectl', [...forwardArgs, '28444:8444', '29901:9901']);
+  }
   try {
+    if (mode === 'rollout') {
+      await until('the allocated gateway and admin ports', () => {
+        if (forward.exitCode !== null || forward.signalCode) throw new Error('Gateway port-forward ended: ' + diagnostic.trim());
+        gatewayPort = forwarded.match(/Forwarding from 127\.0\.0\.1:(\d+) -> 8444\b/)?.[1];
+        adminPort = forwarded.match(/Forwarding from 127\.0\.0\.1:(\d+) -> 9901\b/)?.[1];
+        return gatewayPort && adminPort;
+      }, 30_000);
+    }
+    const admin = 'http://127.0.0.1:' + adminPort + '/';
     await until('the loopback gateway observer port', async () => {
-      const res = await fetch('http://127.0.0.1:29901/ready', { signal: AbortSignal.timeout(1200) }).catch(() => null);
+      if (mode === 'rollout' && (forward.exitCode !== null || forward.signalCode)) throw new Error('Gateway port-forward ended: ' + diagnostic.trim());
+      const res = await fetch(admin + 'ready', { signal: AbortSignal.timeout(1200) }).catch(() => null);
       return res?.ok;
-    }, 10000);
+    }, mode === 'rollout' ? 30_000 : 10_000);
     const strict = mode === 'rsa';
     if (strict && workload === 'gateway') {
       const app = await application(target);
@@ -151,7 +172,7 @@ async function gatewayObserve(target, workload, variant, phase, omit = false) {
     }
     const policy = strict ? 'policies/operator-rsa-retirement.v1.json' : 'policies/operator-gateway.v1.json';
     return await collect(target, policy, phase, revisionFor(target, variant), 'src/operator-envoy.mjs',
-      ['--endpoint', 'https://127.0.0.1:28444/fixture', '--admin', 'http://127.0.0.1:29901/', '--gateway-ca',
+      ['--endpoint', 'https://127.0.0.1:' + gatewayPort + '/fixture', '--admin', admin, '--gateway-ca',
         stored(target, 'pki/gateway.pem'), '--log-program', 'kubectl', '--log-arg=--context', '--log-arg=' + context,
         '--log-arg=-n', '--log-arg=' + target, '--log-arg=logs', '--log-arg=--tail=300', '--log-arg=deployment/' + workload,
         ...(omit ? ['--omit-upstream'] : []), ...(strict ? ['--rsa-retirement'] : [])], strict ? git(variant) : undefined);
