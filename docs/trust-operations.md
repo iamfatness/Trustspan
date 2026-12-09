@@ -799,9 +799,9 @@ Give the three graph exports, signed submission, and applied receipt to the revi
 node src/trust-graph-source-review.mjs mesh-east verification.json baseline.json expired.json restored.json --ingestion-bundle collector-result.json
 ```
 
-If your adapter saves separate files, pass `--ingestion receipt.json submitted.json`. The review verifies the source signer and binds the exact signed submission to the applied coordinator receipt and the restored graph. The applied receipt must fall between the expiry and restoration captures. Use a query that traverses a relationship supplied by the adapter before expiry and after refresh. For each matching consumer or dependency, the output preserves the route, support owner, and confidence at all three checkpoints. Independent evidence can keep a match confirmed when the adapter goes stale. Record the adapter revision, environment class, and responder findings with the review. [Adapter acceptance](trust-observability-spec.md#functional-requirements)
+If your adapter saves separate files, pass `--ingestion receipt.json submitted.json`. The review verifies the source signer and binds the exact signed submission to the applied coordinator receipt and the restored graph. The applied receipt must fall between the expiry and restoration captures. Use a query that traverses the same relationship supplied by the adapter at all three checkpoints. For each matching consumer or dependency, the output preserves the route, support owner, and confidence at all three checkpoints. Independent evidence can keep a match confirmed when the adapter goes stale. Record the adapter revision, environment class, and responder findings with the review. [Adapter acceptance](trust-observability-spec.md#functional-requirements)
 
-To verify the full lifecycle in one packet, repeat the exact replay and older submission after applying the refresh in step 3. Use those three receipts and the final signed query to assemble `qualification.json`. Include the baseline and expiry exports from the same workflow, query, and installed build.
+To verify the full lifecycle in one packet, repeat the exact replay and older submission after applying the refresh in step 3. Save the refresh submission and responses using the filenames from the qualification step, along with the separately signed older submission used for this retry. Use those three receipts and the final signed query to assemble `qualification.json`. Include the baseline and expiry exports from the same workflow, query, and installed build.
 
 ```sh
 jq -n --slurpfile baseline baseline.json --slurpfile expired expired.json --slurpfile qualification qualification.json \
@@ -812,14 +812,16 @@ node src/trust-graph-source-review.mjs --verify-lifecycle verification.json life
 
 The reviewer can follow one source relationship through all three checkpoints and check that the final query uses the exact refreshed snapshot retained after the retries. The packet hash identifies the reviewed capture.
 
-For the controlled workflow failure, open the incident after capturing the baseline and keep it open while collecting expiry and refresh evidence. Use an adapter relationship whose route crosses an affected workflow path. After the restored query, exercise that path and collect a fresh signed application outcome for the observed operation. Export the recovered incident. Add it to the lifecycle packet and require the incident during offline review.
+For the controlled workflow failure, open the incident after capturing the baseline and keep it open while collecting expiry and refresh evidence. The signed queries at baseline, expiry, and refresh must follow the same adapter relationship to the workflow. During expiry, that route must cross an affected workflow path. After collecting the restored query as `restored.json`, exercise that path and collect a fresh signed application outcome for the observed operation. Export the recovered incident as `incident.json`. Assemble and verify the packet offline from the exact submissions, responses, graph exports, and incident you saved.
 
 ```sh
-jq --slurpfile incident incident.json '.schemaVersion = 2 | .incident = $incident[0]' lifecycle.json > incident-lifecycle.json
+node src/trust-graph-source-review.mjs --assemble-lifecycle verification.json owned-staging \
+  baseline.json expired.json restored.json applied-submission.json applied-response.json \
+  duplicate-response.json older-submission.json older-response.json incident.json > incident-lifecycle.json
 node src/trust-graph-source-review.mjs --verify-lifecycle verification.json incident-lifecycle.json --require-incident
 ```
 
-The output binds the incident, affected paths, support groups, and signed probe and application receipts to the adapter exercise. Give the reviewer the exact adapter artifact and their findings file. Use the team identifier agreed for the exercise. A reviewer who holds a separate enrolled approval key signs the packet and the digests of both files after recovery. The reviewer keeps the key on their own machine.
+The assembly command writes a packet only after replaying its evidence against the trusted verification file. Set the positional evidence class to match the actual exercise. The review binds the incident, affected paths, support groups, and signed probe and application receipts to the adapter exercise. Give the reviewer the exact adapter artifact and their findings file. Use the team identifier agreed for the exercise. A reviewer who holds a separate enrolled approval key signs the packet and the digests of both files after recovery. The reviewer keeps the key on their own machine.
 
 ```sh
 node src/trust-graph-source-review.mjs --approve-adapter-review verification.json incident-lifecycle.json adapter-team adapter.tar findings.txt approver.pem > adapter-review.json

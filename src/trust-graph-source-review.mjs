@@ -160,7 +160,7 @@ export function verifyGraphSourceRecovery(sourceId, { baseline, expired, restore
     const expiredMatch = expiredMatches.get(match.node.id);
     const restoredMatch = restoredMatches.get(match.node.id);
     if (!expiredMatch || !restoredMatch) return [];
-    const sourceEdges = match.route.filter(id => retainedIds.has(id) && restoredMatch.route.includes(id));
+    const sourceEdges = match.route.filter(id => retainedIds.has(id) && expiredMatch.route.includes(id) && restoredMatch.route.includes(id));
     if (!sourceEdges.length) return [];
     return [{ kind: match.node.kind, ref: match.node.ref, sourceEdges,
       checkpoints: [match, expiredMatch, restoredMatch].map(({ confidence, owner, route }) => ({ confidence, owner, route })) }];
@@ -194,10 +194,7 @@ function verifyLifecycleIncident(document, graph, recovery, coordinatorBuild, sc
   assert.ok(baseline.at < opening.at && opening.at <= expired.at && restored.at < closure.at,
     'Capture the source expiry and refresh while the incident is open');
 
-  const routeEdges = new Set(recovery.query.matches.flatMap(match => {
-    const route = match.checkpoints[1].route;
-    return match.sourceEdges.some(id => route.includes(id)) ? route : [];
-  }));
+  const routeEdges = new Set(recovery.query.matches.flatMap(match => match.checkpoints[1].route));
   const refs = new Map(graph.nodes.map(node => [node.id, node.ref]));
   const relatedPaths = new Set(graph.edges.filter(edge => edge.relation === 'calls' && routeEdges.has(edge.id))
     .map(edge => hash({ from: refs.get(edge.from), to: refs.get(edge.to) })));
@@ -303,6 +300,21 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       assert.ok(verification && baseline && expired && restored === undefined,
         'Usage: node src/trust-graph-source-review.mjs --verify-submission verification.json graph-report.json submitted.json');
       console.log(JSON.stringify(verifyGraphSourceSubmission(read(expired), read(baseline), verificationScope(read(verification)))));
+    } else if (source === '--assemble-lifecycle') {
+      const [, scopeFile, evidenceClass, baselineFile, expiredFile, restoredFile, appliedSubmissionFile,
+        appliedResponseFile, duplicateResponseFile, olderSubmissionFile, olderResponseFile, incidentFile, ...rest] = process.argv.slice(2);
+      assert.ok(incidentFile && !rest.length,
+        'Usage: node src/trust-graph-source-review.mjs --assemble-lifecycle verification.json EVIDENCE-CLASS baseline.json expired.json restored.json applied-submission.json applied-response.json duplicate-response.json older-submission.json older-response.json incident.json');
+      const current = read(appliedSubmissionFile);
+      const packet = { schemaVersion: 2, kind: 'graph-source-lifecycle', baseline: read(baselineFile), expired: read(expiredFile),
+        incident: read(incidentFile), qualification: {
+          schemaVersion: 1, kind: 'graph-source-qualification', evidenceClass, impact: read(restoredFile),
+          applied: { receipt: read(appliedResponseFile).receipt, submission: current },
+          duplicate: { receipt: read(duplicateResponseFile).receipt, submission: current },
+          older: { receipt: read(olderResponseFile).receipt, submission: read(olderSubmissionFile) },
+        } };
+      verifyGraphSourceLifecycle(packet, verificationScope(read(scopeFile)));
+      console.log(JSON.stringify(packet));
     } else if (source === '--verify-lifecycle') {
       assert.ok(verification && baseline && restored === undefined && (expired === undefined || expired === '--require-incident'),
         'Usage: node src/trust-graph-source-review.mjs --verify-lifecycle verification.json lifecycle.json [--require-incident]');
