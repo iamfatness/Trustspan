@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { digest, evidenceKeyId, openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
-import { hash, requireShape } from '../../src/release-state.mjs';
+import { hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyRiskNotification } from '../../src/trust-risk-evidence.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
@@ -52,6 +52,8 @@ function verify(packet, revision) {
   const probes = [packet.firstProbe, packet.retryProbe].map(document =>
     openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys).payload);
   assert.ok(probes.every(probe => probe.trust === 'accepted' && probe.operation === 'passed'));
+  for (const probe of probes) assert.match(probe.operationSha256, sha256);
+  assert.notEqual(probes[0].operationSha256, probes[1].operationSha256);
   assert.equal(packet.receipts.length, 2);
   const [failure, success] = packet.receipts.map(document => openSignedEnvelope(document, kind, [receiver]).payload);
   for (const receipt of [failure, success]) {
@@ -112,7 +114,7 @@ async function capture(directory) {
       const observation = await runTrustProbe({ ...binding, url: 'https://' + hostname + ':28793/jwks.json',
         dns: { zone: hostname, requireDnssec: false, expectedAddresses: ['127.0.0.1'] },
         caFile: path('ca.pem'), signingKeyFile: path('observer-signing.key'), expectedStatus: 200,
-        expectedBodySha256, expectedIdentity, disallowedIdentities: [] },
+        expectedBodySha256, expectedIdentity, correlateOutcome: true, disallowedIdentities: [] },
       { networkLookup: async () => [{ address: '127.0.0.1', family: 4 }] });
       const { payload } = openSignedEnvelope(observation, 'workflow-check', scope.trust.evidenceKeys);
       if (payload.trust === 'unknown') {
