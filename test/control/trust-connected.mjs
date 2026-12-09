@@ -2040,15 +2040,23 @@ try {
       'pending-dependencies', 'pending-incident', 'recovery-dependencies']);
   }
   const pilotReviewer = key();
-  const receiptRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null };
+  const receiptRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null, requireReviewedPaths: true };
   const reviewReceipt = signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
   const handoffReviewReceipt = signPilotReviewReceipt(handoffBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
   const verifyReceipt = (document, bundle, scope = verifying, reviewerKey = pilotReviewer.publicKey, requirements = receiptRequirements) =>
     verifyPilotReviewReceipt(document, bundle, scope, reviewerKey, requirements);
   assert.deepEqual(verifyReceipt(reviewReceipt, automatedBundle).review, automatedReview);
   assert.deepEqual(verifyReceipt(handoffReviewReceipt, handoffBundle).review, handoffReview);
-  const heldReviewReceipt = signPilotReviewReceipt(latePathBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
-  assert.equal(verifyReceipt(heldReviewReceipt, latePathBundle).review.pathReview.status, 'hold');
+  const heldRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null };
+  const heldReviewReceipt = signPilotReviewReceipt(latePathBundle, verifying, pilotReviewer.privateKey, heldRequirements);
+  assert.equal(verifyReceipt(heldReviewReceipt, latePathBundle, verifying, pilotReviewer.publicKey, heldRequirements).review.pathReview.status, 'hold');
+  assert.throws(() => verifyReceipt(heldReviewReceipt, latePathBundle), /receipt did not require reviewed workflow paths/);
+  assert.throws(() => signPilotReviewReceipt(latePathBundle, verifying, pilotReviewer.privateKey, receiptRequirements),
+    /Review discovered and hidden required paths before qualifying the pilot/);
+  const { payload: qualifiedHold } = openSignedEnvelope(heldReviewReceipt, 'trust-pilot-review-receipt', [createPublicKey(pilotReviewer.publicKey)]);
+  qualifiedHold.requirements.requireReviewedPaths = true;
+  assert.throws(() => verifyReceipt(seal(qualifiedHold, pilotReviewer.privateKey), latePathBundle),
+    /Review discovered and hidden required paths before qualifying the pilot/);
   assert.throws(() => verifyReceipt(reviewReceipt, handoffBundle), /Pilot bundle differs from the signed review receipt/);
   assert.throws(() => verifyReceipt(reviewReceipt, automatedBundle, verificationScope(otherVerification)),
     /Target verification differs from the signed review receipt/);
@@ -2068,6 +2076,7 @@ try {
     packageFile('approved-handoff-bundle.json', JSON.stringify(handoffBundle) + '\n');
     packageFile('review-receipt.json', JSON.stringify(reviewReceipt) + '\n');
     packageFile('handoff-review-receipt.json', JSON.stringify(handoffReviewReceipt) + '\n');
+    packageFile('held-review-receipt.json', JSON.stringify(heldReviewReceipt) + '\n');
     packageFile('reviewer-public.pem', pilotReviewer.publicKey);
     packageFile('verification.json', JSON.stringify(verification) + '\n');
     packageFile('checkpoints.json', JSON.stringify({ schemaVersion: 1, verification: 'verification.json',
