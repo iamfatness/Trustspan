@@ -124,7 +124,7 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
       assert.deepEqual(association ?? null, expected, 'Impact associations disagree with the signed consumer checkpoint');
     }
     const gaps = impact.gaps.filter(gap => gap.workflow === plan.workflow);
-    return { at: impact.at, revision: impact.revision, gaps, matches };
+    return { at: impact.at, revision: impact.revision, coordinatorBuild: impact.coordinatorBuild, gaps, matches };
   }
   const oldImpact = verifyImpact(evidence.beforeImpact, before);
   const newImpact = verifyImpact(evidence.afterImpact, after);
@@ -196,6 +196,11 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
     assessedAt, ...(health && { requireReceiptTiming }), ...(workflowOutcome && { workflowOutcome }),
     ...(workflowOutcomeHold && { workflowOutcomeHold }),
     impactRevision: { before: oldImpact.revision, after: newImpact.revision },
+    coordinatorBuilds: {
+      before: before.coordinatorBuild ?? null, after: after.coordinatorBuild ?? null,
+      beforeImpact: oldImpact.coordinatorBuild ?? null, afterImpact: newImpact.coordinatorBuild ?? null,
+      ...(health && { workflowHealth: health.coordinatorBuild ?? null }),
+    },
     consumerProgress,
     consumerReadiness: ready ? 'verified' : 'held',
     remainingImpact: newImpact.matches.map(({ path, vantage, owner, confidence, consumerAssociations = [] }) => ({

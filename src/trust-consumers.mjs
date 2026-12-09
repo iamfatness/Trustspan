@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { checkStream, hasHttpsEndpointPin, pathChecks } from './trust-vantages.mjs';
@@ -328,8 +329,10 @@ export function verifyConsumerReport(report, scope) {
   assert.ok(Array.isArray(report.paths));
   for (const path of report.paths) assert.match(path, sha256);
   verifyConsumerProof(report.consumers, null, report.paths.map(id => ({ path: { id } })), scope, report, { useLatest: true });
+  const coordinatorBuild = Object.hasOwn(report, 'coordinatorBuild') ? validateCoordinatorBuild(report.coordinatorBuild) : undefined;
   return { kind: report.kind, workflow: report.workflow, consumers: report.consumers.length,
-    ready: report.consumers.filter(consumer => consumer.status === 'ready').length, at: report.at };
+    ready: report.consumers.filter(consumer => consumer.status === 'ready').length, at: report.at,
+    ...(coordinatorBuild && { coordinatorBuild }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

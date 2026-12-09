@@ -215,7 +215,8 @@ export function impactReport(trust, topology, target, input, now = Date.now()) {
   const consumerCoverage = [...gapWorkflows].filter(workflow => !linkedReports.has(workflow))
     .map(workflow => trust.consumerReport(target, workflow, now).evidence);
   const evidence = seal({ schemaVersion: 1, kind: 'trust-impact', targetSha256: scope.selected.targetSha256,
-    at: new Date(now).toISOString(), ...report, ...(gapWorkflows.size && { consumerCoverage }) }, scope.privateKey);
+    at: new Date(now).toISOString(), ...report, ...(gapWorkflows.size && { consumerCoverage }),
+    ...(trust.coordinatorBuild && { coordinatorBuild: trust.coordinatorBuild }) }, scope.privateKey);
   return { ...report, evidence };
 }
 

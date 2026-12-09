@@ -27,7 +27,7 @@ import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mj
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { capturePilot, verifyPilotReapproval } from '../../src/trust-pilot-capture.mjs';
 import { approvePilotEnrollment, assertPilotApprovedDestinations, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
-import { incidentBackupRouteId, incidentDestinationFingerprint } from '../../src/trust-notification-status.mjs';
+import { incidentBackupRouteId, incidentDestinationFingerprint, isIncidentReceiptNotice } from '../../src/trust-notification-status.mjs';
 import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { cbomReference } from '../../src/trust-cbom.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
@@ -283,7 +283,7 @@ try {
         const route = url.pathname.slice('/route/'.length);
         const event = JSON.parse(await body(req));
         routedReceipts.push({ route, event });
-        if (['partner-on-call', 'order-operations'].includes(route) && event.kind?.startsWith('trust-incident-')) {
+        if (['partner-on-call', 'order-operations'].includes(route) && isIncidentReceiptNotice(event.kind)) {
           const context = JSON.parse(Buffer.from(req.headers['x-trustspan-receipt-context'], 'base64url').toString());
           const { incidentUrl, ...notice } = event;
           assert.deepEqual(context, { schemaVersion: 1, kind: 'trust-webhook-acceptance', targetSha256: selected.targetSha256,
