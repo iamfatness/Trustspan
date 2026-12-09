@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:https';
@@ -125,7 +125,9 @@ async function capture(state) {
   const completed = new Map();
   const decisions = new Map();
   const verifiers = {};
-  const app = createServer({ cert: read('coordinator.pem'), key: read('coordinator.key') }, async (req, res) => {
+  const cert = read('coordinator.pem');
+  const identitySha256 = new X509Certificate(cert).fingerprint256.replaceAll(':', '').toLowerCase();
+  const app = createServer({ cert, key: read('coordinator.key') }, async (req, res) => {
     if (req.method === 'GET' && req.url === '/keys') {
       jwksReads++;
       return res.setHeader('content-type', 'application/json').end(JSON.stringify({ keys }));
@@ -204,7 +206,7 @@ async function capture(state) {
       if (!report) return evidence;
       if (purpose === 'operation') {
         await observe('check', seal({ ...binding(side), schemaVersion: 1, kind: 'workflow-check', operationSha256: operation,
-          observedAt: new Date().toISOString(), identitySha256: hash(read('coordinator.pem')), trust: 'accepted',
+          observedAt: new Date().toISOString(), identitySha256, trust: 'accepted',
           operation: response.ok ? 'passed' : 'failed', detail: 'Observed the staging gateway HTTP response after HTTPS verification' }, probeKey));
       }
       await observe('verifier', evidence);

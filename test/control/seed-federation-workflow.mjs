@@ -15,11 +15,11 @@ try {
   const workflow = 'federated-checkout';
   const owner = { id: 'checkout-support', name: 'Checkout support' };
   const entry = { id: 'federation-gateway', name: 'Federation gateway', ci: { id: workflow, owner, support: owner } };
-  const checkout = { id: 'order-ledger', name: 'Order ledger' };
+  const ingress = { id: 'entry:' + workflow, name: 'Checkout client', ci: entry.ci };
   const control = { id: 'control-ledger', name: 'Control ledger' };
-  const edge = (from, to) => ({ id: hash({ from: from.id, to: to.id }), from, to, sources: ['manual'] });
-  const affected = edge(entry, checkout);
-  const unaffected = edge(entry, control);
+  const edge = (from, to, source) => ({ id: hash({ from: from.id, to: to.id }), from, to, sources: [source] });
+  const affected = edge(ingress, entry, 'configured-entry');
+  const unaffected = edge(entry, control, 'manual');
   trust.discover(target, { workflows: [{ id: workflow, name: 'Federated checkout', entry,
     edges: [affected, unaffected] }], services: [entry], unmatched: [] });
   console.log(JSON.stringify({ workflow, affected: affected.id, control: unaffected.id }));
