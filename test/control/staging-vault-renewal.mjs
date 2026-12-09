@@ -31,7 +31,12 @@ assert.ok(rootTokenFile && output);
 const state = mkdtempSync(join(tmpdir(), 'trustspan-vault-renewal-'));
 const keys = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
   publicKeyEncoding: { format: 'pem', type: 'spki' } });
-const [coordinator, approver, observer, application, staging] = Array.from({ length: 5 }, keys);
+const [coordinator, approver, eastObserver, westObserver, application, staging] = Array.from({ length: 6 }, keys);
+const clients = [
+  { id: 'east-client', address: '127.0.0.1', key: eastObserver, orders: new Set() },
+  { id: 'west-client', address: '127.0.0.2', key: westObserver, orders: new Set() },
+];
+const [east, west] = clients;
 const random = () => randomBytes(32).toString('hex');
 const save = (name, value) => {
   const path = join(state, name);
@@ -41,7 +46,6 @@ const save = (name, value) => {
 const file = name => readFileSync(join(state, name), 'utf8');
 const auth = {};
 let server;
-let checkout;
 let stopped;
 
 async function vaultRequest(path, { token, body, status = 200 } = {}) {
@@ -106,12 +110,27 @@ async function startCoordinator(configuration, database) {
 
 try {
   const enrolled = await enrollVault();
+  let port = 0;
+  for (const client of clients) {
+    client.listener = createServer({ key: file('prior.key'), cert: enrolled.predecessor }, (request, response) => {
+      const operation = request.headers['x-trustspan-operation'];
+      if (request.url !== '/checkout' || !/^[a-f0-9]{64}$/.test(operation)) return response.writeHead(400).end();
+      client.orders.add(operation);
+      response.end('checkout request accepted');
+    });
+    client.listener.listen(port, client.address);
+    await once(client.listener, 'listening');
+    port = client.listener.address().port;
+    client.signingKeyFile = save(client.id + '.pem', client.key.privateKey);
+  }
+  const endpoint = { hostname: 'localhost', port, requestTargetSha256: digest('/checkout') };
   const manifest = { schemaVersion: 1, targetId: target, environment: 'owned-staging', topology: 'operator-runner',
     profile: 'gateway-tls', policySha256: hash('staged checkout trust') };
   const targetSha256 = selectTarget(manifest).targetSha256;
   const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
     trust: { schemaVersion: 1, environment: manifest.environment, targetSha256, maxObservationAgeSeconds: 120,
-      maxApprovalAgeSeconds: 120, approvalKeys: [approver.publicKey], evidenceKeys: [observer.publicKey, application.publicKey] } };
+      maxApprovalAgeSeconds: 120, approvalKeys: [approver.publicKey],
+      evidenceKeys: [...clients.map(client => client.key.publicKey), application.publicKey] } };
   const configuration = save('config.json', JSON.stringify({ schemaVersion: 1, targets: [{ verification,
     coordinatorKeyPath: save('coordinator.pem', coordinator.privateKey), argo: null }],
   principals: ['admin', 'operator', 'approver', 'reviewer'].map(role => {
@@ -133,21 +152,13 @@ try {
   const rule = { assertion: 'order-recorded', source: 'checkout-ledger', provenance: 'application' };
   const workflow = operations.confirm(target, workflowId, 'checkout-operator', { snapshot: hash(operations.snapshot(target)),
     requiredPaths: [path], successCriterion: 'Record a checkout order', maxAgeSeconds: 120,
+    vantages: { [path]: clients.map(client => ({ id: client.id, signer: evidenceKeyId(client.key.publicKey), endpoint })) },
     outcomes: { [path]: { ...rule, signer: evidenceKeyId(application.publicKey) } } });
   const policy = hash('checkout leaf renewal policy');
   operations.monitor(target, workflowId, 'checkout-operator', { version: workflow.version, policy });
   store.close();
 
   const binding = { workflow: workflowId, version: workflow.version, path, policy, targetSha256, lane: 'live' };
-  const acceptedOperations = new Set();
-  checkout = createServer({ key: file('prior.key'), cert: enrolled.predecessor }, (request, response) => {
-    const operation = request.headers['x-trustspan-operation'];
-    if (request.url !== '/checkout' || !/^[a-f0-9]{64}$/.test(operation)) return response.writeHead(400).end();
-    acceptedOperations.add(operation);
-    response.end('checkout request accepted');
-  });
-  checkout.listen(0, '127.0.0.1');
-  await once(checkout, 'listening');
   const origin = await startCoordinator(configuration, database);
   const setting = 'trust-settings/' + target + '/';
   const workflowPath = 'trust-workflows/' + target + '/' + workflowId + '/';
@@ -172,23 +183,28 @@ try {
     assert.fail('Vault inventory never observed the selected leaf');
   }
   const caFile = save('issuer.pem', enrolled.issuer);
-  const signingKeyFile = save('observer.pem', observer.privateKey);
   const post = (role, body) => ({ role, body });
   const fingerprint = digest(new X509Certificate(enrolled.predecessor).raw);
-  const probe = async operationSha256 => {
-    const observation = await runTrustProbe({ ...binding, signingKeyFile, caFile, operationSha256,
-      url: 'https://localhost:' + checkout.address().port + '/checkout', expectedStatus: 200,
-      expectedBodySha256: digest('checkout request accepted'), disallowedIdentities: [] });
+  const probe = async (client, identity, acknowledgeOrder = true) => {
+    const operationSha256 = random();
+    // Simulate split DNS for the same pinned hostname while exercising both real TLS listeners.
+    const observation = await runTrustProbe({ ...binding, vantage: client.id, signingKeyFile: client.signingKeyFile, caFile,
+      operationSha256, dns: { zone: 'localhost', requireDnssec: false, expectedAddresses: [client.address] },
+      bindEndpoint: true, url: 'https://localhost:' + endpoint.port + '/checkout', expectedStatus: 200,
+      expectedBodySha256: digest('checkout request accepted'), disallowedIdentities: [] },
+    { networkLookup: async () => [{ address: client.address, family: 4 }] });
     await api(workflowPath + 'check', post('operator', observation));
     const { payload } = openSignedEnvelope(observation, 'workflow-check', scope.trust.evidenceKeys);
     assert.equal(payload.trust, 'accepted', payload.detail);
     assert.equal(payload.operation, 'passed');
-    return payload;
+    assert.equal(payload.identitySha256, identity);
+    if (acknowledgeOrder) await acknowledge(client, operationSha256);
+    return operationSha256;
   };
-  const acknowledge = async operationSha256 => {
-    assert.ok(acceptedOperations.delete(operationSha256), 'Only an accepted checkout order can reach the ledger');
+  const acknowledge = async (client, operationSha256) => {
+    assert.ok(client.orders.delete(operationSha256), 'Only a checkout order accepted at this location can reach the ledger');
     await api(workflowPath + 'outcome', post('operator', signWorkflowOutcome({ ...binding, ...rule,
-      operationSha256, eventSha256: hash('ledger:' + operationSha256), observedAt: new Date().toISOString(),
+      vantage: client.id, operationSha256, eventSha256: hash('ledger:' + operationSha256), observedAt: new Date().toISOString(),
       result: 'passed' }, application.privateKey)));
   };
   await settings('issuers', post('admin', { id: provider, revision: null, token: enrolled.tokens.read,
@@ -197,9 +213,7 @@ try {
   const source = await inventory(fingerprint);
   await settings('issuer-write-access', post('admin', { provider, providerRevision: source.revision, revision: null, token: enrolled.tokens.sign,
     configuration: { role: actionRole, ttlHours: 20, issuerCertificate: enrolled.issuer, allowRevoke: false } }));
-  const firstOrder = random();
-  assert.equal((await probe(firstOrder)).identitySha256, fingerprint);
-  await acknowledge(firstOrder);
+  for (const client of clients) await probe(client, fingerprint);
 
   const schedule = 'issuer-renewal?operation=schedule';
   const scheduleInput = { lineage: 'checkout-leaf', provider, fingerprint, leadHours: 3, escalationHours: 2,
@@ -208,6 +222,7 @@ try {
   const job = (await issuerState()).renewals.jobs.find(item => item.current);
   assert.equal(job.status, 'awaiting-csr');
   const { proposal } = await settings('issuer-renewal?operation=propose&id=' + job.id, post('operator', { csr: enrolled.successorCsr }));
+  assert.deepEqual(proposal.impact.map(item => item.vantage).sort(), clients.map(client => client.id));
   const action = (operation = '') => 'issuer-action?id=' + proposal.id + (operation ? '&operation=' + operation : '');
   await settings(action('approve'), post('approver', seal(issuerApproval(proposal, new Date().toISOString()), approver.privateKey)));
   const applied = await settings(action('execute'), post('operator', {}));
@@ -215,17 +230,22 @@ try {
   const { certificate, fingerprint: replacement } = applied.providerResult;
   const issued = (await settings(action())).evidence;
   await inventory(replacement);
-  checkout.setSecureContext({ key: file('successor.key'), cert: certificate });
-
-  const pendingOrder = random();
-  assert.equal((await probe(pendingOrder)).identitySha256, replacement);
-  const pending = (await settings(action())).evidence;
+  const successor = { key: file('successor.key'), cert: certificate };
   const progressRoute = 'issuer-renewal?operation=progress&id=' + job.id;
-  const pendingProgress = await settings(progressRoute);
   const advance = { ...scheduleInput, fingerprint: replacement, revision: priorSchedule.revision };
+  east.listener.setSecureContext(successor);
+  await probe(east, replacement);
+  await probe(west, fingerprint);
+  const laggingProgress = await settings(progressRoute);
+  await assert.rejects(settings(schedule, post('operator', advance)), /Verify the renewed leaf/);
+
+  west.listener.setSecureContext(successor);
+  const pendingOrder = await probe(west, replacement, false);
+  const pending = (await settings(action())).evidence;
+  const pendingProgress = await settings(progressRoute);
   await assert.rejects(settings(schedule, post('operator', advance)), /Verify the renewed leaf/);
   await delay(10);
-  await acknowledge(pendingOrder);
+  await acknowledge(west, pendingOrder);
   const narrower = await settings(schedule, post('operator', { ...scheduleInput, maximumReplacementLifetimeHours: 12,
     revision: priorSchedule.revision }));
   assert.equal((await issuerState()).renewals.jobs.find(item => item.current).status, 'replacement-lifetime-exceeded');
@@ -237,14 +257,15 @@ try {
   await settings(schedule, post('operator', { ...advance, revision: reviewed.revision }));
   const completion = await settings('issuer-renewal?operation=evidence&id=' + job.id);
   const recoveredHealth = await api(workflowPath + 'health-export');
-  const progress = { pending: pendingProgress, lifetime: lifetimeProgress, ready: readyProgress };
+  const progress = { lagging: laggingProgress, pending: pendingProgress, lifetime: lifetimeProgress, ready: readyProgress };
   const attestation = seal({ schemaVersion: 1, kind: 'staging-vault-renewal', evidenceClass: 'owned-staging',
+    requiredObservers: clients.map(client => client.id),
     sourceRevision, vaultVersion: enrolled.version, mount, actionRole, limitedSchedule: narrower, issuedSha256: hash(issued),
     pendingSha256: hash(pending), completionSha256: hash(completion), healthSha256: hash(recoveredHealth), progressSha256: hash(progress),
     checkedAt: new Date().toISOString() }, staging.privateKey);
   const evidence = { verification, issuer: enrolled.issuer, authority: staging.publicKey, attestation, issued, pending, completion, recoveredHealth, progress };
   const verified = verifyStagingVaultRenewal(evidence, sourceRevision);
-  assert.equal(verified.signedProgressVerified, true);
+  assert.ok(verified.signedProgressVerified && verified.heldOnOlderLeaf && verified.heldOnMissingObserverOutcome);
   console.log(JSON.stringify(verified));
   writeFileSync(output, JSON.stringify(evidence) + '\n', { mode: 0o644 });
 } finally {
@@ -252,9 +273,9 @@ try {
     server.kill();
     await stopped;
   }
-  if (checkout) {
-    checkout.closeAllConnections();
-    checkout.close();
+  for (const { listener } of clients) {
+    listener?.closeAllConnections();
+    listener?.close();
   }
   rmSync(state, { recursive: true, force: true });
 }
