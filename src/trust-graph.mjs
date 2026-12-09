@@ -1215,10 +1215,6 @@ export function verifyGraphImpact(payload, scope) {
       assert.deepEqual(graph.tlsAlgorithmGaps, algorithms, 'TLS algorithm gaps differ from signed client observations');
       assert.deepEqual(graph.gaps.filter(gap => gap.source === 'TLS algorithms'), algorithms, 'TLS algorithm gaps are missing from the graph');
     }
-    if (hasAnchorCoverage) {
-      assert.deepEqual(graph.tlsTrustAnchorGaps, anchors, 'TLS trust anchor gaps differ from signed client observations');
-      assert.deepEqual(graph.gaps.filter(gap => gap.source === 'TLS trust anchor'), anchors, 'TLS trust anchor gaps are missing from the graph');
-    }
     if (!graph.truncated) {
       const checked = new Set();
       for (const edge of graph.edges) {
@@ -1240,6 +1236,10 @@ export function verifyGraphImpact(payload, scope) {
           }
         }
       }
+    }
+    if (hasAnchorCoverage) {
+      assert.deepEqual(graph.tlsTrustAnchorGaps, anchors, 'TLS trust anchor gaps differ from signed client observations');
+      assert.deepEqual(graph.gaps.filter(gap => gap.source === 'TLS trust anchor'), anchors, 'TLS trust anchor gaps are missing from the graph');
     }
   }
   if (!graph.truncated) {
