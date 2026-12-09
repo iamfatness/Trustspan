@@ -579,6 +579,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       gaps: payload.gaps.length, at: payload.at };
   }
   if (kind === 'workflow-rehearsal') {
+    if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
     assert.equal(payload.targetSha256, scope.selected.targetSha256);
     verifyPaths(payload.paths, scope, { ...payload, lane: 'rehearsal' });
     if (payload.state === 'healthy') assert.ok(payload.paths.every(item => item.status === 'healthy'), 'A required rehearsal path did not pass');

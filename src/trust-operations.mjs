@@ -1047,7 +1047,8 @@ export class TrustOperations {
     const verdict = this.evaluate(target, workflow, policy, now, since, 'rehearsal');
     return seal({ schemaVersion: 1, kind: 'workflow-rehearsal', targetSha256: scope.selected.targetSha256,
       workflow: id, version: workflow.version, policy, since, at: date(now),
-      maxAgeSeconds: workflow.maxAgeSeconds, successCriterion: workflow.successCriterion, ...verdict }, scope.privateKey);
+      maxAgeSeconds: workflow.maxAgeSeconds, successCriterion: workflow.successCriterion,
+      ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }), ...verdict }, scope.privateKey);
   }
 
   hasDueNotifications(target, now = Date.now()) {

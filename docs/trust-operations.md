@@ -683,6 +683,35 @@ The signed reports preserve graph revisions, proposed action, traversal and sour
 
 The offline verifier reports confirmed, potential, and Unknown matches separately. Each reachable workflow entry includes the dependency confidence, support owner, and ordered edge IDs for the verified route. The `observedAlternatives` list includes each alternative's consumer, owner, route, and the source, timestamp, and digest of each observation current at capture. A target-wide report also identifies the workflow and graph revision for each alternative. Declared and expired alternatives are outside this list. Workflow health or rehearsal evidence establishes the business impact. [TO-13 acceptance](trust-observability-spec.md#functional-requirements) · [Trust Observability plan](trust-observability-plan.md)
 
+### Verify a rehearsal with an alternate trust path
+
+Export a **Consumers** query for the affected workflow. Choose an observed alternative on a confirmed consumer. For each required path and observer the alternative will serve, record the edge ID, path ID, enrolled observer ID (or null for a path without named observers), and the opaque operation reference for a dedicated test transaction. The plan also includes the candidate policy and the UTC rehearsal window.
+
+~~~json
+{
+  "schemaVersion": 1,
+  "evidenceClass": "fixture",
+  "policy": "<candidate policy SHA-256>",
+  "from": "<UTC window start>",
+  "to": "<UTC window end>",
+  "checks": [{
+    "edge": "<observed alternative edge ID>",
+    "path": "<required path ID>",
+    "observer": "<enrolled observer ID>",
+    "operationSha256": "<approved test operation SHA-256>"
+  }]
+}
+~~~
+
+An enrolled approver signs the plan against the exact initial impact report. Exercise the approved operation on the candidate in the rehearsal lane. Export the **workflow rehearsal** using the signed window start. Then repeat the same consumer query before the approved window ends. Assemble `review.json` with four signed envelopes in the properties `approval`, `impact` (initial), `currentImpact`, and `rehearsal`.
+
+~~~sh
+node src/trust-graph-alternative-review.mjs approve plan.json impact.json verification.json approver.pem > approval.json
+node src/trust-graph-alternative-review.mjs verify review.json verification.json
+~~~
+
+The review checks that the alternate relationship and consumer remain observed, the enrolled observer captured the approved operation under the candidate policy, and the application signed a passing outcome for that operation. Evidence can identify the exact HTTPS peer certificate, negotiated TLS selection, or a credential, issuer, identity, or token signature in the enrolled verifier decision. A revocation review also requires scoped rejection of the retired peer certificate or verifier credential. Other forms of revocation stay held when direct rejection evidence is unavailable. The output retains Unknown consumers, observed coverage gaps, and query truncation. The command returns 0 for verified approved checks, 1 for held, and 2 for invalid evidence. [Must-have acceptance](must-have-features.md) · [Packaged alternative fixture](candidate-package.md#verify-an-alternate-trust-path-offline)
+
 ### Exercise an independently implemented graph source
 
 Choose one workflow and one read-only source in the approved exercise environment. Confirm the workflow's path and owner. The adapter team implements the v1 snapshot and signing contract, registers its public evidence key, and uses **Enroll or update a graph source** to get the binding for that workflow. Submit a fresh complete snapshot with a relationship the responder expects to trace.
