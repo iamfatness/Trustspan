@@ -189,7 +189,7 @@ export async function runOwnedArgoRollout({ location, source, observeGateway, ba
       phase: app.status.operationState?.phase ?? null, resultGit: app.status.operationState?.syncResult?.revision ?? null,
       candidateDeployments: (app.status.history ?? []).filter(row => row.revision === candidateGit).length }, ctx.observer));
 
-  async function signReceipts(ctx, lane, policy, measurement, port, { use = null, publish = false } = {}) {
+  async function signReceipts(ctx, lane, policy, measurement, withGateway, { use = null, publish = false } = {}) {
     const evidence = open(measurement, 'observation', ctx.scope.trust.evidenceKeys);
     assert.equal(evidence.verdict, 'pass');
     const operationSha256 = hash({ measurement: hash(measurement), operation: nonce() });
@@ -210,14 +210,15 @@ export async function runOwnedArgoRollout({ location, source, observeGateway, ba
       stage('loaded', material, 'runtime');
     }
     const ca = readFileSync(join(ctx.directory, 'pki/gateway.pem'));
-    assert.equal((await ledgerRequest(port, ca, operationSha256, 'GET')).status, 404, 'The new order must be absent from the ledger');
-    assert.equal((await ledgerRequest(port, ca, operationSha256, 'POST')).status, 204, 'The gateway must deliver the staged order');
+    const ledger = method => withGateway(port => ledgerRequest(port, ca, operationSha256, method));
+    assert.equal((await ledger('GET')).status, 404, 'The new order must be absent from the ledger');
+    assert.equal((await ledger('POST')).status, 204, 'The gateway must deliver the staged order');
     const observedAt = iso();
     if (material) stage('exercised', material, 'runtime', observedAt);
     trust.observe(ctx.id, workflowId, seal({ ...channel, observedAt, schemaVersion: 1, kind: 'workflow-check',
       identitySha256: evidence.observedRevision, trust: 'accepted', operation: 'passed', operationSha256,
       detail: 'Staging gateway accepted the order through the observed workload' }, ctx.observer));
-    const recorded = await ledgerRequest(port, ca, operationSha256, 'GET');
+    const recorded = await ledger('GET');
     assert.equal(recorded.status, 200);
     const receipt = JSON.parse(recorded.body);
     assert.deepEqual(receipt, { order: operationSha256, status: 'recorded' });
@@ -228,7 +229,7 @@ export async function runOwnedArgoRollout({ location, source, observeGateway, ba
 
   const checkout = (ctx, lane, options) => observeGateway(ctx.id, lane === 'live' ? 'gateway' : 'preview-candidate',
     'candidate', lane === 'live' ? 'deployment' : 'promotion', false,
-    (measurement, port) => signReceipts(ctx, lane, ctx.policy, measurement, port, options));
+    (measurement, withGateway) => signReceipts(ctx, lane, ctx.policy, measurement, withGateway, options));
 
   async function deploy(ctx, options) {
     const state = store.pending().find(row => row.releaseId === ctx.release);
@@ -241,11 +242,11 @@ export async function runOwnedArgoRollout({ location, source, observeGateway, ba
     }
     assert.ok(receipt && receipt.outcome === 'applied', 'Argo did not apply the approved revision');
     append(ctx, 'receipt', receipt, 'deployment-worker');
-    await observeGateway(ctx.id, 'gateway', 'candidate', 'deployment', false, async (measurement, port) => {
+    await observeGateway(ctx.id, 'gateway', 'candidate', 'deployment', false, async (measurement, withGateway) => {
       assert.equal(append(ctx, 'observe', { observation: measurement }).status, 'monitoring');
       assert.equal(append(ctx, 'complete', {}).status, 'verified');
       trust.monitor(ctx.id, workflowId, operator.id, { version: ctx.workflow.version, policy: ctx.policy });
-      await signReceipts(ctx, 'live', ctx.policy, measurement, port, options);
+      await signReceipts(ctx, 'live', ctx.policy, measurement, withGateway, options);
     });
   }
 
@@ -267,7 +268,7 @@ export async function runOwnedArgoRollout({ location, source, observeGateway, ba
           provenance: 'application', signer: evidenceKeyId(ctx.roles.application.publicKey) } } });
       trust.monitor(ctx.id, workflowId, operator.id, { version: ctx.workflow.version, policy: ctx.oldPolicy });
       const baseline = await observeGateway(ctx.id, 'gateway', 'baseline', 'baseline', false,
-        (measurement, port) => signReceipts(ctx, 'live', ctx.oldPolicy, measurement, port));
+        (measurement, withGateway) => signReceipts(ctx, 'live', ctx.oldPolicy, measurement, withGateway));
       const candidate = await observeGateway(ctx.id, 'preview-candidate', 'candidate', 'promotion');
       const expectedRevision = open(candidate, 'observation', ctx.scope.trust.evidenceKeys).expectedRevision;
       ctx.release = append(ctx, 'propose', { baseline, candidate, baselineGit, candidateGit, expectedRevision, sourceCommit: source }).releaseId;

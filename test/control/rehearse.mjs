@@ -143,23 +143,36 @@ async function gatewayObserve(target, workload, variant, phase, omit = false, on
   let adminPort = 29901;
   let forwarded = '';
   let diagnostic = '';
-  if (mode === 'rollout') {
+  async function startRolloutForward() {
+    forwarded = '';
+    diagnostic = '';
     forward = spawn('kubectl', [...forwardArgs, '--address', '127.0.0.1', ':8444', ':9901'], { stdio: ['ignore', 'pipe', 'pipe'] });
     forward.on('error', error => { diagnostic = error.message; });
     forward.stdout.on('data', chunk => { forwarded += chunk; });
     forward.stderr.on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-1200); });
-  } else {
-    forward = child('kubectl', [...forwardArgs, '28444:8444', '29901:9901']);
+    await until('the allocated gateway and admin ports', () => {
+      if (forward.exitCode !== null || forward.signalCode) throw new Error('Gateway port-forward ended: ' + diagnostic.trim());
+      gatewayPort = forwarded.match(/Forwarding from 127\.0\.0\.1:(\d+) -> 8444\b/)?.[1];
+      adminPort = forwarded.match(/Forwarding from 127\.0\.0\.1:(\d+) -> 9901\b/)?.[1];
+      return gatewayPort && adminPort;
+    }, 30_000);
+  }
+  async function withGateway(request) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await request(Number(gatewayPort));
+      } catch (error) {
+        const disconnected = forward.exitCode !== null || forward.signalCode ||
+          ['ECONNREFUSED', 'ECONNRESET', 'EPIPE'].includes(error.code);
+        if (attempt === 2 || !disconnected) throw error;
+        await stop(forward);
+        await startRolloutForward();
+      }
+    }
   }
   try {
-    if (mode === 'rollout') {
-      await until('the allocated gateway and admin ports', () => {
-        if (forward.exitCode !== null || forward.signalCode) throw new Error('Gateway port-forward ended: ' + diagnostic.trim());
-        gatewayPort = forwarded.match(/Forwarding from 127\.0\.0\.1:(\d+) -> 8444\b/)?.[1];
-        adminPort = forwarded.match(/Forwarding from 127\.0\.0\.1:(\d+) -> 9901\b/)?.[1];
-        return gatewayPort && adminPort;
-      }, 30_000);
-    }
+    if (mode === 'rollout') await startRolloutForward();
+    else forward = child('kubectl', [...forwardArgs, '28444:8444', '29901:9901']);
     const admin = 'http://127.0.0.1:' + adminPort + '/';
     await until('the loopback gateway observer port', async () => {
       if (mode === 'rollout' && (forward.exitCode !== null || forward.signalCode)) throw new Error('Gateway port-forward ended: ' + diagnostic.trim());
@@ -178,7 +191,7 @@ async function gatewayObserve(target, workload, variant, phase, omit = false, on
         stored(target, 'pki/gateway.pem'), '--log-program', 'kubectl', '--log-arg=--context', '--log-arg=' + context,
         '--log-arg=-n', '--log-arg=' + target, '--log-arg=logs', '--log-arg=--tail=300', '--log-arg=' + forwardTarget,
         ...(omit ? ['--omit-upstream'] : []), ...(strict ? ['--rsa-retirement'] : [])], strict ? git(variant) : undefined);
-    if (onObserved) await onObserved(observation, Number(gatewayPort));
+    if (onObserved) await onObserved(observation, withGateway);
     return observation;
   } finally {
     await stop(forward);
