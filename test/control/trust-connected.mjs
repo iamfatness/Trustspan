@@ -1479,7 +1479,20 @@ try {
   await assert.rejects(runCapture('baseline', '--require-live-evidence'), /requires a signed live-customer enrollment/);
   const baselineCapture = await runCapture('baseline');
   const baselineCaptureFile = files('pilot-baseline-capture.json', baselineCapture);
-  const { baseline: baselineHealth } = baselineCapture;
+  const { baseline: baselineHealth, baselineGraph } = baselineCapture;
+  assert.equal(baselineCapture.schemaVersion, 2);
+  assert.ok(verifyTrustExport(baselineGraph, 'trust-graph-impact', verifying));
+  const wrongBaselineOrigin = editGraphImpact(baselineGraph, graph => {
+    graph.connectorOriginSha256.dynatrace = hash('a different configured Dynatrace tenant');
+  });
+  const { payload: { graph: wrongBaselineView } } = openSignedEnvelope(wrongBaselineOrigin, 'trust-graph-impact', [verifying.coordinator]);
+  await assert.rejects(capturePilot('baseline', { origin: base, token: reviewerAccess, enrollment: pilotEnrollment, authorization,
+    preflights: pilotPreflights }, verifying, { fetcher: async (url, request) => {
+    if (url.pathname.endsWith('/health-export')) return Response.json(baselineHealth);
+    if (url.pathname.endsWith('/graph')) return Response.json(wrongBaselineView);
+    assert.ok(url.pathname.endsWith('/graph-impact') && request.method === 'POST');
+    return Response.json({ evidence: wrongBaselineOrigin });
+  } }), /Signed pilot graph connector origins differ from the reviewed preflights/);
   const lookalike = await partnerProbe(partnerPath, { url: partnerOrigin + partnerScenario.requestTargets.gateway, correlateOutcome: true });
   const { payload: lookalikeCheck } = openSignedEnvelope(lookalike, 'workflow-check', verifying.trust.evidenceKeys);
   assert.equal(lookalikeCheck.trust, 'accepted');
@@ -1635,6 +1648,13 @@ try {
   assert.equal(automatedReview.pendingOrder.operationSha256, approvedOrder.operationSha256);
   assert.equal(automatedReview.evidenceSha256.pending, hash(waitingForOrder));
   assert.equal(automatedReview.evidenceSha256.baseline, hash(baselineHealth));
+  assert.equal(automatedReview.baselineGraphVerified, true);
+  assert.equal(automatedReview.evidenceSha256.baselineGraph, hash(baselineGraph));
+  assert.equal(automatedReview.dependencyQueries.baseline.paths.partner.service, partnerPath.to.id);
+  assert.ok(automatedReview.dependencyQueries.baseline.connectorOriginsMatched);
+  assert.ok(automatedReview.verifiedExportBuilds.includes('baseline-dependencies'));
+  assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
+    baselineGraph: automatedBundle.evidence.pendingGraph } }, verifying), /complete baseline dependency graph captured.*before the pilot failure/);
   assert.equal(automatedReview.cbomCoverage.workflowHealthBound, true);
   if (process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE) {
     mkdirSync(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, { recursive: true });

@@ -293,7 +293,7 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/rsa-evidence,dst=/rsa,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/installed-partner-outage.json,dst=/installed-partner-outage.json,readonly" \
             --workdir /kit --entrypoint sh "trustspan-coordinator:$RELEASE_VERSION" -ec '
-              node src/trust-pilot-review.mjs verify-bundle /proof/installed-pilot-capture/bundle.json /proof/installed-pilot-capture/verification.json
+              node src/trust-pilot-review.mjs verify-bundle /proof/installed-pilot-capture/bundle.json /proof/installed-pilot-capture/verification.json --require-baseline-graph
               node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints
               node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-pilot-export-builds --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints
               node test/control/verify-rsa-matrix.mjs /rsa "$1"

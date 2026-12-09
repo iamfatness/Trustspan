@@ -8,7 +8,8 @@ import { verificationScope } from './release-journal.mjs';
 import { requireShape, sha256 } from './release-state.mjs';
 import { verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
 import { createPilotReviewBundle, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
-  verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment, verifyPilotGraphEndpoints } from './trust-pilot-review.mjs';
+  verifyPilotBaselineGraph, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
+  verifyPilotGraphEndpoints } from './trust-pilot-review.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const captureKind = 'trust-pilot-capture';
@@ -61,14 +62,15 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
       try {
         const report = await request(settings + '/graph-impact?' + query, 'signed ' + direction + ' query',
           { revision: view.revision, subject, direction, action: 'rotate' });
-        const { graph, input, result, coordinatorBuild: build } = signed(report.evidence, 'trust-graph-impact');
+        const signedQuery = signed(report.evidence, 'trust-graph-impact');
+        const { graph, input, result, coordinatorBuild: build } = signedQuery;
         assert.ok(graph.workflow === enrollment.workflow && graph.version === enrollment.version && graph.policy === enrollment.policy &&
           graph.revision === view.revision && input.direction === direction && input.subject === subject && input.action === 'rotate' &&
           !graph.truncated && !result.truncated,
         'The signed graph query is incomplete or differs from the approved pilot scope');
         if (coordinatorBuild) assert.deepEqual(build, coordinatorBuild, 'Graph differs from the approved coordinator build');
         verifyPilotGraphEndpoints(graph, enrollment);
-        return { document: report.evidence, graph };
+        return { document: report.evidence, signedQuery, graph };
       } catch (error) {
         if (error.status !== 409 || attempt !== 0) throw error;
       }
@@ -116,14 +118,19 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
   if (mode === 'baseline') {
     assert.equal(prior, undefined, 'Baseline capture starts a new evidence packet');
     const baseline = await request(workflow + '/health-export', 'signed baseline health');
-    baselineHealth(baseline);
-    return { schemaVersion: 1, kind: captureKind, enrollmentSha256, baseline };
+    const initial = baselineHealth(baseline);
+    const { document: baselineGraph, signedQuery } = await captureGraph('dependencies', view => view.root);
+    verifyPilotBaselineGraph(signedQuery, initial, reviewed, approvedOrder?.to);
+    return { schemaVersion: 2, kind: captureKind, enrollmentSha256, baseline, baselineGraph };
   }
-  requireShape(prior, mode === 'pending' ? captureFields : [...captureFields, 'pending', 'pendingGraph']);
-  assert.equal(prior.schemaVersion, 1);
+  assert.ok([1, 2].includes(prior?.schemaVersion), 'Unsupported pilot capture version');
+  const hasBaselineGraph = prior.schemaVersion === 2;
+  requireShape(prior, [...captureFields, ...(hasBaselineGraph ? ['baselineGraph'] : []),
+    ...(mode === 'complete' ? ['pending', 'pendingGraph'] : [])]);
   assert.equal(prior.kind, captureKind);
   assert.equal(prior.enrollmentSha256, enrollmentSha256, 'Capture belongs to another signed pilot approval');
   const initial = baselineHealth(prior.baseline);
+  if (hasBaselineGraph) verifyPilotBaselineGraph(signed(prior.baselineGraph, 'trust-graph-impact'), initial, reviewed, approvedOrder?.to);
   const incidentExport = (id, label) => request(workflow + '/incident-export?' + new URLSearchParams({ id }), label);
 
   if (mode === 'pending') {
@@ -171,6 +178,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
   const incidentWindow = await request(workflow + '/incident-window?' + new URLSearchParams({ from: initial.at, to: closure.at }),
     'signed incident window');
   return createPilotReviewBundle(approval, { baseline: prior.baseline, pending: prior.pending, pendingGraph: prior.pendingGraph,
+    ...(hasBaselineGraph && { baselineGraph: prior.baselineGraph }),
     recovery, graph, cbomEvidence, consumerImpact, incidentWindow, authorization, preflights }, scope, requireLive);
 }
 
