@@ -8,7 +8,7 @@ import { hasHttpsEndpointPin, pathChecks, validateVantages, verifyHttpsEndpointP
 import { evaluateDecision, matchDecisionRule, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, validateConsumerEvidence } from './trust-consumers.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
-import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
+import { sshKeyExchangePurpose, sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { verifyPeerAssociation } from './trust-telemetry.mjs';
 import { discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
 import graphSourceSchema from './trust-graph-source.v1.schema.json' with { type: 'json' };
@@ -287,10 +287,11 @@ function sshDependencies(endpoint, ssh, current, at) {
     name, subject: added('credential', ref, name), relation: 'authenticates-with', status: accepted ? 'observed' : 'unknown',
   }));
   const algorithms = [
-    ['ssh-host-public-key', hostKey?.algorithm, hostVerified],
-    ['ssh-user-public-key', userCertificate?.algorithm, userAccepted],
-  ].filter(([, algorithm]) => algorithm).map(([purpose, algorithm, accepted]) => ({
-    name: purpose === 'ssh-host-public-key' ? 'SSH host public key algorithm' : 'SSH user public key algorithm',
+    ['ssh-host-public-key', hostKey?.algorithm, hostVerified, 'SSH host public key algorithm'],
+    ['ssh-user-public-key', userCertificate?.algorithm, userAccepted, 'SSH user public key algorithm'],
+    [sshKeyExchangePurpose, ssh?.keyExchange, hostVerified, 'SSH key establishment'],
+  ].filter(([, algorithm]) => algorithm).map(([purpose, algorithm, accepted, name]) => ({
+    name,
     subject: added('algorithm', purpose + ':' + algorithm, algorithm + ' · ' + purpose),
     relation: 'uses-algorithm', status: accepted ? 'observed' : 'unknown',
   }));

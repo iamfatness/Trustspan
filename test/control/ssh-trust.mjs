@@ -15,7 +15,7 @@ import { cbomReference, inventoryCbom, signCbom } from '../../src/trust-cbom.mjs
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
-import { readSshCaOutcome, readSshOutcome, sshEndpoint, sshOperation } from '../../src/trust-ssh.mjs';
+import { readSshCaOutcome, readSshOutcome, sshEndpoint, sshKeyExchangePurpose, sshOperation } from '../../src/trust-ssh.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
 import { TrustGraph, traverseGraph } from '../../src/trust-graph.mjs';
 import { transitionReport } from '../../src/trust-transitions.mjs';
@@ -23,6 +23,9 @@ import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mj
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const real = process.env.TRUSTSPAN_TEST_SSHD === '1';
+const legacyKex = 'curve25519-sha256';
+const kexSupport = real ? execFileSync('ssh', ['-Q', 'kex'], { encoding: 'utf8' }).trim().split(/\r?\n/) : [];
+const hybridKex = kexSupport.includes('mlkem768x25519-sha256') ? 'mlkem768x25519-sha256' : 'sntrup761x25519-sha512@openssh.com';
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-ssh-fixture-'));
 const db = new DatabaseSync(':memory:');
 let daemon;
@@ -67,13 +70,14 @@ try {
     daemon.kill();
     await closed;
   }
-  async function startDaemon(certificate) {
+  async function startDaemon(certificate, kex) {
     if (!real) return;
     await stopDaemon();
     daemonOutput = '';
     writeFileSync(file('sshd.conf'), [
       'ListenAddress 127.0.0.1', 'Port ' + port, 'HostKey ' + file('host'), 'PidFile ' + file('sshd.pid'),
       ...(certificate ? ['HostCertificate ' + file(certificate + '.pub')] : []),
+      ...(kex ? ['KexAlgorithms ' + kex] : []),
       'UsePAM yes', 'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'AuthenticationMethods publickey',
       'PermitRootLogin no', 'AllowUsers ' + username, 'StrictModes no', 'DisableForwarding yes', 'MaxSessions 0',
       'TrustedUserCAKeys ' + file('ca.pub'), 'AuthorizedPrincipalsFile ' + file('principals'), 'AuthorizedKeysFile ' + file('authorized'),
@@ -90,7 +94,7 @@ try {
     }
     assert.ok(ready, 'Disposable SSH server did not start: ' + daemonOutput);
   }
-  await startDaemon('initial');
+  await startDaemon('initial', legacyKex);
 
   const [coordinator, approver, observer] = Array.from({ length: 3 }, keys);
   writeFileSync(file('observer.pem'), observer.privateKey);
@@ -163,7 +167,11 @@ try {
     const { fixture, ...extra } = options;
     await delay(3);
     return runTrustProbe({ ...config, ...extra }, real && !fixture ? undefined :
-      { sshConnection: () => readSshOutcome(messages[state], endpoint.hostKeySha256) });
+      { sshConnection: () => {
+        const [hostTrust, userTrust] = readSshOutcome(messages[state], endpoint.hostKeySha256);
+        const keyExchange = state === 'rejectedUser' ? legacyKex : state === 'accepted' && !fixture ? hybridKex : null;
+        return [hostTrust, userTrust, null, keyExchange];
+      } });
   };
   assert.deepEqual(readSshOutcome('Authenticated to fixture using "publickey".', endpoint.hostKeySha256), ['unverified', 'unverified']);
   const wrongHost = real ? { hostPublicKeyFile: file('other-host.pub'), hostKeySha256: publicPin('other-host.pub') } : {};
@@ -186,6 +194,10 @@ try {
   assert.equal(trust.observe(target, workflow, denied).operation, 'failed', daemonOutput);
   const userRejected = inspection();
   assert.equal(report(userRejected).status, 'broken');
+  const deniedCheck = openSignedEnvelope(denied, 'workflow-check', scope.trust.evidenceKeys).payload;
+  assert.equal(deniedCheck.ssh.keyExchange, legacyKex, daemonOutput);
+  assert.equal(coverage(userRejected).pairs[0].ssh.keyExchange, legacyKex);
+  trace(workflow, sshKeyExchangePurpose + ':' + legacyKex, 'confirmed', { kind: 'algorithm' });
   assert.equal(userRejected.cbom.dependencies[0].dependsOn.some(ref => ref.includes('ssh-user-certificate')), false);
   sshCoverage(userRejected, 'verified', 'rejected');
   const rejectedUserCa = trace(workflow, endpoint.userCaSha256, 'unknown');
@@ -202,7 +214,10 @@ try {
   const tested = claimedUserUse.services[0].properties.find(item => item.name === 'trustspan:ssh-user-certificate-tested').value;
   claimedUserUse.dependencies[0].dependsOn.push(tested);
   assert.throws(() => coverage({ ...userRejected, inventory: signCbom(claimedUserUse, scope) }), /SSH runtime dependencies differ/);
-  if (real) writeFileSync(file('principals'), 'fixture-observer\n');
+  if (real) {
+    writeFileSync(file('principals'), 'fixture-observer\n');
+    await startDaemon('initial', hybridKex);
+  }
   const accepted = await observation('accepted');
   assert.equal(trust.observe(target, workflow, accepted).operation, 'passed', daemonOutput);
   const recovered = inspection();
@@ -213,7 +228,36 @@ try {
   const recoveredUserAlgorithm = trace(workflow, 'ssh-user-public-key:ssh-ed25519', 'confirmed', { kind: 'algorithm' });
   trace(workflow, 'ssh-host-public-key:ssh-ed25519', 'confirmed', { kind: 'algorithm' });
   const recoveredCheck = openSignedEnvelope(accepted, 'workflow-check', scope.trust.evidenceKeys).payload;
+  assert.equal(recoveredCheck.ssh.keyExchange, hybridKex, daemonOutput);
+  assert.equal(coverage(recovered).pairs[0].ssh.keyExchange, hybridKex);
+  const recoveredExchange = trace(workflow, sshKeyExchangePurpose + ':' + hybridKex, 'confirmed', { kind: 'algorithm' });
   trace(workflow, recoveredCheck.ssh.userCertificate.fingerprint, 'confirmed');
+  const sshWindow = { workflow, purpose: sshKeyExchangePurpose, lane: 'live', policy, to: null, includeReceipts: true,
+    selections: { legacy: [legacyKex], successor: [], hybrid: [hybridKex] } };
+  const sshTransition = transitionReport(trust, target, { ...sshWindow, from: trust.workflow(target, workflow).monitoringSince });
+  const sshHealth = trust.healthReport(target, workflow);
+  const sshCriteria = { schemaVersion: 1, purpose: sshKeyExchangePurpose, acceptedSelections: [hybridKex],
+    minimumAdoptionPercent: 100, minimumAttemptsPerCohort: 1 };
+  const sshReview = verifyTransitionCoverage(sshTransition.evidence, sshHealth, scope, Date.now(), sshCriteria);
+  assert.deepEqual(sshReview.sshPaths, [path.id]);
+  assert.deepEqual(sshReview.totals, { attempts: 3, legacy: 1, successor: 0, hybrid: 1, other: 0, unknown: 1,
+    succeeded: 2, failed: 1, inconclusive: 0 });
+  assert.equal(sshReview.probeReceiptsVerified, 3);
+  assert.equal(sshReview.readiness.status, 'hold');
+  const migrated = transitionReport(trust, target, { ...sshWindow, from: deniedCheck.observedAt });
+  const migratedReview = verifyTransitionCoverage(migrated.evidence, trust.healthReport(target, workflow), scope, Date.now(), sshCriteria);
+  assert.equal(migratedReview.readiness.status, 'meets-criteria');
+  const changedEndpoint = openSignedEnvelope(sshTransition.evidence, 'trust-transition', [scope.coordinator]).payload;
+  changedEndpoint.cohorts[0].sshEndpoint.port++;
+  assert.throws(() => verifyTransitionCoverage(seal(changedEndpoint, coordinator.privateKey), sshHealth, scope),
+    /Transition probe uses a different SSH endpoint/);
+  const withoutKex = await observation('accepted', { fixture: true, lane: 'rehearsal' });
+  trust.observe(target, workflow, withoutKex);
+  const unknownNegotiation = transitionReport(trust, target, { ...sshWindow, lane: 'rehearsal',
+    from: trust.workflow(target, workflow).monitoringSince });
+  const unknownReview = verifyTrustExport(unknownNegotiation.evidence, 'trust-transition', scope);
+  assert.equal(unknownReview.totals.unknown, 1);
+  assert.equal(unknownReview.totals.inconclusive, 1);
   const tlsPurpose = 'tls-key-establishment';
   const sshOnlyTransition = transitionReport(trust, target, { workflow, purpose: tlsPurpose, lane: 'live', policy,
     from: trust.workflow(target, workflow).monitoringSince, to: null, includeReceipts: true,
@@ -239,6 +283,7 @@ try {
   assert.equal(stale.bom.dependencies.length, 0);
   sshCoverage(inspect(workflow, staleAt), 'unverified', 'unverified', staleAt);
   trace(workflow, endpoint.userCaSha256, 'unknown', { at: staleAt });
+  trace(workflow, sshKeyExchangePurpose + ':' + hybridKex, 'unknown', { kind: 'algorithm', at: staleAt });
   trace(workflow, endpoint.hostKeySha256, 'unknown', { at: staleAt });
   const changed = openSignedEnvelope(recovered.report, 'workflow-health', [scope.coordinator]).payload;
   changed.paths[0].locations[0].ssh.userTrust = 'rejected';
@@ -247,10 +292,11 @@ try {
     evidenceClass: 'fixture',
     source: real ? 'Disposable OpenSSH user certificate authentication' : 'OpenSSH keys with simulated client diagnostics',
     verification, declared, hostRejected, userRejected, recovered,
+    sshTransition: { report: sshTransition.evidence, health: sshHealth },
     tlsTransition: { report: sshOnlyTransition.evidence, health: transitionHealth, criteria: tlsCriteria },
     graphImpact: { declaredUserCa: declaredUserCa.evidence, rejectedHostKey: rejectedHostKey.evidence, rejectedUserCa: rejectedUserCa.evidence,
       verifiedHostWithDeniedUser: verifiedHostWithDeniedUser.evidence, recoveredUserCa: recoveredUserCa.evidence,
-      recoveredUserAlgorithm: recoveredUserAlgorithm.evidence },
+      recoveredUserAlgorithm: recoveredUserAlgorithm.evidence, recoveredExchange: recoveredExchange.evidence },
   }, null, 2) + '\n');
 
   const caWorkflow = 'host-ca-access';

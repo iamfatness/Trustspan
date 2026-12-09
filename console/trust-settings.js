@@ -273,7 +273,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     }
     const form = node(block, 'form', '', 'trust-form');
     const workflow = field(form, 'Workflow', { choices: workflows.map(item => [item.id, item.name]), value: workflows[0].id });
-    const purposes = [['tls-key-establishment', 'TLS key establishment'], ['tls-certificate-signature', 'TLS certificate signature'],
+    const purposes = [['tls-key-establishment', 'TLS key establishment'], ['ssh-key-establishment', 'SSH key establishment'],
+      ['tls-certificate-signature', 'TLS certificate signature'],
       ['tls-server-public-key', 'TLS server public key'], ['delegated-credential', 'Delegated credential'],
       ['webhook-credential', 'Signed webhook credential'], ['federation-credential', 'Federation credential'],
       ['federation-token-signature', 'Federated token signature'], ['artifact-verifier-credential', 'Artifact verifier credential']];
@@ -299,6 +300,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         purpose.value === 'federation-token-signature' ? 'Enter comma-separated token signing algorithms, such as RS256 or ES256.' :
           purpose.value === 'tls-server-public-key' ? 'Enter comma-separated algorithm and key sizes or curves, such as rsa:2048.' :
           purpose.value === 'tls-certificate-signature' ? 'Enter comma-separated certificate signature OIDs.' :
+          purpose.value === 'ssh-key-establishment' ? 'Enter comma-separated SSH key exchange names, such as curve25519-sha256.' :
             'Enter comma-separated TLS group names, such as X25519.';
     };
     purpose.addEventListener('change', updatePurpose);

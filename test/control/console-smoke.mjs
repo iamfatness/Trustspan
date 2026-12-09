@@ -1418,6 +1418,8 @@ try {
   await page.getByRole('button', { name: 'Download CycloneDX CBOM' }).click();
   assert.equal((await cbomDownload).suggestedFilename(), 'trustspan-cbom.json');
   await settingsView.selectOption('transitions');
+  await page.getByLabel('Cryptographic purpose').selectOption('ssh-key-establishment');
+  await page.getByText('Enter comma-separated SSH key exchange names, such as curve25519-sha256.').waitFor();
   await page.getByLabel('Cryptographic purpose').selectOption('tls-server-public-key');
   await page.getByLabel('Successor selections').fill('rsa:2048');
   await page.getByRole('button', { name: 'Measure transition' }).click();
