@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { isIP } from 'node:net';
 import { evidenceKeyId } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { ldapsEndpoint, ldapsOperation } from './trust-ldaps.mjs';
+import { ldapsOperation, validateLdapsEndpoint } from './trust-ldaps.mjs';
 import { sshOperation, validateSshEndpointPin } from './trust-ssh.mjs';
 
 export function httpsProbeUrl(value) {
@@ -42,8 +42,7 @@ export function verifyLdapsAnchorEnrollment(probe, signer, location) {
   if (probe.endpoint?.operation !== ldapsOperation || !probe.transport?.trustAnchorSha256) return;
   assert.ok(location?.endpoint?.operation === ldapsOperation && location.id === probe.vantage && location.signer === signer,
     'Use the enrolled LDAPS observer and endpoint for TLS anchor evidence');
-  const { hostname, port } = location.endpoint;
-  assert.deepEqual(location.endpoint, ldapsEndpoint('ldaps://' + hostname + ':' + port), 'Use the exact enrolled LDAPS endpoint');
+  validateLdapsEndpoint(location.endpoint);
   assert.deepEqual(probe.endpoint, location.endpoint, 'Probe must use the enrolled LDAPS endpoint');
 }
 
@@ -60,10 +59,9 @@ export function validateVantages(value, paths, evidenceKeys) {
     for (const item of locations) {
       requireShape(item, ['id', 'signer', ...(Object.hasOwn(item, 'endpoint') ? ['endpoint'] : [])]);
       if (Object.hasOwn(item, 'endpoint')) {
-        const { hostname, port, operation } = item.endpoint;
         if (hasHttpsEndpointPin(item.endpoint)) validateHttpsEndpointPin(item.endpoint);
-        else if (operation === sshOperation) validateSshEndpointPin(item.endpoint);
-        else assert.deepEqual(item.endpoint, ldapsEndpoint('ldaps://' + hostname + ':' + port), 'Use the exact enrolled LDAPS endpoint');
+        else if (item.endpoint.operation === sshOperation) validateSshEndpointPin(item.endpoint);
+        else validateLdapsEndpoint(item.endpoint);
       }
       assert.match(item.id, identifier, 'Use a lowercase observer location identifier');
       assert.match(item.signer, sha256, 'Pin the observer signing key digest');

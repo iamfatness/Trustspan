@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { checkStream, hasHttpsEndpointPin, validateHttpsEndpointPin, verifyHttpsEndpointPin } from './trust-vantages.mjs';
+import { checkStream, hasHttpsEndpointPin, validateHttpsEndpointPin, verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment } from './trust-vantages.mjs';
+import { ldapsOperation, validateLdapsEndpoint } from './trust-ldaps.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation, validateSshEndpointPin, validateSshObservation } from './trust-ssh.mjs';
 
@@ -121,6 +122,7 @@ export function transitionReport(trust, target, input, now = Date.now()) {
       vantage: location?.id ?? null, available: 0, latest: null, samples: [],
       ...(includeReceipts && { observerKey: location?.signer ?? null,
         ...(hasHttpsEndpointPin(location?.endpoint) && { httpsEndpoint: location.endpoint }),
+        ...(location?.endpoint?.operation === ldapsOperation && { ldapsEndpoint: location.endpoint }),
         ...(sshOnly && { sshEndpoint: location.endpoint }) }) })));
   assert.ok(cohorts.length || (!sshOnly && sshPaths.length), 'No required paths are enrolled for this cryptographic purpose');
   const probeReceipts = {};
@@ -166,6 +168,8 @@ function verifyProbeReceipt(report, cohort, sample, scope, receipts) {
   assert.ok(proof && hash(proof) === sample.observationSha256, 'Missing or mismatched transition probe receipt');
   const { payload, signer } = openSignedEnvelope(proof, 'workflow-check', scope.trust.evidenceKeys);
   verifyHttpsEndpointPin(payload, signer, { id: cohort.vantage, signer: cohort.observerKey, endpoint: cohort.httpsEndpoint });
+  verifyLdapsAnchorEnrollment(payload, signer, { id: cohort.vantage, signer: cohort.observerKey, endpoint: cohort.ldapsEndpoint });
+  if (cohort.ldapsEndpoint) assert.deepEqual(payload.endpoint, cohort.ldapsEndpoint, 'Transition probe uses a different LDAPS endpoint');
   if (cohort.vantage !== null) assert.equal(signer, cohort.observerKey, 'Transition probe uses a different observer key');
   assert.equal(payload.targetSha256, report.targetSha256);
   assert.equal(payload.workflow, report.workflow.id);
@@ -274,6 +278,11 @@ export function verifyTransition(report, scope) {
     if (Object.hasOwn(cohort, 'httpsEndpoint')) {
       assert.ok(includesReceipts && cohort.vantage !== null, 'An HTTPS endpoint requires signed observer receipts');
       validateHttpsEndpointPin(cohort.httpsEndpoint);
+    }
+    if (Object.hasOwn(cohort, 'ldapsEndpoint')) {
+      assert.ok(includesReceipts && !profile && !sshOnly && cohort.vantage !== null && !Object.hasOwn(cohort, 'httpsEndpoint'),
+        'An LDAPS endpoint requires signed TLS transition observer receipts');
+      validateLdapsEndpoint(cohort.ldapsEndpoint);
     }
     if (includesReceipts) {
       assert.ok(cohort.vantage === null ? cohort.observerKey === null : observerKeys.has(cohort.observerKey),

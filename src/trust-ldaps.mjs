@@ -15,6 +15,11 @@ export function ldapsEndpoint(value) {
   return { hostname, port, operation: ldapsOperation };
 }
 
+export function validateLdapsEndpoint(endpoint) {
+  const { hostname, port } = endpoint;
+  assert.deepEqual(endpoint, ldapsEndpoint('ldaps://' + hostname + ':' + port), 'Use the exact enrolled LDAPS endpoint');
+}
+
 function field(tag, value) {
   const body = Buffer.isBuffer(value) ? value : Buffer.from(value);
   return Buffer.concat([Buffer.from([tag, body.length]), body]);
