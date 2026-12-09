@@ -13,6 +13,7 @@ export function assignedTeamAcceptance(destinations, group) {
 export function assignmentNotice(target, event, action) {
   return { kind: 'trust-incident-reassigned', target, id: event.id, workflow: event.workflow, name: event.name, at: action.at,
     recipients: [action.group.id], assignment: { request: action.request, group: action.group },
+    ...(Object.hasOwn(action, 'noticeSequence') && { noticeSequence: action.noticeSequence }),
     findings: [{ from: 'Incident response', to: action.group.name, status: 'reassigned' }] };
 }
 
@@ -72,7 +73,8 @@ export function verifyIncidentActions(payload, scope) {
   const verified = [];
   let prior = null;
   for (const action of assignments) {
-    requireShape(action, ['type', 'request', 'actor', 'at', 'note', 'group', 'previousAssignment', 'fromGroups', 'incidentStateSha256']);
+    requireShape(action, ['type', 'request', 'actor', 'at', 'note', 'group', 'previousAssignment', 'fromGroups', 'incidentStateSha256',
+      ...(Object.hasOwn(action, 'noticeSequence') ? ['noticeSequence'] : [])]);
     requireShape(action.group, ['id', 'name']);
     assert.match(action.group.id, incidentSupportGroup);
     assert.ok(typeof action.group.name === 'string' && action.group.name.trim() && action.group.name.length <= 160,

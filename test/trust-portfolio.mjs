@@ -407,7 +407,10 @@ try {
   assert.equal(emptyBacklog.incidents.unresolvedAtWindowEnd, 0);
 
   const { payload: oldIncident } = openSignedEnvelope(first.incidents[0], 'trust-incident', [verificationScope(complete).coordinator]);
-  for (const event of oldIncident.events) delete event.affected;
+  for (const event of oldIncident.events) {
+    delete event.affected;
+    delete event.noticeSequence;
+  }
   delete oldIncident.deliveries;
   const olderReview = verifyWorkflowPortfolio({ ...input, workflows: [
     { ...first, incidents: [seal(oldIncident, coordinator.privateKey)] }, second,

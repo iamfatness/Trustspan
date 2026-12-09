@@ -110,8 +110,15 @@ createServer({ cert: serverCertificate, key: readFileSync(serverKeyFile) }, asyn
         httpStatus: status, at: new Date().toISOString() }, receiptKey)));
       return response.writeHead(status).end();
     }
-    assert.ok(['trust-incident-opened', 'trust-incident-recovered', 'trust-incident-reassigned'].includes(event.kind));
+    assert.ok(['trust-incident-opened', 'trust-incident-updated', 'trust-incident-recovered', 'trust-incident-reassigned'].includes(event.kind));
     assert.match(event.id, sha256);
+    assert.ok(Number.isSafeInteger(event.noticeSequence) && event.noticeSequence > 0);
+    assert.equal(request.headers['x-trustspan-incident'], event.id);
+    assert.equal(request.headers['x-trustspan-incident-sequence'], String(event.noticeSequence));
+    if (event.kind === 'trust-incident-updated') {
+      assert.match(request.headers['idempotency-key'], sha256);
+      return response.writeHead(204).end();
+    }
     const handoff = event.kind === 'trust-incident-reassigned';
     const handoffRecovery = event.kind === 'trust-incident-recovered' && reassigned.has(event.id);
     const groups = handoffRecovery ? [routing.primaryGroup, routing.successorGroup] : [successor ? routing.successorGroup : routing.primaryGroup];
@@ -129,7 +136,7 @@ createServer({ cert: serverCertificate, key: readFileSync(serverKeyFile) }, asyn
     const deliveryId = hash({ event: notificationSha256, destination });
     assert.equal(request.headers['idempotency-key'], deliveryId, 'Notification ID differs from the configured route');
     const receipt = { schemaVersion: 1, sourceRevision, receiverPod, target: event.target, workflow: event.workflow,
-      incident: event.id, notice: event.kind, notificationSha256, deliveryId, at: new Date().toISOString() };
+      incident: event.id, notice: event.kind, noticeSequence: event.noticeSequence, notificationSha256, deliveryId, at: new Date().toISOString() };
     if ((!backup && !successor && event.id !== primaryIncident && !handoff && !handoffRecovery) ||
         (backup && event.kind === 'trust-incident-opened' && !deferred.has(deliveryId))) {
       if (backup) deferred.add(deliveryId);

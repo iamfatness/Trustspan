@@ -6,6 +6,7 @@ import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
 import { assignedTeamAcceptance } from './trust-incident-assignment.mjs';
+import { incidentStateNotice } from './trust-incident-notices.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
 
@@ -33,7 +34,7 @@ function noticeAtCutoff(payload, event, kind, confirmedAt, target, asOf) {
   const deliveries = (payload.deliveries ?? []).filter(delivery => delivery.kind === kind);
   assert.ok(deliveries.length <= 1, 'Incident has repeated delivery evidence for one checkpoint');
   const [delivery] = deliveries;
-  const bound = delivery?.id === hash({ kind, target, ...event });
+  const bound = delivery?.id === hash(incidentStateNotice(target, kind, event));
   const coveredThroughCutoff = payload.at >= asOf;
   const confirmed = bound && confirmedAt && confirmedAt <= asOf ? confirmedAt : null;
   const receipts = (bound ? delivery.acceptedDestinations ?? [] : []).filter(receipt => receipt.acceptedAt <= asOf);
@@ -109,6 +110,7 @@ export function verifyIncidentMetrics(document, scope, now = Date.now(), { asOf,
     workflow: payload.workflow, incident: payload.id, evidenceSha256: hash(document),
     openingNoticeAttempts: opened.attempts,
     openingNotice: opened.status,
+    ...(verified.noticeSequence && { noticeSequence: verified.noticeSequence }),
     ...(verified.openingOwners && { openingNoticeOwners: verified.openingOwners }),
     ...(verified.responseAssignments && { responseAssignments: verified.responseAssignments }),
     ...(opened.backup && { openingNoticeBackup: opened.backup }),

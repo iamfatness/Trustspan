@@ -524,10 +524,12 @@ try {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString('utf8');
-    const { kind, incidentUrl } = JSON.parse(body);
+    const { kind, incidentUrl, id: incident, noticeSequence } = JSON.parse(body);
     const id = req.headers['idempotency-key'];
     assert.match(id, /^[a-f0-9]{64}$/);
-    deliveries.push({ destination, kind, id, incidentUrl });
+    assert.equal(req.headers['x-trustspan-incident'], incident);
+    assert.equal(req.headers['x-trustspan-incident-sequence'], String(noticeSequence));
+    deliveries.push({ destination, kind, id, incidentUrl, noticeSequence });
     if (destination === 'on-call' && onCallUnavailable) {
       res.writeHead(503).end();
       return;
@@ -832,6 +834,7 @@ try {
       ['interrupted-webhook', 'on-call', 'operations-webhook']);
     for (const retry of openingRetries) {
       assert.equal(retry.id, originalOpening.get(retry.destination));
+      assert.equal(retry.noticeSequence, 1);
       assert.equal(retry.incidentUrl, configuredConsole + incidentPathname);
     }
     assert.equal(receipts.size, 4, 'A lost response or interrupted send must not create a duplicate receiver record');
@@ -844,7 +847,7 @@ try {
     assert.equal(deliveries.filter(item => item.kind === 'trust-incident-opened' && item.destination === 'helpdesk').length, 1);
     assert.equal(deliveries.filter(item => item.kind === 'trust-incident-recovered').length, 4);
     assert.ok(deliveries.filter(item => item.kind === 'trust-incident-recovered')
-      .every(item => item.incidentUrl === recoveredConsole + incidentPathname));
+      .every(item => item.incidentUrl === recoveredConsole + incidentPathname && item.noticeSequence === 2));
     for (const destination of originalOpening.keys()) {
       assert.deepEqual([...receipts.values()].filter(item => item.destination === destination).map(item => item.kind),
         ['trust-incident-opened', 'trust-incident-recovered']);

@@ -21,6 +21,7 @@ import { rolloutTransitionBlocker } from './trust-transition-coverage.mjs';
 import { incidentBackupRouteId, isIncidentCheckpointNotice, isIncidentNotice, validateIncidentBackup, verifyIncidentDestinations,
   verifyIncidentRouteStates } from './trust-notification-status.mjs';
 import { verifyIncidentActions, verifyOpeningOwnership } from './trust-incident-assignment.mjs';
+import { incidentStateNotice, verifyIncidentNoticeSequence } from './trust-incident-notices.mjs';
 import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, consumerOutcomeBlocker, unknownConsumerImpact, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, rotationExposures,
@@ -586,7 +587,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         const event = delivery.kind === 'trust-incident-opened' ? payload.events[0] : payload.events.at(-1);
         assert.ok(isIncidentCheckpointNotice(delivery.kind) &&
           (delivery.kind === 'trust-incident-opened' ? event.open : !event.open), 'Destination receipt is outside an incident checkpoint');
-        assert.equal(delivery.id, hash({ kind: delivery.kind, target: scope.selected.targetId, ...event }),
+        assert.equal(delivery.id, hash(incidentStateNotice(scope.selected.targetId, delivery.kind, event)),
           'Destination receipt belongs to another incident notice');
         verifyIncidentDestinations(delivery, event, payload.at, scope);
         verifyIncidentRouteStates(delivery, event, payload.at);
@@ -657,6 +658,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     }
     const openingOwners = verifyOpeningOwnership(payload.events[0], payload.checks[0]);
     const responseAssignments = verifyIncidentActions(payload, scope);
+    const noticeSequence = verifyIncidentNoticeSequence(payload, scope);
     const deploymentContext = Object.hasOwn(payload, 'deploymentEvidence')
       ? verifyIncidentDeploymentContext(payload.deploymentEvidence, payload, scope, now) : undefined;
     const closed = !payload.events.at(-1).open;
@@ -665,6 +667,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       ...(openingOwners.length && { openingOwners }),
       ...(openingTransportConfirmations && { openingTransportConfirmations }),
       ...(responseAssignments.length && { responseAssignments }),
+      ...(noticeSequence && { noticeSequence }),
       ...(deploymentContext && { deploymentContext }),
       ...recoveryProbeTiming,
       missingEvidenceEvents: payload.checks.filter(item => !item).length, at: payload.at };
