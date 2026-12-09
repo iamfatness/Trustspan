@@ -684,7 +684,11 @@ function paintIncident(parent, target, workflow, expanded = false, onReport, ini
     const actions = report.actions.map(action => ({ ...action,
       label: action.type === 'reassigned' ? 'Response assigned to ' + action.group.name + ' by ' + action.actor :
         action.type === 'acknowledged' ? 'Acknowledged by ' + action.actor : 'Mitigation by ' + action.actor }));
-    for (const item of [...changes, ...actions].sort((a, b) => a.at.localeCompare(b.at))) {
+    const deployments = report.deploymentContext?.changes.map(change => ({ ...change,
+      label: change.status === 'decision-linked' ? 'Deployment linked to artifact decision' : 'Candidate deployment',
+      note: (change.direction === 'rollback' ? 'Rollback' : 'Promotion') + ' · Release ' + change.releaseId + ' · Artifact SHA-256 ' +
+        change.artifactSha256 + (change.decision ? ' · Verifier result ' + change.decision : '') })) ?? [];
+    for (const item of [...changes, ...actions, ...deployments].sort((a, b) => a.at.localeCompare(b.at))) {
       const line = put(timeline, 'li', '', 'trust-path');
       put(line, 'strong', item.label);
       put(line, 'p', time(item), 'meta');
@@ -692,6 +696,7 @@ function paintIncident(parent, target, workflow, expanded = false, onReport, ini
       for (const finding of item.findings ?? []) put(line, 'p', [finding.from + ' → ' + finding.to,
         finding.vantage, finding.supportGroup.name, finding.detail ?? healthLabels[finding.status]].filter(Boolean).join(' · '), 'meta');
     }
+    if (report.deploymentContext?.truncated) put(content, 'p', 'Deployment history is incomplete for this incident.', 'meta');
     const delivery = report.deliveries.at(-1);
     if (delivery && !expanded) put(content, 'p', delivery.deliveredAt ? 'Latest notification delivered ' + new Date(delivery.deliveredAt).toLocaleString() :
       'Latest notification pending · ' + delivery.attempts + ' attempts', 'meta');

@@ -475,7 +475,9 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     ...(requireRecordedDispatchHolds && { recordedDispatchHoldsVerified: true }) };
 }
 
-export function verifyArtifactRecovery(report, expectedSource, { requireArtifactImpact = false, requireMonitoringPolicyChange = false } = {}) {
+export function verifyArtifactRecovery(report, expectedSource, {
+  requireArtifactImpact = false, requireMonitoringPolicyChange = false, requireArtifactIncidentContext = false,
+} = {}) {
   checkManifest(report, 'artifact-recovery', expectedSource, [1, 2]);
   if (requireArtifactImpact) assert.equal(report.schemaVersion, 2, 'Current package requires signed artifact impact evidence');
   const { manifest } = report;
@@ -501,6 +503,24 @@ export function verifyArtifactRecovery(report, expectedSource, { requireArtifact
   assert.equal(replacement.artifact.candidate.status, 'accepted');
   assert.equal(replacement.deployedArtifact.sha256, replacement.artifact.candidate.sha256);
   assert.notEqual(replacement.deployedArtifact.sha256, blocked.artifact.candidate.sha256);
+  const incidentContext = report.candidateDeploymentIncident || report.recoveredDeploymentIncident;
+  if (requireArtifactIncidentContext || incidentContext) {
+    assert.ok(report.candidateDeploymentIncident && report.recoveredDeploymentIncident, 'Current package requires both artifact incident checkpoints');
+    const opened = verifyTrustExport(report.candidateDeploymentIncident, 'trust-incident', scope);
+    const recovered = verifyTrustExport(report.recoveredDeploymentIncident, 'trust-incident', scope);
+    assert.equal(opened.status, 'open');
+    assert.equal(recovered.status, 'recovered');
+    assert.equal(recovered.workflow, manifest.workflow);
+    assert.equal(recovered.incident, opened.incident);
+    assert.equal(opened.deploymentContext.changes.find(change => change.releaseId === replacement.releaseId).status, 'candidate');
+    assert.deepEqual(recovered.deploymentContext.changes.filter(change => change.releaseId === rollback.releaseId).map(change => change.direction),
+      ['promotion', 'rollback']);
+    const linked = recovered.deploymentContext.changes.find(change => change.releaseId === replacement.releaseId);
+    assert.equal(linked.status, 'decision-linked');
+    assert.equal(linked.decision, 'denied');
+    assert.equal(linked.artifactSha256, replacement.deployedArtifact.sha256);
+    assert.equal(linked.path, manifest.path);
+  }
   const scopes = new Map([[manifest.target, scope]]);
   assert.equal(verifyTrustExport(report.heldRollout, 'trust-rollout', scope, scopes).status, 'awaiting-final-evidence');
   assert.equal(verifyTrustExport(report.rollout, 'trust-rollout', scope, scopes).retired, true);
@@ -576,7 +596,8 @@ export function verifyArtifactRecovery(report, expectedSource, { requireArtifact
     ...(report.monitoringPolicyChange && { monitoringPolicyChangeVerified: true }),
     ...(report.schemaVersion === 2 && { signingKeyImpactVerified: true }),
     ...(report.inventory && { artifactInventoryVerified: true }),
-    ...(report.rollbackInventory && { rollbackInventoryVerified: true }) };
+    ...(report.rollbackInventory && { rollbackInventoryVerified: true }),
+    ...(incidentContext && { artifactIncidentDeploymentContextVerified: true }) };
 }
 
 function verifyRenewalRouting(report, scope, renewal) {
@@ -721,8 +742,8 @@ export function verifyShortCertificateRenewal(report, expectedSource, { requireR
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [directory, source, ...flags] = process.argv.slice(2);
-  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-renewal-routing', '--require-artifact-impact', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls', '--require-latest-transition-rollout', '--require-recorded-dispatch-holds', '--require-rollout-probe-receipts', '--require-renewal-probe-receipts', '--require-consumer-receipt-chronology', '--require-retirement-receipt-timing'].includes(flag)),
-    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-renewal-routing] [--require-artifact-impact] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls] [--require-latest-transition-rollout] [--require-recorded-dispatch-holds] [--require-rollout-probe-receipts] [--require-renewal-probe-receipts] [--require-consumer-receipt-chronology] [--require-retirement-receipt-timing]');
+  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-renewal-routing', '--require-artifact-impact', '--require-artifact-incident-context', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls', '--require-latest-transition-rollout', '--require-recorded-dispatch-holds', '--require-rollout-probe-receipts', '--require-renewal-probe-receipts', '--require-consumer-receipt-chronology', '--require-retirement-receipt-timing'].includes(flag)),
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-renewal-routing] [--require-artifact-impact] [--require-artifact-incident-context] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls] [--require-latest-transition-rollout] [--require-recorded-dispatch-holds] [--require-rollout-probe-receipts] [--require-renewal-probe-receipts] [--require-consumer-receipt-chronology] [--require-retirement-receipt-timing]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
   const requireSignedCbom = flags.includes('--require-signed-cbom');
   console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom,
@@ -735,7 +756,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     requireConsumerReceiptChronology: flags.includes('--require-consumer-receipt-chronology'),
     requireRetirementReceiptTiming: flags.includes('--require-retirement-receipt-timing') })));
   console.log(JSON.stringify(verifyArtifactRecovery(read('artifact-recovery.json'), source,
-    { requireArtifactImpact: flags.includes('--require-artifact-impact'), requireMonitoringPolicyChange: flags.includes('--require-monitoring-policy-change') })));
+    { requireArtifactImpact: flags.includes('--require-artifact-impact'), requireMonitoringPolicyChange: flags.includes('--require-monitoring-policy-change'),
+      requireArtifactIncidentContext: flags.includes('--require-artifact-incident-context') })));
   const renewal = 'short-certificate-renewal.json';
   const requireRouting = flags.includes('--require-renewal-routing');
   const requireProbeReceipts = flags.includes('--require-renewal-probe-receipts');

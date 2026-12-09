@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { generateKeyPairSync, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,6 +16,7 @@ import { ReleaseStore } from '../../src/release-store.mjs';
 import { inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
+import { signDecision } from '../../src/trust-decisions.mjs';
 import { TrustGraph } from '../../src/trust-graph.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
@@ -34,6 +35,7 @@ const publisher = key();
 const successorPublisher = key();
 const retired = key();
 const verifier = key();
+const workflowVerifier = key();
 const deployer = key();
 const coordinator = key();
 const observer = key();
@@ -43,10 +45,12 @@ const distributionSource = key();
 const reviewer = key();
 const manifest = { schemaVersion: 1, targetId: 'artifact-stage', environment: 'stage', topology: 'kubernetes-envoy',
   profile: 'gateway-tls', policySha256: hash('checkout-artifact') };
-const config = { manifest, mode: 'deploy', deploymentBinding: hash('artifact fixture deployment'), coordinatorKey: coordinator.publicKey,
+const demo = argoConfig({ context: 'artifact-fixture', namespace: 'argocd', application: 'checkout', project: 'trustspan',
+  repoURL: 'https://git.fixture.invalid/checkout', path: 'deploy', destinationNamespace: 'checkout' });
+const config = { manifest, mode: 'deploy', deploymentBinding: hash(demo), coordinatorKey: coordinator.publicKey,
   artifactPolicy: { allowedKeys: [publisher.publicKey, successorPublisher.publicKey], retiredKeys: [retired.publicKey], verifierKey: verifier.publicKey,
     deploymentKey: deployer.publicKey }, trust: { schemaVersion: 1, environment: manifest.environment,
-    targetSha256: target(manifest).targetSha256, evidenceKeys: [observer.publicKey, issuingSource.publicKey, distributionSource.publicKey, runtime.publicKey],
+    targetSha256: target(manifest).targetSha256, evidenceKeys: [observer.publicKey, issuingSource.publicKey, distributionSource.publicKey, runtime.publicKey, workflowVerifier.publicKey],
     approvalKeys: [reviewer.publicKey],
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 90 } };
 const scope = verificationScope(config);
@@ -61,7 +65,7 @@ const policy = hash('checkout-policy');
 const targetId = manifest.targetId;
 const filename = join(root, 'state.sqlite');
 const database = new ReleaseStore(filename, targets);
-const trust = new TrustOperations(database.db, targets);
+const trust = new TrustOperations(database.db, targets, undefined, database);
 const rollouts = new TrustRollouts(database, trust);
 database.checkWorkflowPromotion = (...args) => rollouts.assertPromotion(...args);
 database.checkArtifactWorkflow = (...args) => trust.assertArtifactWorkflow(...args);
@@ -82,8 +86,10 @@ const snapshot = trust.discover(targetId, { workflows: [{ id: 'checkout', name: 
 const consumers = ['checkout-process', 'partner-bundle'].map((id, index) => ({ id, path: path.id, vantage: null,
   store: 'static-bundle', refresh: index ? 'manual' : 'automatic', issuer: evidenceKeyId(issuingSource.publicKey),
   distribution: evidenceKeyId(distributionSource.publicKey), runtime: evidenceKeyId(runtime.publicKey) }));
+const artifactDecision = { profile: 'artifact-signature', action: 'settle-order', source: 'checkout-artifact-verifier',
+  signer: evidenceKeyId(workflowVerifier.publicKey), issuerSha256: null, audienceSha256: null, retiredCredentialSha256: null };
 const workflow = trust.confirm(targetId, 'checkout', principal.id, { snapshot: hash(snapshot), requiredPaths: [path.id], maxAgeSeconds: 60,
-  successCriterion: 'Checkout returns the expected settled-order response', consumers });
+  successCriterion: 'Checkout returns the expected settled-order response', consumers, decisions: { [path.id]: artifactDecision } });
 trust.monitor(targetId, workflow.id, principal.id, { version: workflow.version, policy });
 const graph = new TrustGraph(trust, { map: () => ({ workflows: snapshot.workflows }) }, database);
 function impact(now, kind, ref, confidence = 'confirmed') {
@@ -137,11 +143,22 @@ try {
   retiredServer = createServer({ cert: readFileSync(retiredCert), key: readFileSync(retiredKey) });
   retiredServer.listen(0, 'localhost');
   await once(retiredServer, 'listening');
-  const evidence = async (lane, endpoint) => trust.observe(targetId, workflow.id, await runTrustProbe({ workflow: workflow.id,
-    version: workflow.version, path: path.id, targetSha256: scope.selected.targetSha256, url: `https://localhost:${server.address().port}/${endpoint}`,
-    caFile: cert, signingKeyFile: observerPath, expectedStatus: 200, expectedBodySha256: await digestArtifact(candidateFile),
-    disallowedIdentities: [retiredIdentity], lane, policy,
-    retiredChallenge: { url: `https://localhost:${retiredServer.address().port}/`, identitySha256: retiredIdentity } }));
+  const evidence = async (lane, endpoint, { denied = false, artifactSha256 } = {}) => {
+    const operationSha256 = hash(nonce());
+    const location = { workflow: workflow.id, version: workflow.version, path: path.id, targetSha256: scope.selected.targetSha256,
+      lane, policy, operationSha256 };
+    const document = await runTrustProbe({ ...location, url: `https://localhost:${server.address().port}/${endpoint}`,
+      caFile: cert, signingKeyFile: observerPath, expectedStatus: 200, expectedBodySha256: await digestArtifact(candidateFile),
+      disallowedIdentities: [retiredIdentity],
+      retiredChallenge: { url: `https://localhost:${retiredServer.address().port}/`, identitySha256: retiredIdentity } });
+    const { source, profile, action, issuerSha256, audienceSha256 } = artifactDecision;
+    trust.observeDecision(targetId, workflow.id, signDecision({ ...location, source, profile, action, issuerSha256, audienceSha256,
+      artifactSha256: artifactSha256 ?? await digestArtifact(endpoint === 'rehearse' ? candidateFile : deploymentFile),
+      observedAt: new Date().toISOString(), eventSha256: hash(operationSha256), purpose: 'operation',
+      credentialSha256: hash('checkout runtime artifact signature'), result: denied ? 'denied' : 'accepted',
+      reason: denied ? 'policy-denied' : 'authorized' }, workflowVerifier.privateKey));
+    return trust.observe(targetId, workflow.id, document);
+  };
 
   const historicManifest = await signArtifactManifest(baselineFile, baselineGit, 'fixture-build', publisher.privateKey);
   const retiredManifest = put('retired-manifest.json', await signArtifactManifest(retiredFile, deniedGit, 'retired-build', retired.privateKey));
@@ -205,8 +222,6 @@ try {
   function apply(id, mountedFile, beforeGit) {
     const state = database.pending().find(item => item.releaseId === id);
     database.assertDispatch(state);
-    const demo = argoConfig({ context: 'artifact-fixture', namespace: 'argocd', application: 'checkout', project: 'trustspan',
-      repoURL: 'https://git.fixture.invalid/checkout', path: 'deploy', destinationNamespace: 'checkout' });
     const app = { metadata: { name: demo.application, namespace: demo.namespace, resourceVersion: '1' }, spec: {
       project: demo.project, destination: { namespace: demo.destinationNamespace, server: 'https://kubernetes.default.svc' },
       source: { repoURL: demo.repoURL, path: demo.path, targetRevision: beforeGit },
@@ -285,7 +300,34 @@ try {
   assert.throws(() => submit('observe', { ...installedCheck, observation: observe('deployment', candidateRevision) }, replacement), /another workflow observation/);
   submit('complete', {}, replacement);
   assert.equal(rollouts.view(rollouts.read(plan.id), false).status, 'awaiting-final-evidence');
+  await evidence('live', 'checkout', { denied: true, artifactSha256: hash('unrelated artifact') });
+  const incident = trust.view(targetId).workflows[0].incident;
+  assert.equal(incident.open, true);
+  const incidentExport = () => trust.exportIncident(targetId, workflow.id, incident.id);
+  const candidateDeploymentIncident = incidentExport();
+  const candidateView = verifyTrustExport(candidateDeploymentIncident, 'trust-incident', scope);
+  assert.equal(candidateView.deploymentContext.changes.find(item => item.releaseId === replacement).status, 'candidate');
+  await evidence('live', 'checkout', { denied: true });
+  const linkedView = verifyTrustExport(incidentExport(), 'trust-incident', scope);
+  const linked = linkedView.deploymentContext.changes.find(item => item.releaseId === replacement);
+  const limited = openSignedEnvelope(incidentExport(), 'trust-incident', [scope.coordinator]).payload;
+  limited.deploymentEvidence.truncated = true;
+  const limitedReview = verifyTrustExport(seal(limited, coordinator.privateKey), 'trust-incident', scope).deploymentContext;
+  assert.equal(limitedReview.truncated, true);
+  assert.ok(limitedReview.changes.every(item => item.status === 'candidate'));
+  assert.equal(linked.status, 'decision-linked');
+  assert.equal(linked.decision, 'denied');
+  assert.equal(linked.artifactSha256, successorDigest);
+  assert.equal(linkedView.status, 'open');
+  assert.deepEqual(trust.incidentResponse(targetId, workflow.id, incident.id).deploymentContext, linkedView.deploymentContext);
+  const invalid = openSignedEnvelope(candidateDeploymentIncident, 'trust-incident', [scope.coordinator]).payload;
+  invalid.deploymentEvidence.releases[0].events.shift();
+  assert.throws(() => verifyTrustExport(seal(invalid, coordinator.privateKey), 'trust-incident', scope), /Missing or reordered release event/);
   assert.equal((await evidence('live', 'checkout')).retirement.outcome, 'rejected');
+  const recoveredDeploymentIncident = incidentExport();
+  const recoveredIncident = verifyTrustExport(recoveredDeploymentIncident, 'trust-incident', scope);
+  assert.equal(recoveredIncident.status, 'recovered');
+  assert.equal(recoveredIncident.deploymentContext.changes.find(item => item.releaseId === replacement).status, 'decision-linked');
   publishStages('live', await digestArtifact(deploymentFile));
   await captureRuntime(consumers[0], 'live');
   capture(consumers[1], 'live', 'loaded', null, runtime);
@@ -373,6 +415,34 @@ try {
   const pathDependency = wrongLink.dependencies.find(item => item.ref === wrongLink.services[0]['bom-ref']);
   pathDependency.dependsOn = pathDependency.dependsOn.filter(ref => ref !== installedRef);
   assert.throws(() => coverage(signCbom(wrongLink, trust.scope(targetId), mtlsReceipts), releaseExport), /path artifact dependencies differ/);
+  const token = nonce() + nonce();
+  const serverConfig = put('coordinator.json', { schemaVersion: 1,
+    principals: [{ id: 'reviewer', role: 'reviewer', tokenSha256: digest(token), targets: [targetId], approvalKeyId: null }],
+    targets: [{ verification: config, coordinatorKeyPath: put('coordinator.pem', coordinator.privateKey), argo: demo }],
+  });
+  const service = spawn(process.execPath, ['src/release-server.mjs', serverConfig, filename], {
+    env: { ...process.env, TRUSTSPAN_HOST: '127.0.0.1', TRUSTSPAN_PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const exited = once(service, 'exit');
+  try {
+    const [ready] = await Promise.race([once(service.stdout, 'data', { signal: AbortSignal.timeout(10000) }),
+      exited.then(() => assert.fail('Artifact reviewer API did not start'))]);
+    const [, port] = /listening on port (\d+)/.exec(ready.toString());
+    const base = `http://127.0.0.1:${port}/api/v1/trust-workflows/${targetId}/${workflow.id}/incident`;
+    const headers = { authorization: 'Bearer ' + token };
+    const get = async suffix => {
+      const response = await fetch(base + suffix + '?id=' + incident.id, { headers });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const exported = verifyTrustExport(await get('-export'), 'trust-incident', scope);
+    assert.deepEqual((await get('')).deploymentContext, recoveredIncident.deploymentContext);
+    assert.deepEqual(exported.deploymentContext, recoveredIncident.deploymentContext);
+    assert.equal(exported.status, 'recovered');
+  } finally {
+    service.kill();
+    await exited;
+  }
   if (process.env.TRUSTSPAN_ARTIFACT_CBOM) writeFileSync(process.env.TRUSTSPAN_ARTIFACT_CBOM, JSON.stringify(bom, null, 2) + '\n');
   if (process.env.TRUSTSPAN_ARTIFACT_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_ARTIFACT_EVIDENCE, JSON.stringify({ schemaVersion: 2, scenario: 'artifact-recovery', sourceRevision: source,
@@ -383,6 +453,7 @@ try {
         expected: 'Block the retired signer, roll back mismatched bytes and verify the approved replacement after consumer reload.',
         verifier: 'node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit]' },
       verification: config, blocked: blockedExport, rollback: recoveryExport, replacement: releaseExport, heldRollout, rollout: rolloutExport,
+      candidateDeploymentIncident, recoveredDeploymentIncident,
       monitoringPolicyChange: { switchedHealth, switchedPolicy, resumedMonitoring },
       inventory: inventoryProof, health: inventoryHealth, rollbackInventory, rollbackHealth,
       rollbackImpact, replacementImpact, algorithmImpact, expiredImpact }, null, 2) + '\n');
