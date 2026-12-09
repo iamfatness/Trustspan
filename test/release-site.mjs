@@ -165,6 +165,27 @@ assert.deepEqual(transitionTotals, { attempts: 16, failed: 2, hybrid: 4, inconcl
 const transitionCoverage = verifyTransitionCoverage(negotiated.report, negotiated.workflowHealth, transitionScope);
 assert.equal(transitionCoverage.probeReceiptsVerified, 16);
 assert.deepEqual(transitionCoverage.observerCoverage.map(row => row.observer).sort(), ['settlement', 'storefront']);
+assert.match(html, /href="\/evidence\/tls-transition-order-readiness\.json" download/);
+const readinessResponse = get('/demo/transition-readiness.json');
+assert.equal(readinessResponse.status, 200);
+const readinessDemo = await readinessResponse.json();
+assert.equal(readinessDemo.evidenceClass, 'fixture');
+assert.equal(readinessDemo.workflow, 'checkout-migration');
+assert.deepEqual(Object.keys(readinessDemo.checkpoints), ['failed', 'pending', 'recovered', 'cutoff', 'differentOrder']);
+const expectedReadiness = {
+  failed: ['hold', 'failed'], pending: ['hold', 'unverified'], recovered: ['meets-criteria', 'passed'],
+  cutoff: ['hold', 'unverified'], differentOrder: ['hold', 'unverified'],
+};
+for (const [name, [status, applicationOutcome]] of Object.entries(expectedReadiness)) {
+  const checkpoint = readinessDemo.checkpoints[name];
+  assert.equal(checkpoint.aggregate.adoptionPercent, 100, name);
+  assert.equal(checkpoint.criteria.minimumAdoptionPercent, 100, name);
+  assert.equal(checkpoint.status, status, name);
+  assert.equal(checkpoint.cohorts.find(cohort => cohort.observer === 'settlement').applicationOutcome, applicationOutcome, name);
+  assert.equal(checkpoint.cohorts.find(cohort => cohort.observer === 'storefront').applicationOutcome, 'passed', name);
+}
+assert.equal(readinessDemo.checkpoints.cutoff.assessedAt, readinessDemo.window.to);
+assert.ok(readinessDemo.checkpoints.recovered.assessedAt > readinessDemo.window.to);
 const archivePath = '/evidence/monitoring-archive-restore.json';
 assert.ok(html.includes('href="' + archivePath + '"'));
 const archive = verifyMonitoringArchive(await get(archivePath).json(), '8c6e0557901bda40604a17898696a6b0f71b9681');
@@ -290,6 +311,8 @@ assert.match(dashboardHtml, /href="#partner">Recover a pending partner order<\/a
 assert.match(dashboardHtml, /href="#transition">TLS transition<\/a>/);
 assert.match(dashboardHtml, /href="#coverage">Trust coverage<\/a>/);
 assert.match(dashboardHtml, /href="\/evidence\/negotiated-transition\.json"/);
+assert.match(dashboardHtml, /id="transition-readiness-checkpoint"/);
+assert.match(dashboardHtml, /href="\/evidence\/tls-transition-order-readiness\.json" download/);
 const partnerScenario = scenarios.find(scenario => scenario.id === 'partner');
 const nginxScenario = scenarios.find(scenario => scenario.id === 'nginx-certificate');
 const apacheScenario = scenarios.find(scenario => scenario.id === 'apache-certificate');

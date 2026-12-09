@@ -21,6 +21,7 @@ let selectedConnector;
 let selectedIntegration;
 const transitionObserver = byId('transition-observer');
 let transitionRequest;
+let readinessRequest;
 const coverageRequests = new Map();
 
 function add(parent, tag, text, className) {
@@ -319,7 +320,41 @@ function renderTransition(report) {
   ]);
 }
 
+function showTransitionReadiness() {
+  if (readinessRequest) return;
+  const status = byId('transition-readiness-status');
+  const checkpoint = byId('transition-readiness-checkpoint');
+  status.textContent = 'Loading the replayed fixture…';
+  readinessRequest = fetch('/demo/transition-readiness.json').then(response => {
+    if (!response.ok) throw new Error('Unable to load fixture readiness');
+    return response.json();
+  }).then(fixture => {
+    const outcome = { failed: 'Failed', passed: 'Verified', unverified: 'Unknown' };
+    const render = () => {
+      const readiness = fixture.checkpoints[checkpoint.value];
+      const { aggregate, criteria } = readiness;
+      factList(byId('transition-readiness-facts'), [
+        ['Evidence class', fixture.evidenceClass],
+        ['Workflow', fixture.workflow],
+        ['Rollout decision', readiness.status === 'meets-criteria' ? 'Meets approved criteria' : 'Held'],
+        ['Hybrid TLS adoption', aggregate.adoptionPercent + '% · target ' + criteria.minimumAdoptionPercent + '%'],
+        ...readiness.cohorts.map(cohort => [cohort.observer + ' application result', outcome[cohort.applicationOutcome]]),
+        ['Approved cutoff', fixture.window.to],
+        ['Assessed at', readiness.assessedAt],
+      ]);
+    };
+    checkpoint.addEventListener('change', render);
+    render();
+    byId('transition-readiness-results').hidden = false;
+    status.textContent = '';
+  }).catch(() => {
+    readinessRequest = undefined;
+    status.textContent = 'The readiness fixture could not load. Reopen this view to retry.';
+  });
+}
+
 function showTransition() {
+  showTransitionReadiness();
   if (transitionRequest) return;
   const status = byId('transition-status');
   status.textContent = 'Loading the signed fixture…';

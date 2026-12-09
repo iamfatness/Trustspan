@@ -342,7 +342,14 @@ node test/control/negotiated-transition.mjs --verify /path/to/negotiated-transit
   --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff
 ```
 
-The fixture also approves version 2 criteria for a separate checkout workflow. Both cohorts negotiate hybrid TLS and meet the adoption target. Settlement's signed application failure holds readiness, and a later order stays held while its acknowledgment is pending. The late acknowledgment verifies the same order in a fresh review. The original cutoff stays held. A newer acknowledgment for a different operation cannot satisfy the approved window. [Planned-change requirements](must-have-features.md#p1--planned-cryptographic-change)
+The fixture also approves version 2 criteria for a separate checkout workflow. Both cohorts negotiate hybrid TLS and meet the adoption target. Settlement's signed application failure holds readiness, and a later order stays held while its acknowledgment is pending. The late acknowledgment verifies the same order in a fresh review. The original cutoff stays held. A newer acknowledgment for a different operation cannot satisfy the approved window. The public demo shows these five assessments from the same packaged fixture. [Planned-change requirements](must-have-features.md#p1--planned-cryptographic-change) · [TLS transition demo](https://trustspan.app/demo/dashboard/#transition)
+
+To replay the signed fixture used by the demo, use the candidate's verifier and the fixture's recorded source commit.
+
+```sh
+node test/control/negotiated-transition.mjs --verify site/evidence/tls-transition-order-readiness.json 0312b3316f0653b4a48f6f69be7c133bba63a07e \
+  --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff
+```
 
 The `trustspan-staging-transition-outcome` artifact repeats those checks through a separate Helm-installed coordinator in Trustspan-owned staging. The checkout listener negotiates real hybrid TLS for synthetic orders, and its application signer acknowledges only orders received by the listener. The installed drill also negotiates X25519, ML-KEM-768, and hybrid TLS on the same checkout listener. With 75% aggregate adoption against a signed 60% target, a cohort returns to X25519 and holds readiness even though its application outcome passes. The restored hybrid selection stays held until the application signs the same order. The earlier cutoff still shows the regression. The verifier checks the scoped reviewer session, transition reports, and workflow exports against the installed source revision.
 
