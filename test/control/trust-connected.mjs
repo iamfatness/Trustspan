@@ -1698,7 +1698,7 @@ try {
   assert.equal(pendingReview.pending.traceCoverage.status, 'unknown');
   assert.equal(pendingReview.pending.response.approvedOpening.primary.status, 'confirmed');
   assert.throws(() => runPilotCheckpointReview('baseline', pendingCaptureFile));
-  const lateBaseline = editGraphImpact(baselineGraph, graph => { graph.at = waitingGraph.at; });
+  const lateBaseline = editGraphImpact(baselineGraph, (graph, _, payload) => { graph.at = payload.at = waitingGraph.at; });
   assert.throws(() => runPilotCheckpointReview('pending', files('late-baseline.json', { ...pendingCapture, baselineGraph: lateBaseline })),
     /baseline dependency graph must precede the signed opening failure/);
   assert.throws(() => runPilotCheckpointReview('pending', files('untrusted-pending.json', { ...pendingCapture,
