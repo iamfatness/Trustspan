@@ -55,14 +55,23 @@ export function validateTelemetryRules(value, paths, keys, vantages, reserved) {
   }).sort((a, b) => a.source.localeCompare(b.source));
 }
 
+const collectionReasons = {
+  partial: ['record-limit', 'event-outside-window', 'source-reported-partial'],
+  unavailable: ['grail-sampled', 'grail-partial', 'grail-access-denied', 'grail-unavailable', 'invalid-input-file',
+    'input-file-unavailable', 'source-reported-unavailable', 'invalid-projection'],
+};
+
 export function validateTelemetry(event) {
   requireShape(event, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'path', 'vantage', 'policy', 'lane',
-    'source', 'profile', 'batchSha256', 'observedAt', 'coverage', 'events']);
+    'source', 'profile', 'batchSha256', 'observedAt', 'coverage', 'events', ...(Object.hasOwn(event, 'coverageReason') ? ['coverageReason'] : [])]);
   for (const key of ['targetSha256', 'version', 'path', 'policy', 'batchSha256']) assert.match(event[key], sha256);
   for (const key of ['workflow', 'source']) assert.match(event[key], identifier);
   if (event.vantage !== null) assert.match(event.vantage, identifier);
   assert.ok(telemetryProfiles.includes(event.profile) && ['live', 'rehearsal'].includes(event.lane), 'Invalid telemetry profile or lane');
   assert.ok(validTime(event.observedAt) && ['complete', 'partial', 'unavailable'].includes(event.coverage), 'Invalid source heartbeat');
+  if (Object.hasOwn(event, 'coverageReason')) {
+    assert.ok(collectionReasons[event.coverage]?.includes(event.coverageReason), 'Invalid runtime collection reason for the reported coverage');
+  }
   assert.ok(Array.isArray(event.events) && event.events.length <= 250 && (event.coverage !== 'unavailable' || !event.events.length),
     'Submit up to 250 events per available batch');
   const seen = new Set();
@@ -121,6 +130,13 @@ function coverageStatus(at, expiresAt, coverage, incomplete, known, rate, rule) 
   if (incomplete) return 'partial';
   if (known < rule.minSamples) return 'insufficient';
   return rate > rule.maxFailurePercent ? 'degraded' : 'within-threshold';
+}
+
+function collectionIssues(receipts, evidence) {
+  return Object.entries(receipts).flatMap(([checkpoint, payload]) => payload?.coverageReason ? [{
+    checkpoint, at: payload.observedAt, coverage: payload.coverage, reason: payload.coverageReason,
+    receiptSha256: hash(evidence[checkpoint]),
+  }] : []);
 }
 
 export class TrustTelemetry {
@@ -256,7 +272,12 @@ export class TrustTelemetry {
           coverageEvidence.heartbeatWindow = { status: 'replayable', batches: extra.map(row => JSON.parse(row.document)) };
         }
       }
+      const issues = detail ? collectionIssues(Object.fromEntries(['latest', 'incomplete', 'carryIn'].map(checkpoint => {
+        const document = coverageEvidence[checkpoint];
+        return [checkpoint, document ? openSignedEnvelope(document, 'workflow-telemetry', scope.trust.evidenceKeys).payload : null];
+      })), coverageEvidence) : [];
       return { rule, path: workflow.paths.find(item => item.id === rule.path), status, start, counts, findings, failurePercent: rate,
+        ...(issues.length && { collectionIssues: issues }),
         lastHeartbeat: last?.observed_at ?? null, expiresAt,
         ...(detail && { recent, coverageEvidence, latestAnomaly: this.latestAnomaly(keys, since, at) }),
         ...(rule.allowCompromiseReports && { compromiseCount }), ...(compromises && { compromises }),
@@ -649,6 +670,7 @@ export function verifyRuntimeReport(report, scope) {
     requireShape(counts, ['passed', 'failed', 'unknown']);
     assert.ok(Object.values(counts).every(value => bounded(value, 0, Number.MAX_SAFE_INTEGER)));
     const known = counts.passed + counts.failed;
+    if (!includesCoverage) assert.equal(row.collectionIssues, undefined, 'Runtime collection issues require signed collector receipts');
     assert.equal(row.failurePercent, known ? counts.failed * 100 / known : null);
     if (includesCoverage) {
       const evidence = row.coverageEvidence;
@@ -675,7 +697,10 @@ export function verifyRuntimeReport(report, scope) {
       const touched = carryIn || incomplete || gap || (latest && latest.observedAt >= row.start && latest.coverage !== 'complete');
       assert.equal(row.status, coverageStatus(report.at, deadline, latest?.coverage ?? null,
         Boolean(touched), known, row.failurePercent, rule), 'Runtime coverage status differs from the receipts');
+      const issues = collectionIssues({ latest, incomplete, carryIn }, evidence);
+      assert.deepEqual(row.collectionIssues, issues.length ? issues : undefined, 'Runtime collection issues differ from the signed collector receipts');
       if (includesCarryIn) sourceCoverage.push({ source: rule.source, path: rule.path, observer: rule.vantage, status: row.status,
+        ...(issues.length && { collectionIssues: issues }),
         carryIn: carryIn ? { at: carryIn.observedAt, coverage: carryIn.coverage, receiptSha256: hash(evidence.carryIn) } : null });
     }
     assert.ok(findings.every(item => bounded(item.count, 1, counts.failed + counts.unknown)));

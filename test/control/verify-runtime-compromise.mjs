@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
-import { sha256 } from '../../src/release-state.mjs';
+import { hash, sha256 } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 assert.ok(file && flags.every(flag => ['--require-window-replay', '--require-operation-correlation', '--require-heartbeat-replay',
-  '--require-window-boundaries', '--require-operation-receipt-timing', '--require-runtime-routing'].includes(flag)),
-  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries] [--require-operation-receipt-timing] [--require-runtime-routing]');
+  '--require-window-boundaries', '--require-operation-receipt-timing', '--require-runtime-routing', '--require-collector-coverage'].includes(flag)),
+  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries] [--require-operation-receipt-timing] [--require-runtime-routing] [--require-collector-coverage]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -33,6 +33,32 @@ const requireHeartbeatReplay = flags.includes('--require-heartbeat-replay');
 const requireWindowBoundaries = flags.includes('--require-window-boundaries');
 const requireOperationReceiptTiming = flags.includes('--require-operation-receipt-timing');
 const requireRuntimeRouting = flags.includes('--require-runtime-routing');
+const requireCollectorCoverage = flags.includes('--require-collector-coverage');
+if (requireCollectorCoverage) {
+  assert.ok(payload.collectorCoverage, 'Missing the signed collector coverage fixtures');
+  const { sampled, outage, restored } = payload.collectorCoverage;
+  const tls = document => {
+    const { result, report } = runtime(document);
+    const verified = result.sourceCoverage.find(row => row.source === 'tls-east');
+    assert.equal(verified.observer, 'storefront');
+    assert.ok(sha256.test(verified.path));
+    assert.equal(result.heartbeatCoverage.find(row => row.source === 'tls-east').status, 'receipt-verified');
+    return { verified, report, source: report.sources.find(row => row.rule.source === 'tls-east') };
+  };
+  const preview = tls(sampled);
+  const denied = tls(outage);
+  const recovered = tls(restored);
+  assert.ok(preview.report.at < denied.report.at && denied.report.at < recovered.report.at);
+  assert.equal(preview.verified.status, 'unavailable');
+  assert.equal(denied.verified.status, 'unavailable');
+  assert.equal(recovered.verified.status, 'partial');
+  assert.deepEqual(preview.verified.collectionIssues, [{ checkpoint: 'latest', at: preview.report.at,
+    coverage: 'unavailable', reason: 'grail-sampled', receiptSha256: hash(preview.source.coverageEvidence.latest) }]);
+  assert.deepEqual(denied.verified.collectionIssues, [{ checkpoint: 'latest', at: denied.report.at,
+    coverage: 'unavailable', reason: 'grail-access-denied', receiptSha256: hash(denied.source.coverageEvidence.latest) }]);
+  assert.deepEqual(recovered.verified.collectionIssues, [{ ...denied.verified.collectionIssues[0], checkpoint: 'incomplete' }]);
+  assert.deepEqual(recovered.source.counts, { ...denied.source.counts, passed: denied.source.counts.passed + 1 });
+}
 if (requireHeartbeatReplay) {
   const { result: outage, report: during } = runtime(payload.outage);
   const { result: resume, report: resumed } = runtime(payload.resumed);

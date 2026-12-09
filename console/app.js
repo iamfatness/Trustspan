@@ -1996,8 +1996,17 @@ function paintRuntime(parent, target, workflow) {
     const report = await request(route, credential, undefined, workflowRoute);
     if (credential !== token || view !== 'trust-health') return;
     output.replaceChildren();
+    const collectionLabels = { 'grail-access-denied': 'Grail access denied', 'grail-sampled': 'Grail returned sampled results',
+      'grail-partial': 'Grail returned incomplete results', 'grail-unavailable': 'Grail query unavailable',
+      'invalid-input-file': 'Invalid telemetry file', 'input-file-unavailable': 'Telemetry file unavailable',
+      'invalid-projection': 'Invalid telemetry projection', 'record-limit': 'Telemetry record limit reached',
+      'event-outside-window': 'Telemetry event outside collection window',
+      'source-reported-unavailable': 'Collector reported source unavailable', 'source-reported-partial': 'Collector reported partial coverage' };
     for (const cohort of report.sources) {
       put(output, 'h4', cohort.rule.source);
+      for (const issue of cohort.collectionIssues ?? []) {
+        put(output, 'p', [collectionLabels[issue.reason], new Date(issue.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+      }
       const gap = cohort.coverageEvidence?.gap;
       if (gap) put(output, 'p', 'Missed heartbeat between ' + new Date(gap.previousAt).toLocaleString() +
         ' and ' + new Date(gap.nextAt).toLocaleString() + '.', 'meta');

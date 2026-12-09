@@ -193,9 +193,10 @@ const inputDirectory = mkdtempSync(join(tmpdir(), 'trustspan-runtime-source-'));
 const fileSource = { type: 'file', filename: join(inputDirectory, 'telemetry.json'), format: 'normalized', coverage: 'complete' };
 try {
   const missing = await readTelemetrySource(fileSource);
-  const unavailableInput = { rows: [], coverage: 'unavailable' };
-  assert.deepEqual(missing, unavailableInput);
-  ingest('tls', missing.rows, 15, missing.coverage);
+  const unavailableInput = coverageReason => ({ rows: [], coverage: 'unavailable', coverageReason });
+  assert.deepEqual(missing, unavailableInput('input-file-unavailable'));
+  const missingBatch = telemetryBatch(config('tls'), missing.rows, 'normalized', at(15), missing.coverage, missing.coverageReason);
+  trust.observeTelemetry(target, workflow.id, signTelemetry(missingBatch, adapter.privateKey), start + 15);
   const unavailable = trust.runtimeReport(target, workflow.id, start + 16);
   const unavailableTls = unavailable.sources.find(row => row.rule.profile === 'tls');
   assert.equal(unavailableTls.status, 'unavailable');
@@ -205,7 +206,7 @@ try {
 
   for (const contents of ['[', '{}']) {
     writeFileSync(fileSource.filename, contents);
-    assert.deepEqual(await readTelemetrySource(fileSource), unavailableInput);
+    assert.deepEqual(await readTelemetrySource(fileSource), unavailableInput('invalid-input-file'));
   }
   const signingKeyFile = join(inputDirectory, 'adapter.pem');
   const collectorConfigFile = join(inputDirectory, 'collector.json');
@@ -217,19 +218,21 @@ try {
   };
   writeFileSync(fileSource.filename, JSON.stringify([item('retained local event')]));
   const deliberatelyUnavailable = { ...fileSource, coverage: 'unavailable' };
-  assert.deepEqual(await readTelemetrySource(deliberatelyUnavailable), unavailableInput);
+  assert.deepEqual(await readTelemetrySource(deliberatelyUnavailable), unavailableInput('source-reported-unavailable'));
   const unavailableFromFile = capture(deliberatelyUnavailable);
   assert.equal(unavailableFromFile.coverage, 'unavailable');
+  assert.equal(unavailableFromFile.coverageReason, 'source-reported-unavailable');
   assert.deepEqual(unavailableFromFile.events, []);
   assert.equal(capture(fileSource).events.length, 1);
   for (const [format, broken] of [['envoy', [{ id: 'missing-time' }]], ['normalized', [item('bad-projection', { reason: 'invalid' })]]]) {
     writeFileSync(fileSource.filename, JSON.stringify(broken));
     const heartbeat = capture({ ...fileSource, format });
     assert.equal(heartbeat.coverage, 'unavailable');
+    assert.equal(heartbeat.coverageReason, 'invalid-projection');
     assert.deepEqual(heartbeat.events, []);
   }
   truncateSync(fileSource.filename, 8 * 1024 * 1024 + 1);
-  assert.deepEqual(await readTelemetrySource(fileSource), unavailableInput);
+  assert.deepEqual(await readTelemetrySource(fileSource), unavailableInput('invalid-input-file'));
   writeFileSync(fileSource.filename, '[]');
   const restored = await readTelemetrySource(fileSource);
   assert.deepEqual(restored, { rows: [], coverage: 'complete' });
@@ -529,21 +532,79 @@ if (process.argv.includes('--envoy')) {
   console.log('Verified live Envoy client and issuer fingerprints, reported handshake rejection, and signed workflow ownership.');
 }
 
-const read = await readTelemetrySource({ type: 'grail', origin: 'https://tenant.apps.dynatrace.com',
-  tokenEnv: 'GRAIL_FIXTURE_TOKEN', query: 'fetch logs | fields id', format: 'envoy' }, {
-  env: { GRAIL_FIXTURE_TOKEN: 'isolated-token' }, fetcher: async (url, request) => {
-    assert.ok(url.startsWith('https://tenant.apps.dynatrace.com/platform/storage/query/v1/query:'));
-    assert.equal(request.headers.authorization, 'Bearer isolated-token');
-    return Response.json({ state: 'SUCCEEDED', result: { records: [{ id: 'fixture' }] } });
-  },
-});
-assert.deepEqual(read, { rows: [{ id: 'fixture' }], coverage: 'complete' });
-const sampled = await readTelemetrySource({ type: 'grail', origin: 'https://tenant.apps.dynatrace.com',
-  tokenEnv: 'GRAIL_FIXTURE_TOKEN', query: 'fetch logs | fields id', format: 'envoy' }, {
-  env: { GRAIL_FIXTURE_TOKEN: 'isolated-token' }, fetcher: async () =>
-    Response.json({ state: 'SUCCEEDED', result: { records: [], metadata: { grail: { sampled: true } } } }),
-});
-assert.equal(sampled.coverage, 'unavailable');
+const grail = { type: 'grail', origin: 'https://tenant.apps.dynatrace.com',
+  tokenEnv: 'GRAIL_FIXTURE_TOKEN', query: 'fetch logs | fields id', format: 'envoy' };
+const grailEnv = { GRAIL_FIXTURE_TOKEN: 'isolated-token' };
+const settledRow = { id: 'verified-checkout', at: at(65_002), tlsVersion: 'TLSv1.3' };
+const requests = [];
+const read = await readTelemetrySource(grail, { env: grailEnv, fetcher: async (url, request) => {
+  requests.push(url);
+  assert.ok(url.startsWith('https://tenant.apps.dynatrace.com/platform/storage/query/v1/query:'));
+  assert.equal(request.headers.authorization, 'Bearer isolated-token');
+  assert.equal(request.method ?? 'GET', requests.length === 1 ? 'POST' : 'GET');
+  if (requests.length > 1) assert.equal(new URL(url).searchParams.get('request-token'), 'isolated-query');
+  if (requests.length < 3) return Response.json({ state: 'RUNNING',
+    ...(requests.length === 1 && { requestToken: 'isolated-query' }),
+    result: { records: [{ ...settledRow, id: 'preview', transportFailure: 'Fixture failure from interim rows' }] } });
+  return Response.json({ state: 'SUCCEEDED', result: { records: [settledRow] } });
+} });
+assert.equal(requests.length, 3);
+assert.deepEqual(read, { rows: [settledRow], coverage: 'complete' });
+const sampled = await readTelemetrySource(grail, { env: grailEnv, fetcher: async () =>
+  Response.json({ state: 'SUCCEEDED', result: { records: [settledRow], metadata: { grail: { sampled: true } } } }) });
+assert.deepEqual(sampled, { rows: [], coverage: 'unavailable', coverageReason: 'grail-sampled' });
+const incompleteQuery = await readTelemetrySource(grail, { env: grailEnv, fetcher: async () =>
+  Response.json({ state: 'SUCCEEDED', result: { records: [settledRow], metadata: { grail: {
+    notifications: [{ severity: 'ERROR', notificationType: 'EXECUTION_WARNING', message: 'A segment did not finish' }],
+  } } } }) });
+assert.deepEqual(incompleteQuery, { rows: [], coverage: 'unavailable', coverageReason: 'grail-partial' });
+const denied = await readTelemetrySource(grail, { env: grailEnv, fetcher: async () => Response.json({}, { status: 403 }) });
+assert.deepEqual(denied, { rows: [], coverage: 'unavailable', coverageReason: 'grail-access-denied' });
+const failedQuery = await readTelemetrySource(grail, { env: grailEnv, fetcher: async () =>
+  Response.json({ state: 'FAILED', result: { records: [settledRow] } }) });
+assert.deepEqual(failedQuery, { rows: [], coverage: 'unavailable', coverageReason: 'grail-unavailable' });
+const issueScope = config('tls');
+const fullProjection = Array.from({ length: 250 }, (_, index) => ({ ...settledRow, id: 'grail-' + index }));
+const atLimit = await readTelemetrySource(grail, { env: grailEnv, fetcher: async () =>
+  Response.json({ state: 'SUCCEEDED', result: { records: fullProjection } }) });
+assert.equal(atLimit.coverage, 'partial');
+assert.equal(atLimit.coverageReason, 'record-limit');
+const invalidTime = telemetryBatch(issueScope, [{ ...settledRow, at: at(65_004) }], grail.format, at(65_003));
+assert.equal(invalidTime.coverage, 'partial');
+assert.equal(invalidTime.coverageReason, 'event-outside-window');
+assert.deepEqual(invalidTime.events, []);
+const collect = (input, offset) => {
+  const batch = telemetryBatch(issueScope, input.rows, grail.format, at(offset), input.coverage, input.coverageReason);
+  return trust.observeTelemetry(target, workflow.id, signTelemetry(batch, adapter.privateKey), start + offset);
+};
+collect(sampled, 65_001);
+const grailSampled = trust.runtimeReport(target, workflow.id, start + 65_001, { includeWindowReceipts: true });
+collect(denied, 65_002);
+const grailOutage = trust.runtimeReport(target, workflow.id, start + 65_002, { includeWindowReceipts: true });
+const grailReview = report => verifyTrustExport(report.evidence, 'trust-runtime-report', scope).sourceCoverage
+  .find(row => row.source === 'tls-east');
+assert.equal(grailReview(grailOutage).status, 'unavailable');
+assert.deepEqual(grailReview(grailOutage).collectionIssues, [
+  { checkpoint: 'latest', at: at(65_002), coverage: 'unavailable', reason: 'grail-access-denied',
+    receiptSha256: hash(grailOutage.sources.find(row => row.rule.source === 'tls-east').coverageEvidence.latest) },
+]);
+const restoredGrail = collect(read, 65_003);
+assert.equal(restoredGrail.accepted, 1);
+const grailRestored = trust.runtimeReport(target, workflow.id, start + 65_003, { includeWindowReceipts: true });
+const restoredTls = grailRestored.sources.find(row => row.rule.source === 'tls-east');
+const previousCounts = grailOutage.sources.find(row => row.rule.source === 'tls-east').counts;
+assert.deepEqual(restoredTls.counts, { ...previousCounts, passed: previousCounts.passed + 1 });
+assert.equal(restoredTls.recent[0].event.id, hash({ binding: issueScope, record: settledRow.id }));
+assert.deepEqual(grailReview(grailRestored).collectionIssues, [
+  { ...grailReview(grailOutage).collectionIssues[0], checkpoint: 'incomplete' },
+]);
+const alteredIssues = openSignedEnvelope(grailRestored.evidence, 'trust-runtime-report', [scope.coordinator]).payload;
+alteredIssues.sources.find(row => row.rule.source === 'tls-east').collectionIssues[0].reason = 'grail-sampled';
+assert.throws(() => verifyTrustExport(seal(alteredIssues, coordinator.privateKey), 'trust-runtime-report', scope),
+  /Runtime collection issues differ from the signed collector receipts/);
+const completeFixture = telemetryBatch(issueScope, [], 'normalized', at(65_004));
+assert.throws(() => signTelemetry({ ...completeFixture, coverageReason: 'grail-sampled' }, adapter.privateKey),
+  /Invalid runtime collection reason for the reported coverage/);
 ingest('artifact', [], 70_000, 'partial');
 ingest('artifact', [], 70_001);
 ingest('artifact', [item('failed during coverage gap', {
@@ -772,6 +833,7 @@ if (process.env.TRUSTSPAN_COMPROMISE_EVIDENCE) {
   const evidence = seal({ schemaVersion: 1, kind: 'runtime-compromise-fixture', evidenceClass: 'fixture', sourceRevision,
     anomaly: report.evidence, compromise: reported.evidence, health: compromiseHealth,
     outage: sourceOutage.evidence, resumed: resumed.evidence,
+    collectorCoverage: { sampled: grailSampled.evidence, outage: grailOutage.evidence, restored: grailRestored.evidence },
     notificationRouting: { before: routingBefore.evidence, after: routingAfter.evidence },
     operationCutoffs: { beforeProbe: beforeProbeReceipt.evidence, afterProbe: afterProbeReceipt.evidence,
       afterVerifier: afterVerifierReceipt.evidence, afterOutcome: afterOutcomeReceipt.evidence, unknownProbe: unknownProbeReceipt.evidence },
