@@ -42,6 +42,8 @@ node src/trust-pilot-review.mjs approve pilot-plan.json verification.json approv
 | When the verifier accepts the order and the acknowledgment is still missing | Confirm the incident is still open and the control application still reports a fresh signed pass. Capture `pending.json` and the signed dependency trace `pending-graph.json` while trace coverage is Unknown. |
 | After the same order is acknowledged | Verify recovery with fresh passing evidence from every required path. Confirm the recovery notice and export `incident.json`. Capture `graph.json` from the same workflow entry with the agreed internal observer gap shown in the post-recovery dependency trace. |
 
+Enroll the four HTTPS request targets before approving the order. Copy each enrolled observer key digest and endpoint fingerprint into the matching `enrollment.paths` entry under `httpsObserver`. Keep the partner hostname, port, and request target fixed through both the controlled trust failure and recovery. The reviewer confirms the approved pins across baseline, pending order, incident checkpoints, and the signed dependency and impact graphs. A complete review reports `httpsEndpointsVerified` when the approval and evidence include all four bindings. [Enroll an HTTPS request target](trust-operations.md#enroll-an-https-request-target)
+
 The capture CLI uses the scoped reviewer token and the signed pilot approval. Create `capture-config.json` with paths relative to the config file.
 
 ~~~json

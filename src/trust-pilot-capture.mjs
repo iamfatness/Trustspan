@@ -8,7 +8,7 @@ import { verificationScope } from './release-journal.mjs';
 import { requireShape, sha256 } from './release-state.mjs';
 import { verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
 import { createPilotReviewBundle, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
-  verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment } from './trust-pilot-review.mjs';
+  verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment, verifyPilotGraphEndpoints } from './trust-pilot-review.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const captureKind = 'trust-pilot-capture';
@@ -67,6 +67,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
           !graph.truncated && !result.truncated,
         'The signed graph query is incomplete or differs from the approved pilot scope');
         if (coordinatorBuild) assert.deepEqual(build, coordinatorBuild, 'Graph differs from the approved coordinator build');
+        verifyPilotGraphEndpoints(graph, enrollment);
         return { document: report.evidence, graph };
       } catch (error) {
         if (error.status !== 409 || attempt !== 0) throw error;

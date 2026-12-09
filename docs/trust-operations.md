@@ -1210,10 +1210,30 @@ Prepare the plan before collecting the baseline. Use the confirmed workflow, pol
     },
     "manualDependency": true,
     "paths": {
-      "ingress": { "path": "<ingress path digest>", "observer": null },
-      "partner": { "path": "<partner path digest>", "observer": null },
-      "control": { "path": "<control path digest>", "observer": null },
-      "internal": { "path": "<internal path digest>", "observer": "internal-order-observer" }
+      "ingress": {
+        "path": "<ingress path digest>", "observer": "pilot-https-observer",
+        "httpsObserver": { "signer": "<observer key digest>", "endpoint": {
+          "hostname": "gateway.stage.example", "port": 443, "requestTargetSha256": "<ingress request target digest>"
+        } }
+      },
+      "partner": {
+        "path": "<partner path digest>", "observer": "pilot-https-observer",
+        "httpsObserver": { "signer": "<observer key digest>", "endpoint": {
+          "hostname": "partner.stage.example", "port": 443, "requestTargetSha256": "<partner request target digest>"
+        } }
+      },
+      "control": {
+        "path": "<control path digest>", "observer": "pilot-https-observer",
+        "httpsObserver": { "signer": "<observer key digest>", "endpoint": {
+          "hostname": "control.stage.example", "port": 443, "requestTargetSha256": "<control request target digest>"
+        } }
+      },
+      "internal": {
+        "path": "<internal path digest>", "observer": "internal-order-observer",
+        "httpsObserver": { "signer": "<internal observer key digest>", "endpoint": {
+          "hostname": "intake.stage.example", "port": 443, "requestTargetSha256": "<internal request target digest>"
+        } }
+      }
     }
   }
 }
