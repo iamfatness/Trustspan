@@ -1129,8 +1129,14 @@ export class TrustOperations {
       const since = workflow.monitoringSince ?? '';
       const health = this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
       const context = { at: date(now), since, maxAgeSeconds: workflow.maxAgeSeconds };
-      const consumerState = workflow.consumers && this.consumers.assess(workflow, scope, workflow.policy, 'live', now, since)
-        .map(row => workflow.policy ? { ...row, ...reviewCurrentConsumer(row, health, context, scope) } : row);
+      const consumerState = workflow.consumers &&
+        this.consumers.assess(workflow, scope, workflow.policy, 'live', now, since, {}, Boolean(workflow.policy)).map(row => {
+          if (!workflow.policy) return row;
+          const review = reviewCurrentConsumer(row, health, context, scope);
+          // The live view carries receipt digests. The dedicated export carries the signed envelopes.
+          const stages = Object.fromEntries(Object.entries(row.stages).map(([stage, { evidence, ...record }]) => [stage, record]));
+          return { ...row, stages, ...review };
+        });
       return { ...workflow, unreviewedPaths: this.#unreviewedPaths(workflow, draft, graphPathReview).length,
         ...(graphPathReview && { graphPathReview }),
         health,
