@@ -503,6 +503,46 @@ export class TrustGraph {
     });
   }
 
+  #sourceSnapshot(scope, workflow, rule, now) {
+    const row = this.db.prepare('SELECT latest,complete FROM trust_graph_source WHERE scope=? AND workflow=? AND version=? AND enrollment=? AND source=?')
+      .get(scope.selected.targetSha256, workflow.id, workflow.version, rule.enrollment, rule.id);
+    const open = document => document ? openSignedEnvelope(JSON.parse(document), 'trust-graph-source', scope.trust.evidenceKeys).payload : null;
+    const latest = open(row?.latest);
+    const complete = open(row?.complete);
+    const deadline = complete ? Date.parse(complete.observedAt) + rule.maxAgeSeconds * 1000 : null;
+    const status = sourceStatus(latest, deadline, now);
+    const edges = latest?.coverage === 'partial' ? [...(complete?.edges ?? []), ...latest.edges] : complete?.edges ?? [];
+    return { row, latest, complete, status, edges };
+  }
+
+  pathReview(target, workflow, draft, now) {
+    const config = this.settings(target, workflow.id);
+    const topologyPaths = new Set([...(draft?.edges ?? []), ...workflow.paths].map(path => path.id));
+    const reviewed = new Set(reviewedWorkflowPaths(workflow));
+    const scope = this.trust.scope(target);
+    const paths = new Map();
+    function collect(edges, source, status) {
+      for (const { relation, from, to } of edges) {
+        if (relation !== 'calls' || from.kind !== 'service' || to.kind !== 'service') continue;
+        const id = hash({ from: from.ref, to: to.ref });
+        if (topologyPaths.has(id)) continue;
+        if (!paths.has(id)) paths.set(id, { id, from: { id: from.ref, name: from.name }, to: { id: to.ref, name: to.name },
+          sources: [], reviewed: reviewed.has(id) });
+        const { sources } = paths.get(id);
+        if (!sources.some(item => item.id === source)) sources.push({ id: source, status });
+      }
+    }
+    collect(config.declared, null, 'declared');
+    for (const rule of config.sources) {
+      const snapshot = this.#sourceSnapshot(scope, workflow, rule, now);
+      collect(snapshot.edges, rule.id, snapshot.status);
+    }
+    const candidates = [...paths.values()].sort((a, b) => a.id.localeCompare(b.id)).map(path => ({
+      ...path, reviewable: path.sources.some(({ status }) => status === 'current' || status === 'declared'),
+    }));
+    return candidates.length ? { revision: hash({ workflow: workflow.version, paths: candidates }), paths: candidates } : null;
+  }
+
   #targetState(target, now) {
     return { topology: this.topology.map(target), workflows: this.trust.view(target, now).workflows,
       discoveryHealth: this.discoveryHealth?.(target, now),
@@ -741,14 +781,7 @@ export class TrustGraph {
     }
     for (const edge of config.declared) attach(edge, { name: 'operator', kind: 'manual', status: 'declared', at: config.at });
     const sources = config.sources.map(rule => {
-      const row = this.db.prepare('SELECT latest,complete FROM trust_graph_source WHERE scope=? AND workflow=? AND version=? AND enrollment=? AND source=?')
-        .get(context.targetSha256, id, workflow.version, rule.enrollment, rule.id);
-      const open = document => document ? openSignedEnvelope(JSON.parse(document), 'trust-graph-source', scope.trust.evidenceKeys).payload : null;
-      const latest = open(row?.latest);
-      const complete = open(row?.complete);
-      const deadline = complete ? Date.parse(complete.observedAt) + rule.maxAgeSeconds * 1000 : null;
-      const status = sourceStatus(latest, deadline, now);
-      const batch = latest?.coverage === 'partial' ? [...(complete?.edges ?? []), ...latest.edges] : complete?.edges ?? [];
+      const { row, latest, complete, status, edges: batch } = this.#sourceSnapshot(scope, workflow, rule, now);
       for (const edge of batch) {
         const current = status === 'current';
         const document = latest?.coverage === 'partial' && latest.edges.includes(edge) ? row.latest : row.complete;

@@ -1580,6 +1580,25 @@ function paintDraft(parent, row, draft) {
     put(item, 'p', sources.join(' · ') + ' · ' + (edge.to.ci?.support?.name || 'Support group unresolved') +
       (edge.lastSeen ? ' · ' + new Date(edge.lastSeen).toLocaleString() : ''), 'meta');
   }
+  const graphReview = confirmed?.graphPathReview;
+  const optionalPaths = [];
+  if (graphReview) {
+    put(form, 'h4', 'Additional paths from the trust graph');
+    for (const path of graphReview.paths) {
+      const item = put(form, 'div', '', 'trust-path');
+      const description = path.from.name + ' → ' + path.to.name;
+      if (edit && path.reviewable && !path.reviewed) {
+        const choice = put(item, 'label', '');
+        const check = put(choice, 'input', '');
+        check.type = 'checkbox';
+        choice.append(document.createTextNode(' Review as optional · ' + description));
+        optionalPaths.push({ check, id: path.id });
+      } else {
+        put(item, 'p', description + (path.reviewed ? ' · Reviewed as optional' : ' · Review pending'));
+      }
+      put(item, 'p', path.sources.map(source => source.id ? source.id + ' · ' + label(source.status) : 'Operator declaration').join(' · '), 'meta');
+    }
+  }
   if (!edit) return;
   const criterion = field(form, 'Successful workflow outcome', 'text', confirmed?.successCriterion);
   criterion.maxLength = 240;
@@ -1634,8 +1653,10 @@ function paintDraft(parent, row, draft) {
         ...(profile === 'delegated-action' && actorSha256 && { actorSha256, principalSha256 }),
       }];
     }));
+    const reviewed = optionalPaths.filter(path => path.check.checked).map(path => path.id);
     return request('/' + row.target + '/' + draft.id + '/confirm', credential,
       { snapshot: row.snapshotHash, requiredPaths: included.map(item => item.id),
+        ...(reviewed.length && { graphPathReview: { revision: graphReview.revision, paths: reviewed } }),
         successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes, decisions,
         consumers: (await Promise.all(included.map(item => item.consumers()))).flat(),
         telemetry: included.flatMap(item => item.telemetry()) }, workflowRoute);
