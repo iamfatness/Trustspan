@@ -48,12 +48,12 @@ argo_fixture_install() {
   )
   curl --fail --silent --show-error --location --retry 3 https://raw.githubusercontent.com/argoproj/argo-cd/v3.5.8/manifests/install.yaml -o "$work/argocd.yaml"
   "${kube[@]}" apply --server-side --force-conflicts -n argocd -f "$work/argocd.yaml"
-  # Use the same Redis image digest from Docker Hub and initialize auth through
+  # Keep the upstream Redis digest on its public ECR mirror and initialize auth through
   # the fixture administrator so startup does not depend on the init pod's API path.
   "${kube[@]}" -n argocd patch deployment argocd-redis --type=strategic -p '{
     "spec":{"template":{"spec":{
       "initContainers":[{"name":"secret-init","$patch":"delete"}],
-      "containers":[{"name":"redis","image":"docker.io/library/redis:8.2.3-alpine@sha256:08ad0b1d280850169a790dba1393ff7a90aef951fc19632cf4d3ce4f78e679ba",
+      "containers":[{"name":"redis","image":"public.ecr.aws/docker/library/redis:8.2.3-alpine@sha256:08ad0b1d280850169a790dba1393ff7a90aef951fc19632cf4d3ce4f78e679ba",
         "imagePullPolicy":"IfNotPresent","readinessProbe":{"tcpSocket":{"port":6379}}}]
     }}}
   }'
