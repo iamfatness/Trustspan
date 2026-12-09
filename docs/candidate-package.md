@@ -22,8 +22,9 @@ The coordinator uses one writer and a Recreate rollout. Plan for a brief interru
 
 | Evidence | Classification | Scope |
 | --- | --- | --- |
-| [Checked-in evidence JSON](../site/evidence/) other than `https-pilot-v1.json`, and both [public demo JSON reports](../site/demo/) | Fixture | Local or CI-controlled workloads, identity providers, simulated provider APIs, and synthetic business outcomes. Real protocol handshakes inside these runs retain the fixture classification. |
+| [Checked-in evidence JSON](../site/evidence/) outside the owned-staging entries below, and both [public demo JSON reports](../site/demo/) | Fixture | Local or CI-controlled workloads, identity providers, simulated provider APIs, and synthetic business outcomes. Real protocol handshakes inside these runs retain the fixture classification. |
 | `https-pilot-v1.json` | Owned staging | Requests to the project-controlled HTTPS test hostname. The upstream connection behind Cloudflare remains unknown. [HTTPS pilot report](../site/evidence/https-pilot-v1.json) |
+| `staging-manual-pin.json` | Owned staging | Synthetic orders and manually reloaded HTTPS pin in a Trustspan-owned Helm install. [Manual pin refresh](#verify-manual-pin-refresh-on-the-installed-coordinator) |
 | `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, Linux process reload, negotiated TLS transition, federated verifier refresh, and graph source refresh reports use fixtures. The packaged SSH, LDAPS, and target-wide CA cases are also fixtures. |
 | `trustspan-rsa-evidence.zip` | Owned staging | Gateway workload and client observations from two independently provisioned Kubernetes clusters. |
 | Enterprise estate, notification and restore acceptance results | Fixture | Synthetic workloads and local receiver or browser tests. [Release acceptance record](next-major-release-plan.md#enterprise-operator-release-acceptance) |
@@ -325,7 +326,7 @@ node test/control/staging-manual-pin.mjs verify staging-manual-pin.json "$(cat S
 
 A reload review can span a coordinator upgrade when its workflow revision, monitoring session, and policy still match. The offline verifier reports each checkpoint's signed build independently. Older packets can be replayed without `--require-checkpoint-builds` and show `null` for checkpoints that lack build metadata. Current packets also replay the two signed documents available in **Trust health** and compare their stage timing and application results with the before-and-after review. Use `--require-current-review` for these packets. Use `--require-first-use` to require proof that the first-use receipt stays the same after later orders exercise the pin.
 
-See the [consumer load and use acceptance criteria](must-have-features.md#p1--planned-cryptographic-change) for the rollout scope and remaining customer qualification.
+The **Manual certificate pin refresh** demo replays the signed consumer and workflow checkpoints at build time and presents their results. The download is the original owned-staging file. Use the command above with `site/evidence/staging-manual-pin.json` and its recorded source commit `1dc1cb7d25948f26fcfb9c0a391dce32b68a1cc7`. [Trust coverage demo](https://trustspan.app/demo/dashboard/#coverage) · [Consumer load and use acceptance](must-have-features.md#p1--planned-cryptographic-change)
 
 The packaged and installed replays use fixture evidence. Use the [consumer review procedure](trust-operations.md#track-what-each-consumer-loaded) to collect the corresponding evidence from an enrolled customer workflow.
 
