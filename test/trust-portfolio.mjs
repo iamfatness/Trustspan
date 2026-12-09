@@ -9,6 +9,7 @@ import { evidenceKeyId, openSignedEnvelope, seal, target } from '../src/operator
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
+import { verifyIncidentMetrics } from '../src/trust-incident-metrics.mjs';
 import { verifyWorkflowPortfolio } from '../src/trust-portfolio.mjs';
 import { verifyWorkflowCoverage } from '../src/trust-workflow-coverage.mjs';
 import { approveTransitionCriteria, verifyApprovedTransitionCoverage } from '../src/trust-transition-coverage.mjs';
@@ -67,9 +68,9 @@ function enroll(config, locations, supportGroup) {
     monitoringSince: new Date(start).toISOString(), from, to, selections, criteria }, verificationScope(config), approval.privateKey, start);
   let activePolicy = policy;
   return {
-    check(offset, [vantage, observer], group, passing = true) {
+    check(offset, [vantage, observer], group, passing = true, observedOffset = offset) {
       const document = seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.trust.targetSha256,
-        workflow, version, path: path.id, policy: activePolicy, lane: 'live', vantage, observedAt: time(offset),
+        workflow, version, path: path.id, policy: activePolicy, lane: 'live', vantage, observedAt: time(observedOffset),
         identitySha256: hash('fixture-checkout-leaf'), trust: 'accepted', operation: passing ? 'passed' : 'failed',
         detail: passing ? 'Fixture checkout acknowledged' : 'Fixture checkout acknowledgment failed',
         transport: { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: group,
@@ -101,9 +102,21 @@ try {
   const waiting = enroll(delayed, [edge, pinned], null);
   active.check(-80_000, edge, 'X25519');
   active.check(-40_000, edge, 'X25519', false);
-  active.check(-39_000, edge, 'X25519', false);
+  active.check(-39_000, edge, 'X25519', false, -39_500);
   const recovered = active.incidentId(-39_000);
   const earlyReport = active.incident(recovered, -39_000);
+  const routes = [
+    { id: 'checkout-team', type: 'webhook', group: pathSupport.id, url: 'https://team.fixture.invalid/notice' },
+    { id: 'checkout-backup', type: 'webhook', backup: true, url: 'https://backup.fixture.invalid/notice' },
+  ];
+  const attempts = [];
+  const deliver = offset => trust.deliver(complete.manifest.targetId, { routes }, async (url, { body }) => {
+    const { kind } = JSON.parse(body);
+    attempts.push({ kind, host: url.hostname });
+    return new Response(null, { status: kind === 'trust-incident-opened' && url.hostname === 'team.fixture.invalid' ? 503 : 204 });
+  }, end + offset);
+  await deliver(-38_000);
+  const backupOnly = active.incident(recovered, -38_000);
   active.check(-20_000, edge, 'MLKEM768');
   waiting.check(-127_000, edge, 'X25519', false);
   waiting.check(-126_000, edge, 'X25519', false);
@@ -136,6 +149,21 @@ try {
   assert.equal(result.incidents.recoveredWithinWindow, 1);
   assert.equal(result.incidents.recoveryTimingSamples, 1);
   assert.ok(result.incidents.medianRecoveryMs > 0);
+  const measured = result.incidents.measurements;
+  assert.deepEqual(measured.detection, {
+    failure: { samples: 1, medianMs: 500 }, coverageGap: { samples: 0, medianMs: null }, unknown: 0,
+  });
+  assert.deepEqual(measured.openingNotice, {
+    records: 1, confirmed: 1, unconfirmedAtCutoff: 0, unknown: 0, recipientGroupNotices: 1, confirmedRecipientGroupNotices: 0,
+    noticesWithBackupAcceptance: 1, noticesWithSharedAcceptance: 0, timing: { samples: 1, medianMs: 1_000 },
+  });
+  assert.equal(measured.recoveryNotice.confirmed, 0);
+  assert.equal(measured.recoveryNotice.unconfirmedAtCutoff, 1);
+  const cutoffMetrics = verifyIncidentMetrics(backupOnly, verificationScope(complete), Date.now(), { asOf: time(-38_000) });
+  assert.equal(cutoffMetrics.measurements.opening.backupAcceptedAt, time(-38_000));
+  assert.deepEqual(cutoffMetrics.measurements.opening.recipients,
+    [{ group: pathSupport.id, status: 'unknown', acceptedAt: null, elapsedMs: null }]);
+  assert.ok(cutoffMetrics.measurements.opening.routesAtCutoff.some(row => row.status === 'destination-rejected'));
   assert.equal(result.transition.totals.legacy, 4);
   assert.equal(result.transition.totals.successor, 1);
   assert.equal(result.transition.totals.hybrid, 1);
@@ -181,6 +209,29 @@ try {
   assert.throws(() => scopedReview(roster, replacedVerification), /Verification file differs from the reviewer roster/);
 
   const review = workflows => verifyWorkflowPortfolio({ ...input, workflows });
+  await deliver(1_500);
+  assert.deepEqual(attempts, [
+    { kind: 'trust-incident-opened', host: 'team.fixture.invalid' },
+    { kind: 'trust-incident-opened', host: 'backup.fixture.invalid' },
+    { kind: 'trust-incident-recovered', host: 'team.fixture.invalid' },
+    { kind: 'trust-incident-recovered', host: 'backup.fixture.invalid' },
+  ]);
+  const lateIncident = active.incident(recovered, 2_000);
+  const lateNoticePortfolio = { ...input, workflows: [{ ...first, incidents: [lateIncident] }, second] };
+  const lateNoticeReview = verifyWorkflowPortfolio(lateNoticePortfolio);
+  assert.deepEqual(lateNoticeReview.incidents.measurements, measured);
+  const lateNotice = verifyIncidentMetrics(lateIncident, verificationScope(complete), Date.now(), { asOf: time(1_500) });
+  assert.equal(lateNotice.measurements.recovery.confirmedAt, time(1_500));
+  assert.deepEqual(lateNotice.measurements.recovery.recipients,
+    [{ group: pathSupport.id, status: 'confirmed', acceptedAt: time(1_500), elapsedMs: 21_500 }]);
+  assert.equal(lateNotice.measurements.opening.routesAtCutoff, null);
+  const noFutureRouting = verifyIncidentMetrics(backupOnly, verificationScope(complete), Date.now(), { asOf: time(-38_001) });
+  assert.equal(noFutureRouting.measurements.opening.confirmedAt, null);
+  assert.equal(noFutureRouting.measurements.opening.backupAcceptedAt, null);
+  const { payload: repeatedNotice } = openSignedEnvelope(lateIncident, 'trust-incident', [verificationScope(complete).coordinator]);
+  repeatedNotice.deliveries.push(repeatedNotice.deliveries[0]);
+  assert.throws(() => verifyIncidentMetrics(seal(repeatedNotice, coordinator.privateKey), verificationScope(complete), Date.now(), { asOf: to }),
+    /repeated delivery evidence/);
   const lateWest = { ...second, health: waiting.health(500) };
   const postCutoff = { ...input, workflows: [first, lateWest] };
   const afterWindow = verifyWorkflowPortfolio(postCutoff);
@@ -258,11 +309,14 @@ try {
 
   const { payload: oldIncident } = openSignedEnvelope(first.incidents[0], 'trust-incident', [verificationScope(complete).coordinator]);
   for (const event of oldIncident.events) delete event.affected;
+  delete oldIncident.deliveries;
   const olderReview = verifyWorkflowPortfolio({ ...input, workflows: [
     { ...first, incidents: [seal(oldIncident, coordinator.privateKey)] }, second,
   ] });
   assert.equal(olderReview.incidents.recoveredWithinWindow, 1);
   assert.equal(olderReview.incidents.recoveryTimingSamples, 0);
+  assert.equal(olderReview.incidents.measurements.detection.unknown, 1);
+  assert.equal(olderReview.incidents.measurements.openingNotice.unknown, 1);
   assert.equal(olderReview.incidents.medianRecoveryMs, null);
   const closedAtStart = time(-20_000);
   const carried = (fromTime, includeEast) => verifyWorkflowPortfolio({ ...input, from: fromTime, workflows: [
@@ -365,6 +419,8 @@ try {
   const rosterPath = join(directory, 'reviewer-roster.json');
   writeFileSync(rosterPath, JSON.stringify(roster));
   assert.deepEqual(offlineReview(manifest, '--roster', rosterPath, '--require-earlier-sessions'), scoped);
+  const lateNoticeManifest = writePacket(lateNoticePortfolio, 'post-cutoff-notices');
+  assert.deepEqual(offlineReview(lateNoticeManifest.manifest, '--require-earlier-sessions'), lateNoticeReview);
   const postCutoffManifest = writePacket(postCutoff, 'post-cutoff-capture');
   assert.deepEqual(offlineReview(postCutoffManifest.manifest, '--require-earlier-sessions'), afterWindow);
   const incomplete = join(directory, 'incomplete-portfolio-input.json');

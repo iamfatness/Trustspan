@@ -112,6 +112,7 @@ jobs:
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-lifecycle rehearsal/graph-source-lifecycle/verification.json rehearsal/graph-source-lifecycle/lifecycle.json
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json --roster rehearsal/workflow-portfolio/reviewer-roster.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-capture.json --require-earlier-sessions
+          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-notices.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-open.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-recovered.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/fixtures/verify-risk-routing.mjs" rehearsal/advisory-routing "$GITHUB_SHA"
@@ -339,7 +340,7 @@ jobs:
               node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom --require-short-renewal --require-artifact-impact --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change
               for portfolio in workflow-portfolio installed-workflow-portfolio; do
                 node src/trust-portfolio.mjs "/proof/$portfolio/portfolio-input.json" --roster "/proof/$portfolio/reviewer-roster.json" --require-earlier-sessions
-                for scenario in post-cutoff-capture cross-session-open cross-session-recovered; do
+                for scenario in post-cutoff-capture post-cutoff-notices cross-session-open cross-session-recovered; do
                   node src/trust-portfolio.mjs "/proof/$portfolio/$scenario.json" --require-earlier-sessions
                 done
               done

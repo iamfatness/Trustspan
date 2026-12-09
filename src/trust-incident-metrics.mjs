@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
@@ -22,7 +23,32 @@ function noticeMetrics(delivery, eventAt, exportedAt) {
     status: confirmedAt ? 'confirmed' : delivery?.deliveredAt ? 'delivery-time-unverified' : delivery ? 'unconfirmed' : 'not-recorded' };
 }
 
-export function verifyIncidentMetrics(document, scope, now = Date.now()) {
+function noticeAtCutoff(payload, event, kind, confirmedAt, target, asOf) {
+  if (!event || event.at > asOf) return null;
+  const deliveries = (payload.deliveries ?? []).filter(delivery => delivery.kind === kind);
+  assert.ok(deliveries.length <= 1, 'Incident has repeated delivery evidence for one checkpoint');
+  const [delivery] = deliveries;
+  const bound = delivery?.id === hash({ kind, target, ...event });
+  const coveredThroughCutoff = payload.at >= asOf;
+  const confirmed = bound && confirmedAt && confirmedAt <= asOf ? confirmedAt : null;
+  const receipts = (bound ? delivery.acceptedDestinations ?? [] : []).filter(receipt => receipt.acceptedAt <= asOf);
+  const earliest = selected => selected.reduce((time, item) => !time || item.acceptedAt < time ? item.acceptedAt : time, null);
+  const recipients = (event.recipients ?? []).map(group => {
+    const acceptedAt = earliest(receipts.filter(receipt => receipt.group === group && !receipt.backup));
+    return { group, acceptedAt, elapsedMs: elapsed(event.at, acceptedAt), status: acceptedAt ? 'confirmed' : 'unknown' };
+  });
+  let status = 'unknown';
+  if (confirmed) status = 'confirmed';
+  else if (bound && coveredThroughCutoff) {
+    status = delivery.deliveredAt && !confirmedAt ? 'confirmation-time-unknown' : 'unconfirmed-at-cutoff';
+  }
+  return { eventAt: event.at, status, confirmedAt: confirmed, elapsedMs: elapsed(event.at, confirmed), recipients,
+    sharedAcceptedAt: earliest(receipts.filter(receipt => receipt.group === null && !receipt.backup)),
+    backupAcceptedAt: earliest(receipts.filter(receipt => receipt.backup)),
+    routesAtCutoff: bound && payload.at === asOf ? delivery.routeStates ?? null : null };
+}
+
+export function verifyIncidentMetrics(document, scope, now = Date.now(), { asOf } = {}) {
   const verified = verifyTrustExport(document, 'trust-incident', scope, new Map(), now);
   const { payload } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
   const opening = payload.events[0];
@@ -38,6 +64,22 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
   const responseAction = type => payload.actions.find(action => action.type === type && action.at <= (recoveredAt ?? payload.at));
   const acknowledgment = responseAction('acknowledged');
   const mitigation = responseAction('mitigation');
+  const observedBasis = cutoff ? (matchingFinding(cutoff).status === 'unverified' ?
+    'coverage-gap-deadline' : 'opening-failure-cutoff') : null;
+  let measurements;
+  if (asOf !== undefined) {
+    const cutoffMs = Date.parse(asOf);
+    assert.ok(Number.isFinite(cutoffMs) && new Date(cutoffMs).toISOString() === asOf && cutoffMs <= now,
+      'Select a valid incident measurement cutoff');
+    const target = scope.selected.targetId;
+    const openingNotice = noticeAtCutoff(payload, opening, 'trust-incident-opened', opened.confirmedAt, target, asOf);
+    const recoveryNotice = noticeAtCutoff(payload, recoveredAt ? ending : null, 'trust-incident-recovered', recovered.confirmedAt, target, asOf);
+    measurements = { asOf, exportAt: payload.at, coveredThroughCutoff: payload.at >= asOf,
+      detection: openingNotice && cutoff && verified.openingCutoffVerified ? {
+        observedAt: cutoff.since, basis: observedBasis, elapsedMs: elapsed(cutoff.since, opening.at),
+      } : null,
+      opening: openingNotice, recovery: recoveryNotice };
+  }
   return {
     targetSha256: payload.targetSha256, environment: scope.selected.environment,
     workflow: payload.workflow, incident: payload.id, evidenceSha256: hash(document),
@@ -57,13 +99,13 @@ export function verifyIncidentMetrics(document, scope, now = Date.now()) {
     mitigationRecordedAt: mitigation?.at ?? null,
     mitigationRecordedBy: mitigation?.actor ?? null,
     openingCutoffVerified: verified.openingCutoffVerified,
-    observedAt: cutoff?.since ?? null, observedBasis: cutoff ?
-      (matchingFinding(cutoff).status === 'unverified' ? 'coverage-gap-deadline' : 'opening-failure-cutoff') : null,
+    observedAt: cutoff?.since ?? null, observedBasis,
     openedAt: opening.at, routingConfirmedAt: opened.confirmedAt, verifiedRecoveryAt: recoveredAt,
     detectionMs: elapsed(cutoff?.since, opening.at), routingMs: elapsed(opening.at, opened.confirmedAt),
     recoveryMs: elapsed(cutoff?.since, recoveredAt),
     openingCoverage: measureWorkflowCoverage(openingSnapshot, opening.at),
     recoveryCoverage: recoveredAt ? measureWorkflowCoverage(payload.checks.at(-1), recoveredAt) : null,
+    ...(measurements && { measurements }),
   };
 }
 
@@ -78,10 +120,11 @@ export function assertPilotIncidentResponse({ openingNotice, recoveryNotice, ack
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const [report, verification, ...extra] = process.argv.slice(2);
-    assert.ok(report && verification && !extra.length, 'Usage: node src/trust-incident-metrics.mjs incident.json verification.json');
+    const { values, positionals: [report, verification, ...extra] } = parseArgs({ allowPositionals: true,
+      options: { 'as-of': { type: 'string' } } });
+    assert.ok(report && verification && !extra.length, 'Usage: node src/trust-incident-metrics.mjs incident.json verification.json [--as-of UTC]');
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
-    console.log(JSON.stringify(verifyIncidentMetrics(read(report), verificationScope(read(verification)))));
+    console.log(JSON.stringify(verifyIncidentMetrics(read(report), verificationScope(read(verification)), Date.now(), { asOf: values['as-of'] })));
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;
