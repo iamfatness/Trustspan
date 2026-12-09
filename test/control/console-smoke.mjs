@@ -2136,6 +2136,12 @@ try {
   const completedJobId = hash('browser completed renewal job');
   const completedAt = '2026-01-09T19:00:00.000Z';
   const renewalExpiry = '2030-01-10T19:00:00.000Z';
+  const renewalRevision = hash('renewal schedule revision');
+  const renewalReplacement = hash('browser replacement identity');
+  const advancedExpiry = '2030-02-10T19:00:00.000Z';
+  let readyRenewal = false;
+  let advancedRenewal = false;
+  let advanceAttempts = 0;
   const completion = seal({ kind: 'certificate-renewal-completion', jobId: completedJobId, at: completedAt }, coordinator.privateKey);
   const renewalProgress = seal({ kind: 'certificate-renewal-progress', jobId: currentJobId, at: completedAt }, coordinator.privateKey);
   let renewalEvidenceAttempts = 0;
@@ -2143,14 +2149,25 @@ try {
   let rawProgressRequests = 0;
   await page.route('**/api/v1/trust-settings/*/issuer-renewal?*', async route => {
     const url = new URL(route.request().url());
+    if (url.searchParams.get('operation') === 'advance') {
+      assert.equal(route.request().method(), 'POST');
+      assert.equal(url.searchParams.get('id'), currentJobId);
+      assert.deepEqual(route.request().postDataJSON(), { revision: renewalRevision });
+      if (++advanceAttempts === 1) return route.fulfill({ status: 409, json: { error: 'Verify the renewed leaf before advancing.' } });
+      advancedRenewal = true;
+      return route.fulfill({ json: { fingerprint: renewalReplacement, expiresAt: advancedExpiry } });
+    }
     assert.equal(route.request().method(), 'GET');
     if (url.searchParams.get('operation') === 'progress') {
       assert.equal(url.searchParams.get('id'), currentJobId);
       if (url.searchParams.get('format') === 'review') {
         renewalReviewRequests++;
         return route.fulfill({ json: { evidence: renewalProgress, review: { at: completedAt,
-          replacementValiditySeconds: 24 * 3600, maximumReplacementLifetimeHours: 12, replacementLifetimeLimitMet: false,
-          clientChecks: [
+          status: readyRenewal ? 'client-verified' : 'replacement-lifetime-exceeded', scheduleRevision: renewalRevision,
+          replacementFingerprint: renewalReplacement, replacementExpiresAt: advancedExpiry,
+          replacementValiditySeconds: 24 * 3600, maximumReplacementLifetimeHours: readyRenewal ? 24 : 12,
+          replacementLifetimeLimitMet: readyRenewal,
+          clientChecks: readyRenewal ? [] : [
             { workflow: 'checkout', observer: 'east-client', supportGroup: 'payments', blocker: 'probe-receipt-time-unknown',
               replacementObserved: true, probeReceivedAt: null, applicationOutcome: 'passed', operationSha256: hash('east order') },
             { workflow: 'checkout', observer: 'west-client', supportGroup: 'settlement', blocker: 'application-outcome-missing',
@@ -2181,11 +2198,11 @@ try {
   await page.route('**/api/v1/trust-settings/*/issuers', route => route.fulfill({ json: {
     storageReady: true, targetSha256: selected.targetSha256, actions: [initialVaultRecord, issuerRecord].filter(Boolean),
     renewals: {
-      policies: [{ lineage: renewalLineage, owner: 'operator-console', dueAt: '2029-12-11T19:00:00.000Z',
-        expiresAt: renewalExpiry, fingerprint: issuerFingerprint }],
+      policies: [{ lineage: renewalLineage, owner: 'operator-console', dueAt: '2029-12-11T19:00:00.000Z', revision: renewalRevision,
+        expiresAt: advancedRenewal ? advancedExpiry : renewalExpiry, fingerprint: advancedRenewal ? renewalReplacement : issuerFingerprint }],
       jobs: [
-        { id: currentJobId, lineage: renewalLineage, current: true, status: 'issued-awaiting-client',
-          escalation: 'urgent', replacementFingerprint: hash('browser replacement identity') },
+        { id: currentJobId, lineage: renewalLineage, current: !advancedRenewal, status: 'issued-awaiting-client',
+          escalation: 'urgent', replacementFingerprint: renewalReplacement, ...(advancedRenewal && { completedAt }) },
         { id: completedJobId, lineage: renewalLineage, current: false, status: 'client-verified', completedAt },
         { id: hash('older renewal without signed completion'), lineage: renewalLineage, current: false, status: 'client-verified' },
       ],
@@ -2252,10 +2269,21 @@ try {
   const renewalFile = await renewalDownload;
   assert.equal(renewalFile.suggestedFilename(), 'renewal-completion-' + completedJobId.slice(0, 12) + '.json');
   assert.deepEqual(JSON.parse(readFileSync(await renewalFile.path(), 'utf8')), completion);
+  await renewalRow.getByRole('button', { name: 'Advance renewal schedule' }).waitFor({ state: 'hidden' });
+  readyRenewal = true;
+  await renewalRow.getByRole('button', { name: 'Review client checks' }).click();
+  const advanceSchedule = renewalRow.getByRole('button', { name: 'Advance renewal schedule' });
+  await advanceSchedule.click();
+  await renewalRow.getByRole('status').getByText('Verify the renewed leaf before advancing.', { exact: true }).waitFor();
+  await advanceSchedule.click();
+  const refreshedRenewal = page.getByText(renewalLineage + ' · Scheduled', { exact: true }).locator('..');
+  await refreshedRenewal.getByText(renewalReplacement, { exact: true }).waitFor();
+  assert.equal(advanceAttempts, 2);
+  assert.equal(await refreshedRenewal.getByRole('button', { name: /^Download signed completion/ }).count(), 2);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await renewalRow.screenshot({
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await refreshedRenewal.screenshot({
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-renewal-completion-' + width + '.png'),
     });
   }

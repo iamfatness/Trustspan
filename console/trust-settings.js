@@ -1035,7 +1035,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     }
   }
 
-  function renderIssuers(parent, view, target) {
+  function renderIssuers(parent, view, target, openRenewal) {
     const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral', adcs: 'Active Directory Certificate Services',
       'aws-acm': 'AWS Certificate Manager', 'azure-key-vault': 'Azure Key Vault', 'certificate-transparency': 'Certificate transparency',
       'google-ca': 'Google Cloud Certificate Authority Service',
@@ -1328,6 +1328,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const jobs = view.renewals.jobs ?? [];
       for (const policy of renewalPolicies) {
         const row = node(block, 'details', '', 'trust-draft');
+        row.open = openRenewal === policy.lineage;
         const job = jobs.find(item => item.lineage === policy.lineage && item.current);
         node(row, 'summary', [policy.lineage, job?.escalation ? words(job.escalation) : null,
           job ? words(job.status) : 'Scheduled'].filter(Boolean).join(' · '));
@@ -1343,17 +1344,29 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (job && ['issued-awaiting-client', 'replacement-lifetime-exceeded', 'client-verified'].includes(job.status)) {
           const route = 'issuer-renewal?operation=progress&id=' + job.id;
           let reviewedEvidence;
+          const canAdvance = target.issuerActions === 'operator' && policy.owner === target.principal;
           const form = node(row, 'form', '', 'trust-form');
+          let advance;
           const checks = node(form, 'div');
           perform(form, 'Review client checks', async () => {
             const { evidence, review } = await api(route + '&format=review');
             paintRenewalChecks(checks, review);
             reviewedEvidence = evidence;
+            if (advance) advance.hidden = review.status !== 'client-verified' || review.scheduleRevision !== policy.revision ||
+              review.replacementFingerprint !== job.replacementFingerprint || review.replacementExpiresAt <= policy.expiresAt;
           }, { pending: 'Reading evidence…', success: 'Client checks loaded.' });
           perform(node(row, 'form', '', 'trust-form'), 'Download signed renewal progress', async () => {
             const evidence = reviewedEvidence ?? await api(route);
             downloadTrustRecord('renewal-progress-' + job.id.slice(0, 12), evidence);
           }, { pending: 'Reading evidence…', success: 'Downloaded.' });
+          if (canAdvance) {
+            advance = node(row, 'form', '', 'trust-form');
+            advance.hidden = job.status !== 'client-verified' || !job.replacementFingerprint;
+            perform(advance, 'Advance renewal schedule', async () => {
+              await api('issuer-renewal?operation=advance&id=' + job.id, { revision: policy.revision });
+              await render({ openRenewal: { target: target.id, lineage: policy.lineage } });
+            }, { pending: 'Verifying client checks…', success: 'Schedule advanced.' });
+          }
         }
         for (const completed of jobs.filter(item => item.lineage === policy.lineage && item.completedAt)) {
           const form = node(row, 'form', '', 'trust-form');
@@ -3705,7 +3718,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     });
   }
 
-  async function render() {
+  async function render({ openRenewal } = {}) {
     const current = ++generation;
     const selected = targets.find(target => target.id === select.value);
     root.replaceChildren();
@@ -3728,7 +3741,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       if (current !== generation) return;
       if (menu.value === 'integrations') renderIntegrations(root, data);
       else if (menu.value === 'access') renderAccess(root, data);
-      else if (menu.value === 'issuers') renderIssuers(root, data, selected);
+      else if (menu.value === 'issuers') renderIssuers(root, data, selected,
+        openRenewal?.target === selected.id ? openRenewal.lineage : undefined);
       else if (menu.value === 'managed-keys') renderManagedKeys(root, data, selected);
       else if (menu.value === 'dns-providers') renderDnsProviders(root, data, selected);
       else if (menu.value === 'windows-fleet') renderWindowsFleet(root, data, selected);
