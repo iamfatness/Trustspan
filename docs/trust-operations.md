@@ -241,6 +241,8 @@ After issuance, open the current lineage and select **Download signed renewal pr
 node src/trust-verify.mjs certificate-renewal-progress renewal-progress.json verification.json
 ```
 
+Each `clientChecks` row reports the first blocking check for the approved observer and support group. It distinguishes unavailable workflow scope, missing or stale probes, failed trust or probe operations, an older leaf, and outstanding application or verifier evidence. The reported `observedIdentitySha256` is the identity in the signed probe, including on an expired check. When the probe carries an `operationSha256`, use it to find the application receipt for that exact operation. A null `blocker` means the observer passed. The overall `status` still reports a lifetime limit violation even when every observer passes. [Shorter certificate lifetime verification](candidate-package.md#verify-a-shorter-certificate-lifetime)
+
 When the owner advances a schedule, the coordinator retains the completed job's signed issuer and client evidence with both schedule revisions. Open the lineage and select **Download signed completion** for the completed job. API clients can find the job ID and its `completedAt` field in `renewals.jobs` from `GET /api/v1/trust-settings/{target}/issuers`. Verify the record offline with the trusted target configuration.
 
 ```sh

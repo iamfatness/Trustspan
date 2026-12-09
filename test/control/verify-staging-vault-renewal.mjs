@@ -135,9 +135,12 @@ export function verifyStagingVaultRenewal(packet, revision) {
     assert.ok(pending.at <= awaitingOutcome.at && awaitingOutcome.at < overLimit.at && overLimit.at <= ready.at && ready.at <= recovered.at);
     assert.deepEqual(progress.map(item => item.status), ['issued-awaiting-client', 'replacement-lifetime-exceeded', 'client-verified']);
     assert.deepEqual(awaitingOutcome.checks.map(row => row.applicationOutcome), pendingStatuses);
+    assert.deepEqual(awaitingOutcome.checks.map(row => row.blocker),
+      pendingStatuses.map(status => status === 'missing' ? 'application-outcome-missing' : null));
+    assert.deepEqual(awaitingOutcome.checks.map(row => row.operationSha256), completedOrders.map(({ probe }) => probe.operationSha256));
     assert.deepEqual(awaitingOutcome.checks.map(row => row.probeSha256), pending.matches.map(({ check }) => hash(check.evidence)));
     assert.ok([overLimit, ready].every(item => item.checks.every((row, index) => row.applicationOutcome === 'passed' &&
-      row.probeSha256 === hash(recovered.matches[index].check.evidence))));
+      row.blocker === null && row.probeSha256 === hash(recovered.matches[index].check.evidence))));
     for (const item of [overLimit, ready]) {
       assert.deepEqual(item.capture.matches.map(({ check }) => check.outcome), recovered.matches.map(({ check }) => check.outcome));
     }
@@ -171,6 +174,8 @@ export function verifyStagingVaultRenewal(packet, revision) {
       assert.equal(lagging.status, 'issued-awaiting-client');
       assert.equal(lagging.client, 'unverified');
       assert.deepEqual(lagging.checks.map(row => row.replacementObserved), [true, false]);
+      assert.deepEqual(lagging.checks.map(row => row.blocker), [null, 'replacement-not-observed']);
+      assert.deepEqual(lagging.checks.map(row => row.observedIdentitySha256), [verified.replacementFingerprint, verified.predecessorFingerprint]);
       const [first, second] = lagging.capture.matches.map(({ check }) => check);
       assert.deepEqual(first.evidence, recovered.matches[0].check.evidence);
       assert.deepEqual(first.outcome, recovered.matches[0].check.outcome);
