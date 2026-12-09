@@ -34,6 +34,12 @@ class ConnectorHttpError extends Error {
   }
 }
 
+export function grailCollectionIssue(error) {
+  if (error instanceof IncompleteGrailResult) return error.reason === 'sampled' ? 'grail-sampled' : 'grail-partial';
+  if (error instanceof ConnectorHttpError && [401, 403].includes(error.status)) return 'grail-access-denied';
+  return 'grail-unavailable';
+}
+
 function traceQueryFailure(error) {
   if (error instanceof IncompleteGrailResult) return error.reason;
   if (error instanceof ConnectorHttpError && error.status === 403) return 'access-denied';
@@ -93,7 +99,8 @@ export async function queryGrail(config, query, token, fetcher) {
     headers: { ...headers, 'content-type': 'application/json' },
     body: JSON.stringify({ query, requestTimeoutMilliseconds: 5000 }) });
   let requestToken = data.requestToken;
-  for (let attempt = 0; !data.result && ['RUNNING', 'NOT_STARTED', 'SUCCEEDED'].includes(data.state) && attempt < 12; attempt++) {
+  for (let attempt = 0; attempt < 12 && (['RUNNING', 'NOT_STARTED'].includes(data.state) ||
+    (data.state === 'SUCCEEDED' && !data.result)); attempt++) {
     requestToken = data.requestToken ?? requestToken;
     assert.ok(typeof requestToken === 'string' && requestToken, 'Grail did not return a query token');
     await delay(500);
@@ -105,7 +112,7 @@ export async function queryGrail(config, query, token, fetcher) {
   const metadata = data.result.metadata?.grail;
   if (metadata?.sampled) throw new IncompleteGrailResult('sampled');
   const notifications = metadata?.notifications ?? [];
-  if (notifications.some(item => /truncat|limit|partial|sampl/i.test([item.notificationType, item.message].join(' ')))) {
+  if (notifications.some(item => item.severity === 'ERROR' || /truncat|limit|partial|sampl/i.test([item.notificationType, item.message].join(' ')))) {
     throw new IncompleteGrailResult('partial');
   }
   return data.result.records;

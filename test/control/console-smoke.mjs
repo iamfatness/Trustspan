@@ -1906,6 +1906,12 @@ try {
   await runtimeDetails.getByText('edge-listener · east-client · degraded').waitFor();
   await runtimeDetails.getByRole('button', { name: 'View recent runtime events' }).click();
   await runtimeDetails.getByRole('listitem').getByText(/failed · handshake rejected/).waitFor();
+  const { payload: signedTelemetry } = openSignedEnvelope(telemetry, 'workflow-telemetry', verificationScope(verification).trust.evidenceKeys);
+  const incompleteTelemetry = signTelemetry({ ...signedTelemetry, observedAt: new Date().toISOString(), coverage: 'unavailable',
+    coverageReason: 'grail-access-denied', batchSha256: hash('fixture coverage heartbeat'), events: [] }, telemetryObserver.privateKey);
+  assert.equal((await send('collector', 'telemetry', incompleteTelemetry)).status, 200);
+  await runtimeDetails.getByRole('button', { name: 'View recent runtime events' }).click();
+  await runtimeDetails.getByText(/Grail access denied/).waitFor();
   const runtimeDownload = page.waitForEvent('download');
   await runtimeDetails.getByRole('button', { name: 'Download signed runtime report' }).click();
   const runtimeFile = await runtimeDownload;
@@ -1913,6 +1919,10 @@ try {
   const runtimeReport = JSON.parse(readFileSync(await runtimeFile.path(), 'utf8'));
   const runtimeReview = verifyTrustExport(runtimeReport, 'trust-runtime-report', verificationScope(verification));
   assert.ok(runtimeReview.heartbeatCoverage.some(row => row.source === 'edge-listener' && row.status === 'receipt-verified'));
+  assert.equal(runtimeReview.sourceCoverage.find(row => row.source === 'edge-listener').collectionIssues[0].reason, 'grail-access-denied');
+  const resumedTelemetry = signTelemetry({ ...signedTelemetry, observedAt: new Date().toISOString(),
+    batchSha256: hash('fixture restored heartbeat'), events: [] }, telemetryObserver.privateKey);
+  assert.equal((await send('collector', 'telemetry', resumedTelemetry)).status, 200);
   const runtimeEventsRoute = '**/checkout/runtime-report';
   await page.route(runtimeEventsRoute, async route => {
     const response = await route.fetch();
