@@ -7,8 +7,9 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 assert.ok(file && flags.every(flag => ['--require-window-replay', '--require-operation-correlation', '--require-heartbeat-replay',
-  '--require-window-boundaries', '--require-operation-receipt-timing', '--require-runtime-routing', '--require-collector-coverage'].includes(flag)),
-  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries] [--require-operation-receipt-timing] [--require-runtime-routing] [--require-collector-coverage]');
+  '--require-window-boundaries', '--require-operation-receipt-timing', '--require-runtime-routing', '--require-collector-coverage',
+  '--require-collector-oauth'].includes(flag)),
+  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries] [--require-operation-receipt-timing] [--require-runtime-routing] [--require-collector-coverage] [--require-collector-oauth]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -34,6 +35,28 @@ const requireWindowBoundaries = flags.includes('--require-window-boundaries');
 const requireOperationReceiptTiming = flags.includes('--require-operation-receipt-timing');
 const requireRuntimeRouting = flags.includes('--require-runtime-routing');
 const requireCollectorCoverage = flags.includes('--require-collector-coverage');
+const requireCollectorOAuth = flags.includes('--require-collector-oauth');
+if (requireCollectorOAuth) {
+  assert.ok(Array.isArray(payload.collectorOAuth) && payload.collectorOAuth.length === 3, 'Missing the three signed OAuth collector checkpoints');
+  const [initial, denied, resumed] = payload.collectorOAuth.map((document, index) => {
+    const { result, report } = runtime(document);
+    const verified = result.sourceCoverage.find(item => item.source === 'tls-east');
+    const source = report.sources.find(item => item.rule.source === 'tls-east');
+    const { latest } = source.coverageEvidence;
+    const { payload: heartbeat } = openSignedEnvelope(latest, 'workflow-telemetry', scope.trust.evidenceKeys);
+    assert.equal(heartbeat.coverage, index === 1 ? 'unavailable' : 'complete');
+    assert.equal(heartbeat.events.length, index === 1 ? 0 : 1);
+    for (const field of ['workflow', 'version', 'policy', 'since']) assert.equal(report[field], before[field]);
+    return { at: report.at, verified, receiptSha256: hash(latest) };
+  });
+  assert.ok(initial.at < denied.at && denied.at < resumed.at);
+  assert.equal(denied.verified.status, 'unavailable');
+  const issue = { checkpoint: 'latest', at: denied.at, coverage: 'unavailable',
+    reason: 'grail-authentication-unavailable', receiptSha256: denied.receiptSha256 };
+  assert.deepEqual(denied.verified.collectionIssues[0], issue);
+  assert.equal(resumed.verified.status, 'partial');
+  assert.deepEqual(resumed.verified.collectionIssues[0], { ...issue, checkpoint: 'incomplete' });
+}
 if (requireCollectorCoverage) {
   assert.ok(payload.collectorCoverage, 'Missing the signed collector coverage fixtures');
   const { sampled, outage, restored } = payload.collectorCoverage;
@@ -221,4 +244,5 @@ console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevisio
   ...(requireWindowBoundaries && { carryInOutageVerified: true, futureObservationCutoffVerified: true }),
   ...(requireOperationReceiptTiming && { operationReceiptCutoffsVerified: true }),
   ...(requireRuntimeRouting && { runtimeOwnershipChangeVerified: true }),
-  ...(requireCollectorCoverage && { collectorCoverageReasonsVerified: true }) }));
+  ...(requireCollectorCoverage && { collectorCoverageReasonsVerified: true }),
+  ...(requireCollectorOAuth && { collectorOAuthRecoveryVerified: true }) }));

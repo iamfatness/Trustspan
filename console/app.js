@@ -1998,6 +1998,7 @@ function paintRuntime(parent, target, workflow) {
     output.replaceChildren();
     const collectionLabels = { 'grail-access-denied': 'Grail access denied', 'grail-sampled': 'Grail returned sampled results',
       'grail-partial': 'Grail returned incomplete results', 'grail-unavailable': 'Grail query unavailable',
+      'grail-authentication-unavailable': 'Grail credential unavailable',
       'invalid-input-file': 'Invalid telemetry file', 'input-file-unavailable': 'Telemetry file unavailable',
       'invalid-projection': 'Invalid telemetry projection', 'record-limit': 'Telemetry record limit reached',
       'event-outside-window': 'Telemetry event outside collection window',
