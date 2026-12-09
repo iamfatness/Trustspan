@@ -99,9 +99,9 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
   targets: [{ coordinatorKeyPath: '/etc/trustspan/config/coordinator-signing.key', argo: null,
     verification: { manifest, trust: { schemaVersion: 1, environment: manifest.environment,
       targetSha256: target(manifest).targetSha256, maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
-      evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey, receiver.publicKey,
+      evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey,
         ...(transitionObserver ? [transitionObserver.publicKey] : []), ...(federationVerifier ? [federationVerifier.publicKey] : []),
-        ...manualPinKeys.map(pair => pair.publicKey)],
+        ...manualPinKeys.map(pair => pair.publicKey), receiver.publicKey],
       approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
     deploymentBinding: null } }] };
 write('baseline-config.json', JSON.stringify(config));
