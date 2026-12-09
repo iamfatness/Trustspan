@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, X509Certificate } from 'node:crypto';
 import { requireShape, sha256 } from './release-state.mjs';
+import { ldapsOperation } from './trust-ldaps.mjs';
 
 const maxMembers = 32;
 export const bundleStores = ['static-bundle', 'dynamic-source'];
@@ -26,6 +27,7 @@ export function inspectTrustBundle(pem) {
 
 export function validateTlsAnchorObservation(check) {
   if (check.retirement && Object.hasOwn(check.retirement, 'anchorControl')) {
+    assert.ok(check.endpoint && [undefined, 'wsman-identify'].includes(check.endpoint.operation), 'CA retirement controls require HTTPS');
     const { retirement } = check;
     const control = retirement.anchorControl;
     requireShape(control, ['leafSha256', 'endpointSha256', 'candidateAnchorSha256']);
@@ -40,8 +42,8 @@ export function validateTlsAnchorObservation(check) {
   assert.match(check.transport.trustAnchorSha256, sha256);
   assert.match(check.identitySha256, sha256);
   assert.ok(check.trust === 'accepted' && ['TLSv1.2', 'TLSv1.3'].includes(check.transport.protocol) &&
-    check.endpoint && [undefined, 'wsman-identify'].includes(check.endpoint.operation) && !check.ssh,
-  'A TLS trust anchor requires an accepted HTTPS observation');
+    check.endpoint && [undefined, 'wsman-identify', ldapsOperation].includes(check.endpoint.operation) && !check.ssh,
+  'A TLS trust anchor requires an accepted HTTPS observation or LDAPS observation');
 }
 
 export function validateBundleMembers(members) {
