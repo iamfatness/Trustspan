@@ -151,6 +151,30 @@ export function verifyPilotBaselineGraph(query, initial, { enrollment, connector
     ...(declaration && { declarationSha256: declaration.reference }) };
 }
 
+export function verifyPilotPendingGraph(query, initial, waiting, { enrollment, connectorReview, evidenceClass }, deadline) {
+  const { graph, input, result } = query;
+  for (const field of ['workflow', 'version', 'policy']) {
+    assert.equal(graph[field], enrollment[field], 'Evidence belongs to another pilot workflow revision or policy');
+  }
+  assert.equal(graph.monitoringSince, initial.since, 'Pending graph belongs to another monitoring session');
+  assert.equal(graph.maxAgeSeconds, initial.maxAgeSeconds, 'Pending graph uses a different observer freshness window');
+  assert.ok(waiting.at <= graph.at && (!deadline || graph.at <= deadline) && input.subject === graph.root &&
+    input.direction === 'dependencies' && !graph.truncated && !result.truncated,
+  'Supply a complete dependency graph captured while the pilot order was awaiting acknowledgment');
+  assert.equal(graph.traceCoverage?.status, 'unknown', 'The pending dependency graph is missing incomplete trace coverage');
+  assert.ok(Date.parse(graph.traceCoverage.at) + graph.maxAgeSeconds * 1000 > Date.parse(graph.at),
+    'The pending trace coverage observation is stale');
+  const route = pilotWorkflowRoute(initial, enrollment);
+  const ownership = verifyPilotConnectorPaths(route, enrollment, connectorReview, evidenceClass);
+  const { edges, declaration, connectorOriginsMatched } = verifyPilotGraphRoute(graph,
+    { route, enrollment, connectorReview, evidenceClass, ...ownership });
+  if (enrollment.manualDependency) assert.ok(declaration && declaration.at <= waiting.at,
+    'The same signed partner declaration must cover the pending order and recovery');
+  return { dependencies: reviewDependencyPaths(query, edges), connectorOriginsMatched,
+    declarationSha256: declaration?.reference,
+    traceCoverage: { ...graph.traceCoverage, graphAt: graph.at, freshnessSeconds: graph.maxAgeSeconds } };
+}
+
 function reviewInternalObserverGap(graph, edge, pair, recovery, closedAt, scope) {
   const closing = pilotPathCheck(recovery, pair);
   const lastCurrentUntil = Date.parse(closing.observedAt) + recovery.maxAgeSeconds * 1000;
@@ -640,24 +664,16 @@ export function verifyPilotReview(plan, {
   if (pendingGraph) {
     const pendingExport = signed(pendingGraph, 'trust-graph-impact');
     verifyExportBuild('pending-dependencies', pendingExport);
-    const { graph: during, input, result } = pendingExport;
-    verifyScope(during);
-    assert.equal(during.monitoringSince, initial.since, 'Pending graph belongs to another monitoring session');
-    assert.equal(during.maxAgeSeconds, initial.maxAgeSeconds, 'Pending graph uses a different observer freshness window');
-    assert.ok(waiting.at <= during.at && during.at <= recovered.outcome.observedAt && during.at < closure.at && input.subject === during.root &&
-      during.root === graph.root && input.direction === 'dependencies' && !result.truncated,
-    'Supply a complete dependency graph captured while the pilot order was awaiting acknowledgment');
-    assert.equal(during.traceCoverage?.status, 'unknown', 'The pending dependency graph is missing incomplete trace coverage');
-    assert.ok(Date.parse(during.traceCoverage.at) + during.maxAgeSeconds * 1000 > Date.parse(during.at),
-      'The pending trace coverage observation is stale');
-    const { edges, declaration, connectorOriginsMatched } = verifyGraphRoute(during);
-    dependencyQueries.pending = reviewDependencyPaths(pendingExport, edges);
+    const { graph: during } = pendingExport;
+    const { dependencies, connectorOriginsMatched, declarationSha256, traceCoverage } = verifyPilotPendingGraph(
+      pendingExport, initial, waiting, { enrollment, connectorReview, evidenceClass }, recovered.outcome.observedAt);
+    assert.ok(during.at < closure.at && during.root === graph.root,
+      'Supply a complete dependency graph captured while the pilot order was awaiting acknowledgment');
+    dependencyQueries.pending = dependencies;
     pendingOriginsMatched = connectorOriginsMatched;
-    if (enrollment.manualDependency) {
-      assert.ok(declaration && declaration.reference === manual.reference && declaration.at <= waiting.at,
-        'The same signed partner declaration must cover the pending order and recovery');
-    }
-    pendingTraceCoverage = { ...during.traceCoverage, graphAt: during.at, freshnessSeconds: during.maxAgeSeconds };
+    if (enrollment.manualDependency) assert.equal(declarationSha256, manual.reference,
+      'The same signed partner declaration must cover the pending order and recovery');
+    pendingTraceCoverage = traceCoverage;
   }
 
   let cbomCoverage;
