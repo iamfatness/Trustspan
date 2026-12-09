@@ -405,17 +405,20 @@ assert.equal(stagedRenewal.ownerReminderVerified, true);
 assert.equal(stagedRenewal.deadlineMet, true);
 assert.ok(renewalReady.at < stagedRenewal.advancedAt);
 const vaultNative = stagedRenewal.native;
-assert.match(stagedRenewal.nginxVersion, /^\d+\.\d+\.\d+$/);
-assert.equal(vaultNative['native-held'].status, 'held');
-assert.equal(vaultNative['native-held'].served, true);
-assert.ok(vaultNative['native-held'].checks.every(check => check.outcome === 'failed'));
-for (const [name, status] of [['native-rollback', 'rollback-verified'], ['native-verified', 'verified']]) {
-  assert.equal(vaultNative[name].status, status);
-  assert.equal(vaultNative[name].served, true);
-  assert.ok(vaultNative[name].checks.every(check => check.outcome === 'passed'));
+for (const [prefix, server] of [['native', /^NGINX \d+\.\d+\.\d+$/], ['apache', /^Apache HTTP Server \d+\.\d+\.\d+$/]]) {
+  const [held, rollback, installed] = ['held', 'rollback', 'verified'].map(name => vaultNative[prefix + '-' + name]);
+  assert.match(held.server, server);
+  assert.equal(held.status, 'held');
+  assert.equal(held.served, true);
+  assert.ok(held.checks.every(check => check.outcome === 'failed'));
+  for (const [review, status] of [[rollback, 'rollback-verified'], [installed, 'verified']]) {
+    assert.match(review.server, server);
+    assert.equal(review.status, status);
+    assert.equal(review.served, true);
+    assert.ok(review.checks.every(check => check.outcome === 'passed'));
+  }
+  assert.ok(held.at < rollback.at && rollback.at < installed.at);
 }
-assert.ok(vaultNative['native-held'].at < vaultNative['native-rollback'].at &&
-  vaultNative['native-rollback'].at < vaultNative['native-verified'].at);
 
 assert.match(html, /href="\/evidence\/planned-rollout-review\.json" download/);
 assert.match(dashboardHtml, /id="planned-rollout-checkpoint"/);

@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
   <link rel="stylesheet" href="/demo/workspace.css?v=certificate-lifecycle">
-  <script type="module" src="/demo/workspace.mjs?v=vault-native-renewal"></script>
+  <script type="module" src="/demo/workspace.mjs?v=vault-linux-renewal"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -358,7 +358,7 @@
             </details>
             <details id="vault-renewal-rehearsal" class="workspace-history" hidden>
               <summary>Review the installed Vault rehearsal</summary>
-              <p>Trustspan-owned staging used a real Vault issuer, a dedicated NGINX listener, two TLS observers, and synthetic checkout orders.</p>
+              <p>Trustspan-owned staging used a real Vault issuer, dedicated NGINX and Apache listeners, two TLS observers, and synthetic checkout orders.</p>
               <p id="vault-renewal-status" class="notice" role="status"></p>
               <div id="vault-renewal-results" hidden>
                 <div class="trust-field">
@@ -376,6 +376,11 @@
                       <option value="native-held">Renewed leaf served · lookup pending</option>
                       <option value="native-rollback">Rollback restores checkout</option>
                       <option value="native-verified">Renewed leaf and checkout verified</option>
+                    </optgroup>
+                    <optgroup label="Native Apache deployment">
+                      <option value="apache-held">Renewed leaf served · lookup pending</option>
+                      <option value="apache-rollback">Rollback restores checkout</option>
+                      <option value="apache-verified">Renewed leaf and checkout verified</option>
                     </optgroup>
                   </select>
                 </div>
