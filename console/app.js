@@ -1472,7 +1472,7 @@ function paintConsumer(parent, row) {
   if (timing) {
     const duration = ms => ms === null ? 'Unknown' : ms.toLocaleString() + ' ms';
     put(details, 'p', ['Distribution · ' + duration(timing.distributionMs), 'Reload · ' + duration(timing.reloadMs),
-      'First use · ' + duration(timing.firstUseMs)].join(' · '), 'meta');
+      'First observed use · ' + duration(timing.firstUseMs)].join(' · '), 'meta');
   }
   if (applicationOutcome) {
     const result = { passed: 'Verified', failed: 'Failed', unverified: 'Unknown' };

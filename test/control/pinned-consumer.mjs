@@ -211,6 +211,18 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   assert.equal(recoveryOutcome.status, 'passed');
   assert.equal(recoveryOutcome.proof.operationSha256, retriedOrder.operationSha256);
   assert.ok(recoveryOutcome.proof.probeReceivedAt && recoveryOutcome.proof.applicationReceivedAt);
+  const completedSettlement = states[2].consumerProgress.find(row => row.id === 'settlement-pin').after.replacementTiming;
+  const retrySettlement = freshProof.consumerProgress.find(row => row.id === 'settlement-pin').after.replacementTiming;
+  assert.equal(retrySettlement.firstUseMs, completedSettlement.firstUseMs);
+  assert.equal(retrySettlement.firstExercisedAt, completedSettlement.firstExercisedAt);
+  assert.ok(retrySettlement.exercisedAt > retrySettlement.firstExercisedAt);
+  const { payload: beforeReport } = openSignedEnvelope(before, 'trust-consumer-report', [scope.coordinator]);
+  const { payload: invalidFirstUse } = openSignedEnvelope(receiptRecovery.after, 'trust-consumer-report', [scope.coordinator]);
+  invalidFirstUse.consumers.find(row => row.rule.id === 'settlement-pin').firstUse =
+    beforeReport.consumers.find(row => row.rule.id === 'settlement-pin').stages.exercised;
+  const badEvidence = seal(invalidFirstUse, scope.privateKey);
+  assert.throws(() => verifyTrustExport(badEvidence, 'trust-consumer-report', scope),
+    /First-use receipt must cover the material exercised after the current load/);
   assert.deepEqual(verifyTrustExport(before, 'trust-consumer-report', scope).coordinatorBuild, build);
   const laterBuild = { ...build, sourceRevision: hash('updated fixture coordinator').slice(0, 40) };
   trust.coordinatorBuild = laterBuild;
