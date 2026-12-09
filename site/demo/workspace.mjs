@@ -526,8 +526,10 @@ vaultRenewal.addEventListener('toggle', () => {
     const stage = { 'issued-awaiting-client': 'Held on client verification', 'replacement-lifetime-exceeded': 'Held on lifetime',
       'client-verified': 'Ready to advance' };
     const blockers = { 'replacement-not-observed': 'Previous leaf observed', 'application-outcome-missing': 'Order acknowledgment pending' };
+    const nativeStage = { held: 'Held on application verification', 'rollback-verified': 'Rollback verified', verified: 'Deployment verified' };
     const render = () => {
       const review = rehearsal.checkpoints[checkpoint.value];
+      const native = rehearsal.native[checkpoint.value];
       const facts = [
         ['Evidence class', 'Trustspan-owned staging · synthetic checkout orders'],
         ['Certificate validity', 'Predecessor ' + hours(rehearsal.predecessorValiditySeconds) +
@@ -540,6 +542,13 @@ vaultRenewal.addEventListener('toggle', () => {
             blockers[check.blocker] ?? check.blocker.replaceAll('-', ' ')].filter(Boolean).join(' · ') : 'Replacement and order verified') +
           ' · ' + check.supportGroup]);
         facts.push(['Evidence cutoff', review.at]);
+      } else if (native) {
+        const leaf = native.status === 'rollback-verified' ? 'Predecessor verified' : 'Vault-issued leaf verified';
+        facts.push(['Listener', 'NGINX ' + rehearsal.nginxVersion], ['Deployment', nativeStage[native.status]],
+          ['Certificate served', native.served ? leaf : 'Unknown']);
+        for (const check of native.checks) facts.push([check.id,
+          { passed: 'Order lookup verified', failed: 'Order lookup held', missing: 'Unknown' }[check.outcome]]);
+        facts.push(['Evidence cutoff', native.at]);
       } else {
         facts.push(['Schedule', rehearsal.deadlineMet ? 'Advanced before predecessor expiry' : 'Expired before advancement'],
           ['Owner reminder', rehearsal.ownerReminderVerified ? 'Signed delivery verified' : 'Unknown'],
