@@ -348,19 +348,31 @@ try {
   }
   await startCoordinator();
   const root = '/api/v1/trust-workflows/' + manifest.targetId;
-  function request(token, path, data) {
-    // Synchronous verifier commands can outlast the coordinator's idle keep-alive timeout.
+  async function request(token, path, data) {
     const options = { headers: { authorization: 'Bearer ' + token, connection: 'close' } };
     if (data !== undefined) {
       options.method = 'POST';
       options.body = JSON.stringify(data);
       options.headers['content-type'] = 'application/json';
     }
-    return fetch(base + path, options).catch(error => {
+    async function send() {
+      try {
+        return await fetch(base + path, options);
+      } catch (error) {
+        if (data === undefined && child.exitCode === null && error.cause?.code === 'UND_ERR_SOCKET') {
+          // A synchronous verifier can outlast the server's idle connection timeout.
+          return fetch(base + path, options);
+        }
+        throw error;
+      }
+    }
+    try {
+      return await send();
+    } catch (error) {
       const endpoint = path.split('?')[0];
       const exited = child.exitCode === null ? '' : ' (coordinator exited ' + child.exitCode + ')';
       throw new Error((options.method ?? 'GET') + ' ' + endpoint + ' could not reach the coordinator' + exited, { cause: error });
-    });
+    }
   }
   async function read(token, path, data) {
     const response = await request(token, path, data);
