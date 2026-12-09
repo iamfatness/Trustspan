@@ -318,9 +318,11 @@ The package carries `negotiated-transition.json` with 16 loopback TLS probes ove
 
 Current candidates include the adoption criteria signed by an enrolled approver before the observation window, plus a second signed workflow checkpoint at which the settlement observer ages out. With both ML-KEM groups accepted, the aggregate remains at 50% and exceeds the approved fixture target of 49%. The offline readiness review holds because settlement is stale. These are fixture results.
 
+The probe cutoff drill submits a seventeenth handshake after the approved window closes. The historical report and workflow checkpoint stay the same. The next window includes that handshake with its first receipt time, even after a retry. The fixture also opens a legacy coordinator database with a probe that has no receipt time. That probe appears as a coverage gap, and readiness holds even though the recorded probes meet the adoption target.
+
 ```sh
 node test/control/negotiated-transition.mjs --verify /path/to/negotiated-transition.json "$(cat /path/to/SOURCE_COMMIT)" \
-  --require-cohort-readiness --require-approved-criteria --require-business-outcome
+  --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff
 ```
 
 The fixture also approves version 2 criteria for a separate checkout workflow. Both cohorts negotiate hybrid TLS and meet the adoption target. Settlement's signed application failure holds readiness, and a later order stays held while its acknowledgment is pending. The late acknowledgment verifies the same order in a fresh review. The original cutoff stays held. A newer acknowledgment for a different operation cannot satisfy the approved window. [Planned-change requirements](must-have-features.md#p1--planned-cryptographic-change)

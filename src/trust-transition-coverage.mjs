@@ -81,6 +81,7 @@ function reviewReadiness(report, health, criteria, assessedAt, scope) {
     const reasons = [];
     if (!cohort.available) reasons.push('no-observations');
     if (cohort.coverage === 'truncated') reasons.push('truncated');
+    if (cohort.probeReceiptTimeUnknown) reasons.push('probe-receipt-time-unknown');
     if (attempts && !current) reasons.push('stale');
     if (current && !currentAccepted) reasons.push('no-current-accepted-selection');
     if (attempts < criteria.minimumAttemptsPerCohort) reasons.push('insufficient-attempts');

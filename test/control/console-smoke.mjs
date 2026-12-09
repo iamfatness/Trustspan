@@ -3605,7 +3605,8 @@ try {
   const federationCheck = binding => seal({ ...binding, schemaVersion: 1, kind: 'workflow-check',
     observedAt: new Date().toISOString(), identitySha256: hash('test federation gateway'), trust: 'accepted',
     operation: 'failed', detail: 'A fixture verifier could not confirm the operation', dns: transitionDns }, observer.privateKey);
-  const observedUnavailable = await send('operator', 'check', federationCheck(unavailableBinding));
+  const timedProbe = federationCheck(unavailableBinding);
+  const observedUnavailable = await send('operator', 'check', timedProbe);
   assert.equal(observedUnavailable.status, 200, await observedUnavailable.text());
   await wait(5);
   assert.equal((await send('operator', 'check', federationCheck({ ...unavailableBinding, operationSha256: hash('console missing verifier') }))).status, 200);
@@ -3620,6 +3621,24 @@ try {
     verificationScope(verification));
   assert.deepEqual(verifierOutcomes.verifierOutcomes, { 'missing-decision': 1, 'source-unavailable': 1 });
   assert.equal(verifierOutcomes.verifierReceiptsVerified, 1);
+  const legacyFixture = new DatabaseSync(join(dir, 'test.sqlite'));
+  try {
+    const migrated = legacyFixture.prepare('UPDATE trust_checks SET received_at=NULL WHERE scope=? AND workflow=? AND version=? AND document=?')
+      .run(selected.targetSha256, 'checkout', federationSetup.version, JSON.stringify(timedProbe));
+    assert.equal(migrated.changes, 1);
+  } finally {
+    legacyFixture.close();
+  }
+  await page.getByRole('button', { name: 'Measure transition' }).click();
+  await page.getByText('1 probe has an unknown receipt time', { exact: true }).waitFor();
+  const legacyDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed transition report' }).click();
+  const legacyTransition = verifyTrustExport(JSON.parse(readFileSync(await (await legacyDownload).path(), 'utf8')), 'trust-transition',
+    verificationScope(verification));
+  assert.equal(legacyTransition.probeReceiptCutoff, true);
+  assert.equal(legacyTransition.probeReceiptTimeUnknown, 1);
+  assert.equal(legacyTransition.totals.attempts, 1);
+  assert.deepEqual(legacyTransition.verifierOutcomes, { 'missing-decision': 1 });
 
   console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
