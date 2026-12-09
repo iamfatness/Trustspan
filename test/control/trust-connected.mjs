@@ -2847,6 +2847,30 @@ try {
   assert.ok(verifyTrustExport(driftedDiscovery, 'trust-graph-impact', verifying));
   assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, pendingGraph: driftedDiscovery } }, verifying),
     /Connector discovery configuration changed after the approved baseline/);
+  const reverseCapturedAt = openSignedEnvelope(partnerConsumerImpact, 'trust-graph-impact', [verifying.coordinator]).payload.at;
+  const afterImpact = offset => new Date(Date.parse(reverseCapturedAt) + offset).toISOString();
+  const recaptureDiscovery = (document, capturedAt, snapshotAt) => editGraphImpact(document, (graph, input, payload) => {
+    graph.at = payload.at = capturedAt;
+    const health = graph.discoveryHealth;
+    if (snapshotAt) {
+      health.snapshotAt = health.lastAttempt = health.success.at = graph.traceCoverage.at = snapshotAt;
+      health.success.snapshotSha256 = hash({ snapshotAt, capture: 'fixture discovery recapture' });
+      health.failure = null;
+    }
+  });
+  const refreshedForward = recaptureDiscovery(dependencyGraph, afterImpact(2), afterImpact(1));
+  const reviewRecapture = (graph, consumerImpact = partnerConsumerImpact) =>
+    verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, graph, consumerImpact } }, verifying);
+  await delay(5);
+  const recaptured = reviewRecapture(refreshedForward);
+  assert.equal(recaptured.dependencyQueries.recovery.discovery.snapshotAt, afterImpact(1));
+  assert.equal(recaptured.certificateImpact.discovery.snapshotAt, discoveryStages[3].snapshotAt);
+  assert.throws(() => reviewRecapture(refreshedForward, recaptureDiscovery(partnerConsumerImpact, afterImpact(3))),
+    /Connector discovery snapshot moved backwards during the pilot/);
+  const beforePending = new Date(Date.parse(discoveryStages[1].snapshotAt) - 1).toISOString();
+  const staleReverse = recaptureDiscovery(partnerConsumerImpact, reverseCapturedAt, beforePending);
+  assert.ok(verifyTrustExport(staleReverse, 'trust-graph-impact', verifying).rootAffected);
+  assert.throws(() => reviewRecapture(refreshedForward, staleReverse), /Connector discovery snapshot moved backwards during the pilot/);
   const pendingWithoutOrigins = editGraphImpact(pendingGraph, graph => { delete graph.connectorOriginSha256; });
   assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, pendingGraph: pendingWithoutOrigins }, verifying),
     /signed pilot graph is missing connector origin digests/);
