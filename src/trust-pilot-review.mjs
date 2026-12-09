@@ -165,7 +165,7 @@ function reviewPilotGraphPaths(graph, health, requireReviewedPaths) {
   return { status, graphRevision: graph.revision, at: graph.at, gaps };
 }
 
-function assertReviewedPilotPaths(review) {
+export function assertReviewedPilotPaths(review) {
   assert.equal(review?.status, 'reviewed', 'Review discovered and hidden required paths before qualifying the pilot');
 }
 

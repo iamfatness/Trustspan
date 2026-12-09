@@ -165,8 +165,13 @@ jobs:
             sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review-receipt.mjs" verify \
               "rehearsal/pilot-capture/${pair%:*}.json" rehearsal/pilot-capture/verification.json \
               "rehearsal/pilot-capture/${pair#*:}.json" rehearsal/pilot-capture/reviewer-public.pem \
-              --require-notice-sequence --source-commit "$GITHUB_SHA" | jq -e '.evidenceClass == "fixture" and .review.noticeSequenceVerified'
+              --require-notice-sequence --require-reviewed-paths --source-commit "$GITHUB_SHA" \
+              | jq -e '.evidenceClass == "fixture" and .requirements.requireReviewedPaths and .review.pathReview.status == "reviewed" and .review.noticeSequenceVerified'
           done
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review-receipt.mjs" verify \
+            rehearsal/pilot-capture/late-path-bundle.json rehearsal/pilot-capture/verification.json \
+            rehearsal/pilot-capture/held-review-receipt.json rehearsal/pilot-capture/reviewer-public.pem \
+            --require-notice-sequence --source-commit "$GITHUB_SHA" | jq -e '.evidenceClass == "fixture" and .review.pathReview.status == "hold"'
           (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json pinned-cohort-reload.json unknown-predecessor-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json graph-alternative.json https-trust-anchor.json graph-source-qualification graph-source-lifecycle discovery-health workflow-portfolio advisory-routing \
             ssh-workflow.json ssh-host-ca.json ldaps-workflow.json target-ca-coverage.json pilot-capture)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
@@ -402,8 +407,20 @@ jobs:
                   --require-baseline-graph --require-pending-response --require-notice-sequence --source-commit "$1"
                 for pair in bundle:review-receipt approved-handoff-bundle:handoff-review-receipt; do
                   node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/${pair%:*}.json" "/proof/$capture/verification.json" \
-                    "/proof/$capture/${pair#*:}.json" "/proof/$capture/reviewer-public.pem" --require-notice-sequence --source-commit "$1"
+                    "/proof/$capture/${pair#*:}.json" "/proof/$capture/reviewer-public.pem" \
+                    --require-notice-sequence --require-reviewed-paths --source-commit "$1"
                 done
+                node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/late-path-bundle.json" "/proof/$capture/verification.json" \
+                  "/proof/$capture/held-review-receipt.json" "/proof/$capture/reviewer-public.pem" --require-notice-sequence --source-commit "$1"
+                if reason=$(node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/late-path-bundle.json" "/proof/$capture/verification.json" \
+                  "/proof/$capture/held-review-receipt.json" "/proof/$capture/reviewer-public.pem" --require-reviewed-paths --source-commit "$1" 2>&1); then
+                  echo "Review receipt with an open scope hold unexpectedly qualified the pilot"
+                  exit 1
+                fi
+                case "$reason" in
+                  *"The receipt did not require reviewed workflow paths"*) ;;
+                  *) echo "$reason"; exit 1 ;;
+                esac
               done
               node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints --require-probe-receipt-timing --require-transport-confirmation --require-cbom-probe-receipts
               node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-pilot-export-builds --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints --require-probe-receipt-timing --require-transport-confirmation --require-cbom-probe-receipts
