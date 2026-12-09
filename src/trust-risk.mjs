@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
+import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation } from './trust-ssh.mjs';
 
-const purposes = new Set(['key-establishment', 'certificate-signature', 'server-public-key']);
+const purposes = new Set(['key-establishment', 'certificate-signature', 'server-public-key', sshKeyExchangePurpose]);
 const priorities = { routine: 1, planned: 2, urgent: 3 };
 const confidence = { 'coverage-gap': 0, declared: 1, stale: 2, observed: 3 };
 const cirgSource = 'https://cirg.org/statements/1/';
@@ -12,6 +13,11 @@ const family = /^[A-Z0-9][A-Z0-9-]{0,59}$/;
 const parameterName = /^[A-Z0-9][A-Z0-9-]{0,29}$/;
 const mlDsaOids = new Map([['2.16.840.1.101.3.4.3.17', '44'], ['2.16.840.1.101.3.4.3.18', '65'], ['2.16.840.1.101.3.4.3.19', '87']]);
 const hybridGroups = new Map([['X25519MLKEM768', '768'], ['SECP256R1MLKEM768', '768'], ['SECP384R1MLKEM1024', '1024']]);
+const sshHybridGroups = new Map([
+  ['MLKEM768X25519-SHA256', { algorithm: 'ML-KEM', parameter: '768' }],
+  ['SNTRUP761X25519-SHA512', { algorithm: 'SNTRUP', parameter: '761' }],
+  ['SNTRUP761X25519-SHA512@OPENSSH.COM', { algorithm: 'SNTRUP', parameter: '761' }],
+]);
 
 export function cirgAdvisory() {
   return {
@@ -57,7 +63,9 @@ export function validateAdvisory(input, now) {
   const selectors = input.selectors.map(selector => {
     requireShape(selector, ['purpose', 'algorithm', 'parameters']);
     assert.ok(purposes.has(selector.purpose), 'Choose a supported cryptographic purpose');
-    assert.ok(typeof selector.algorithm === 'string' && family.test(selector.algorithm), 'Use a canonical uppercase algorithm name');
+    assert.ok(typeof selector.algorithm === 'string' && (selector.purpose === sshKeyExchangePurpose ?
+      selector.algorithm === selector.algorithm.toUpperCase() && sshKeyExchangeName.test(selector.algorithm.toLowerCase()) :
+      family.test(selector.algorithm)), 'Use a canonical uppercase algorithm name');
     assert.ok(Array.isArray(selector.parameters) && selector.parameters.length <= 20 &&
       selector.parameters.every(parameter => typeof parameter === 'string' && parameterName.test(parameter)), 'Choose up to twenty exact parameters');
     return { ...selector, parameters: [...new Set(selector.parameters)].sort() };
@@ -74,6 +82,10 @@ export function validateAdvisory(input, now) {
 function algorithmFor(purpose, value) {
   if (!value) return null;
   const normalized = value.toUpperCase();
+  if (purpose === sshKeyExchangePurpose) {
+    if (!sshKeyExchangeName.test(value.toLowerCase())) return null;
+    return { ...(sshHybridGroups.get(normalized) ?? { algorithm: normalized, parameter: null }), exact: normalized };
+  }
   if (purpose === 'key-establishment' && hybridGroups.has(normalized)) return { algorithm: 'ML-KEM', parameter: hybridGroups.get(normalized) };
   if (purpose === 'certificate-signature' && mlDsaOids.has(normalized)) return { algorithm: 'ML-DSA', parameter: mlDsaOids.get(normalized) };
   if (/^GROUP-\d+$/.test(normalized) || /^UNKNOWN$/.test(normalized)) return null;
@@ -83,18 +95,24 @@ function algorithmFor(purpose, value) {
   return sized ? { algorithm: sized[1], parameter: sized[2] } : { algorithm: normalized, parameter: null };
 }
 
-function values(transport) {
+function values(observation) {
+  const transport = observation?.transport;
   return {
     'key-establishment': transport?.keyExchange,
     'certificate-signature': transport?.signatureOid,
     'server-public-key': transport?.publicKeyAlgorithm &&
       [transport.publicKeyAlgorithm, transport.rsaBits ?? transport.curve].filter(Boolean).join(':'),
+    [sshKeyExchangePurpose]: observation?.ssh?.keyExchange,
   };
+}
+
+function matchesAlgorithm(selection, algorithm) {
+  return selection?.algorithm === algorithm || selection?.exact === algorithm;
 }
 
 function outcome(selection, selector) {
   if (!selection) return 'missing-algorithm';
-  if (selection.algorithm !== selector.algorithm) return 'other';
+  if (!matchesAlgorithm(selection, selector.algorithm)) return 'other';
   if (!selector.parameters.length) return 'match';
   if (!selection.parameter) return 'missing-parameters';
   return selector.parameters.includes(selection.parameter) ? 'match' : 'other';
@@ -108,14 +126,16 @@ function businessImpact(value) {
   return { criticality: criticality || 'Unassigned', weight };
 }
 
-export function advisoryChecks(paths, selectors, now, maxAgeSeconds) {
+export function advisoryChecks(paths, selectors, now, maxAgeSeconds, requiredLocations) {
   const checks = [];
   const owners = new Map();
   for (const path of paths) {
     for (const observation of pathChecks(path)) {
-      const algorithms = values(observation.evidence ? observation.transport : null);
+      const algorithms = values(observation.evidence ? observation : null);
+      const location = requiredLocations?.[path.path.id]?.find(item => item.id === observation.vantage);
       const fresh = Date.parse(observation.observedAt) + maxAgeSeconds * 1000 > now && observation.trust === 'accepted';
       for (const selector of selectors) {
+        if (selector.purpose === sshKeyExchangePurpose && location?.endpoint?.operation !== sshOperation) continue;
         const value = algorithms[selector.purpose] ?? null;
         const selection = algorithmFor(selector.purpose, value);
         const matched = outcome(selection, selector);
@@ -123,7 +143,8 @@ export function advisoryChecks(paths, selectors, now, maxAgeSeconds) {
         const state = matched === 'match' ? (fresh ? 'observed' : 'stale') : 'coverage-gap';
         if (state === 'observed' && path.owner?.id) owners.set(path.owner.id, path.owner);
         checks.push({ path: path.path.id, from: path.path.from.name, to: path.path.to.name, location: observation.vantage ?? null,
-          purpose: selector.purpose, algorithm: selector.algorithm, parameter: selection?.algorithm === selector.algorithm ? selection.parameter : null,
+          purpose: selector.purpose, algorithm: selector.algorithm,
+          parameter: matchesAlgorithm(selection, selector.algorithm) ? selection.parameter : null,
           state, detail: matched === 'missing-parameters' ? 'Parameter unverified' :
             state === 'coverage-gap' ? 'Fresh purpose-specific observation unavailable' : value,
           observedAt: observation.observedAt ?? null, evidenceSha256: observation.evidence ? hash(observation.evidence) : null,
@@ -152,7 +173,7 @@ export function riskDeliveryHold(trust, target, event, now) {
     return hold('workflow-changed');
   }
   const health = trust.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
-  const { recipients } = advisoryChecks(health.paths, event.advisory.selectors, now, workflow.maxAgeSeconds);
+  const { recipients } = advisoryChecks(health.paths, event.advisory.selectors, now, workflow.maxAgeSeconds, health.requiredLocations);
   if (!recipients.length) return hold('fresh-match-required');
   const expected = riskNotificationId(trust.scope(target).selected.targetSha256, hash(event.advisory),
     workflow.id, workflow.version, workflow.policy, workflow.monitoringSince, recipients);
@@ -198,7 +219,7 @@ export class RiskRecommendations {
     const { advisory } = record;
     const impact = businessImpact(workflow.entry.ci.criticality);
     const health = this.trust.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
-    const { checks, recipients } = advisoryChecks(health.paths, advisory.selectors, now, workflow.maxAgeSeconds);
+    const { checks, recipients } = advisoryChecks(health.paths, advisory.selectors, now, workflow.maxAgeSeconds, health.requiredLocations);
     const declarations = [];
     for (const edge of this.graph.settings(target, workflow.id).declared) {
       if (edge.relation !== 'uses-algorithm' || edge.to.kind !== 'algorithm') continue;
