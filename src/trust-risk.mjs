@@ -277,7 +277,21 @@ export class RiskRecommendations {
       FROM trust_risk_decisions d JOIN trust_notifications n ON n.id=d.id AND n.scope=d.scope
       WHERE d.scope=? AND d.id=?
     `);
+    const priorNotifications = offset === 0 ? this.db.prepare(`
+      SELECT d.id AS notificationId,json_extract(d.document,'$.recommendation.workflow') AS workflow,
+        json_extract(d.document,'$.recommendation.name') AS name,json_extract(d.document,'$.at') AS at,
+        CASE WHEN n.sent_at IS NOT NULL THEN 'Delivered'
+          WHEN json_type(n.document,'$.deliveryHold')='object' THEN 'Held' ELSE 'Queued' END AS notification,
+        json_extract(n.document,'$.deliveryHold.reason') AS holdReason,
+        json_type(d.document,'$.workflowHealth')='object' AS notificationEvidence
+      FROM trust_risk_decisions d JOIN trust_notifications n ON n.id=d.id AND n.scope=d.scope
+      WHERE d.scope=? AND json_extract(d.document,'$.revision')=?
+        AND d.id NOT IN (SELECT value FROM json_each(?))
+      ORDER BY at DESC,d.id LIMIT 25
+    `).all(scope, record.revision, JSON.stringify(ranked.map(row => row.notificationId).filter(Boolean)))
+      .map(row => ({ ...row, notificationEvidence: Boolean(row.notificationEvidence) })) : [];
     return { ...record, offset, next: ranked.length > offset + 25 ? offset + 25 : null, total: ranked.length,
+      ...(priorNotifications.length && { priorNotifications }),
       results: ranked.slice(offset, offset + 25).map(row => {
         const notice = row.notificationId && notification.get(scope, row.notificationId);
         return notice ? { ...row, notification: notice.sent_at ? 'Delivered' : notice.held ? 'Held' : 'Queued',

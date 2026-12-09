@@ -3361,6 +3361,7 @@ try {
     source: 'https://example.invalid/fixture-policy', disposition: 'actionable', urgency: 'urgent' };
   let reviewed = false;
   let notified = false;
+  let holdAfterChange = false;
   await page.route('**/risk-advisories*', async route => {
     const query = new URL(route.request().url()).searchParams;
     if (query.get('operation') === 'review') {
@@ -3382,6 +3383,11 @@ try {
     if (!selected) return route.fulfill({ json: { reviewed: reviewed ? [{ advisory: cirg }, { advisory: actionable }] : [],
       reviewTemplate: cirg, notify: true } });
     const advisory = selected === cirg.id ? cirg : actionable;
+    if (holdAfterChange && selected === actionable.id) {
+      return route.fulfill({ json: { advisory, reviewer: 'operator', total: 0, next: null, offset: 0, results: [],
+        priorNotifications: [{ name: 'Checkout', workflow: 'checkout', notificationId: 'fixture-notification', notification: 'Held',
+          holdReason: 'fresh-match-required', at: '2026-01-01T00:00:00.000Z', notificationEvidence: true }] } });
+    }
     return route.fulfill({ json: { advisory, reviewer: 'operator', total: 1, revision: 'fixture-review', next: null,
       offset: 0, results: [{ name: 'Checkout', workflow: 'checkout', operation: 'Settle the customer order',
         owner: { name: 'Payments support' }, recipients: [],
@@ -3417,6 +3423,16 @@ try {
   const riskDownload = page.waitForEvent('download');
   await riskSection.getByRole('button', { name: 'Download signed notification evidence' }).click();
   assert.match((await riskDownload).suggestedFilename(), /^risk-notification-.*\.json$/);
+  holdAfterChange = true;
+  const advisoryPicker = riskSection.getByLabel('Reviewed advisory', { exact: true });
+  await advisoryPicker.selectOption(cirg.id);
+  await advisoryPicker.selectOption(actionable.id);
+  await riskSection.getByText('Earlier notifications', { exact: true }).waitFor();
+  await riskSection.getByText(/Held · fresh match required/).waitFor();
+  assert.equal(await riskSection.getByRole('button', { name: 'Notify responsible team' }).count(), 0);
+  const earlierDownload = page.waitForEvent('download');
+  await riskSection.getByRole('button', { name: 'Download signed notification evidence' }).click();
+  assert.match((await earlierDownload).suggestedFilename(), /^risk-notification-.*\.json$/);
   assert.ok(reviewed && notified);
   console.log('Chrome verified trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {

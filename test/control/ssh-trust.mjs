@@ -270,6 +270,10 @@ try {
   assert.equal(heldReview.status, 'held');
   assert.equal(heldReview.delivery.hold.reason, 'fresh-match-required');
   assert.equal(heldReview.workflowHealth, 'broken');
+  const legacyAfterChange = risk.report(target, legacyAdvisory.advisory.id);
+  assert.equal(legacyAfterChange.total, 0);
+  assert.deepEqual(legacyAfterChange.priorNotifications.map(row => [row.notificationId, row.workflow, row.notification, row.holdReason,
+    row.notificationEvidence]), [[legacyNotice.id, workflow, 'Held', 'fresh-match-required', true]]);
   const deliveredReview = verifyRiskNotification(deliveredAdvisory, scope);
   assert.equal(deliveredReview.status, 'delivered');
   assert.equal(deliveredReview.matches[0].detail, hybridKex);
