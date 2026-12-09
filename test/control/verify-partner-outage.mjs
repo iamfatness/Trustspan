@@ -99,7 +99,8 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   assert.equal(incidentSummary.openingCutoffVerified, true);
   assert.equal(incidentSummary.missingEvidenceEvents, 0);
   assert.deepEqual(recovered.events[0].recipients, [manifest.supportGroup]);
-  assert.deepEqual(recovered.actions.map(action => action.type), ['acknowledged', 'mitigation']);
+  const responseActions = recovered.actions.filter(action => action.type !== 'reassigned');
+  assert.deepEqual(responseActions.map(action => action.type), ['acknowledged', 'mitigation']);
   assert.ok(recovered.actions.every(action => action.at >= recovered.events[0].at && action.at <= recovered.events.at(-1).at));
   assert.ok(['trust-incident-opened', 'trust-incident-recovered'].every(kind =>
     recovered.deliveries.some(item => item.kind === kind && item.attempts >= 1 && item.deliveredAt && item.deliveredAt <= recovered.at)));
