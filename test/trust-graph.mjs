@@ -10,6 +10,7 @@ import { evidenceKeyId, openSignedEnvelope, seal, target as enrollment } from '.
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { signDecision } from '../src/trust-decisions.mjs';
+import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { TrustGraph, signGraphSnapshot, traverseGraph, validateGraphSnapshot, graphSourceReceiptKind } from '../src/trust-graph.mjs';
 import { verifyGraphSourceIngestion, verifyGraphSourceLifecycle, verifyGraphSourceRecovery } from '../src/trust-graph-source-review.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
@@ -525,11 +526,88 @@ const omittedIdentity = editGraphQuery(recoveredIdentities.query.evidence, edite
 });
 assert.throws(() => verifyTrustExport(omittedIdentity, 'trust-graph-impact', scope, new Map(), start + graphStart + 3),
   /Graph omitted a signed delegated identity/);
+const adapterWorkflow = 'adapter-checkout';
+const adapterOrigin = endpoint('service', 'entry:' + adapterWorkflow, 'Adapter checkout client');
+const adapterPath = { ...path, from: { id: adapterOrigin.ref, name: adapterOrigin.name },
+  id: hash({ from: adapterOrigin.ref, to: entry.id }) };
+const adapterStart = Date.now() - 65_000;
+const adapterAt = offset => new Date(adapterStart + offset).toISOString();
+trust.discover(target, { workflows: [{ id: adapterWorkflow, name: 'Adapter checkout', entry, edges: [adapterPath] }], unmatched: [] }, adapterStart);
+const assertion = { assertion: 'order-recorded', source: 'ledger', provenance: 'application' };
+const adapterOrder = trust.confirm(target, adapterWorkflow, 'operator', { snapshot: hash(trust.snapshot(target)),
+  requiredPaths: [adapterPath.id], successCriterion: 'Record the checkout order', maxAgeSeconds: 180,
+  outcomes: { [adapterPath.id]: { ...assertion, signer: evidenceKeyId(inventory.publicKey) } } }, adapterStart);
+trust.monitor(target, adapterWorkflow, 'operator', { version: adapterOrder.version, policy }, adapterStart);
+const adapterSource = graph.configure(target, adapterWorkflow, 'operator', { version: adapterOrder.version, revision: null,
+  sources: [rules[0]], declared: [] }, adapterStart).sources[0];
+const bypassQueue = endpoint('queue', 'unrelated-orders', 'Unrelated order queue');
+const adapterSnapshot = offset => signGraphSnapshot({
+  ...sourceEvent('mesh-east', [edge(gateway, queue, 'publishes-to'), edge(adapterOrigin, bypassQueue, 'publishes-to')], 1),
+  workflow: adapterWorkflow, version: adapterOrder.version, enrollment: adapterSource.enrollment, observedAt: adapterAt(offset),
+}, runtime.privateKey);
+const adapterBinding = { targetSha256: scope.selected.targetSha256, workflow: adapterWorkflow, version: adapterOrder.version,
+  path: adapterPath.id, policy, lane: 'live' };
+const recordOrder = (passing, offset) => {
+  const operation = { ...adapterBinding, operationSha256: hash({ adapterWorkflow, offset }) };
+  trust.observe(target, adapterWorkflow, seal({ ...operation, schemaVersion: 1, kind: 'workflow-check', observedAt: adapterAt(offset),
+    identitySha256: passing ? observation.identitySha256 : null, trust: passing ? 'accepted' : 'rejected',
+    operation: passing ? 'passed' : 'unverified', detail: passing ? 'Checkout accepted' : 'Checkout trust failed' },
+  observer.privateKey), adapterStart + offset);
+  return operation;
+};
+const recordAcknowledgment = (operation, offset) => trust.observeOutcome(target, adapterWorkflow, signWorkflowOutcome({
+  ...operation, ...assertion, result: 'passed', eventSha256: hash(operation), observedAt: adapterAt(offset),
+}, inventory.privateKey), adapterStart + offset);
+const adapterQuery = (offset, ref = queue.ref) => {
+  const now = adapterStart + offset;
+  const view = graph.view(target, adapterWorkflow, now);
+  const subject = view.nodes.find(node => node.ref === ref);
+  return graph.report(target, adapterWorkflow, { revision: view.revision, subject: subject.id, direction: 'consumers', action: 'rotate' }, now).evidence;
+};
+const originalAdapter = adapterSnapshot(1);
+graph.observe(target, adapterWorkflow, originalAdapter, adapterStart + 1);
+recordAcknowledgment(recordOrder(true, 2), 3);
+const incidentBaseline = adapterQuery(4);
+const detachedBaseline = adapterQuery(4, bypassQueue.ref);
+recordOrder(false, 5);
+recordOrder(false, 6);
+const currentIncident = verifyTrustExport(trust.healthReport(target, adapterWorkflow, adapterStart + 7), 'workflow-health', scope).incident;
+assert.ok(currentIncident.open);
+const incidentExpired = adapterQuery(60_002);
+const detachedExpired = adapterQuery(60_002, bypassQueue.ref);
+const refreshedAdapter = adapterSnapshot(60_003);
+const appliedAdapter = graph.observe(target, adapterWorkflow, refreshedAdapter, adapterStart + 60_003);
+const duplicateAdapter = graph.observe(target, adapterWorkflow, refreshedAdapter, adapterStart + 60_004);
+const olderAdapter = graph.observe(target, adapterWorkflow, originalAdapter, adapterStart + 60_005);
+const incidentRestored = adapterQuery(60_006);
+const verifiedOrder = recordOrder(true, 60_007);
+const incidentExport = offset => trust.exportIncident(target, adapterWorkflow, currentIncident.id, adapterStart + offset);
+const pendingIncident = incidentExport(60_008);
+recordAcknowledgment(verifiedOrder, 60_009);
+const incident = incidentExport(60_010);
+const adapterIncidentLifecycle = { schemaVersion: 2, kind: 'graph-source-lifecycle', baseline: incidentBaseline, expired: incidentExpired, incident,
+  qualification: { schemaVersion: 1, kind: 'graph-source-qualification', evidenceClass: 'fixture',
+    applied: { receipt: appliedAdapter.receipt, submission: refreshedAdapter },
+    duplicate: { receipt: duplicateAdapter.receipt, submission: refreshedAdapter },
+    older: { receipt: olderAdapter.receipt, submission: originalAdapter }, impact: incidentRestored } };
+const reviewedIncidentLifecycle = verifyGraphSourceLifecycle(adapterIncidentLifecycle, scope);
+assert.equal(reviewedIncidentLifecycle.incident.id, currentIncident.id);
+assert.deepEqual(reviewedIncidentLifecycle.incident.outcomes.map(outcome => [outcome.path, outcome.supportGroup, outcome.operationSha256]),
+  [[adapterPath.id, owner.id, verifiedOrder.operationSha256]]);
+assert.throws(() => verifyGraphSourceLifecycle({ ...adapterIncidentLifecycle, incident: pendingIncident }, scope),
+  /complete signed incident with verified opening and recovery/);
+assert.throws(() => verifyGraphSourceLifecycle({ ...adapterIncidentLifecycle, baseline: detachedBaseline, expired: detachedExpired,
+  qualification: { ...adapterIncidentLifecycle.qualification, impact: adapterQuery(60_006, bypassQueue.ref) } }, scope),
+  /expired adapter route must traverse an affected workflow path/);
+assert.throws(() => verifyGraphSourceLifecycle({ ...adapterIncidentLifecycle,
+  qualification: { ...adapterIncidentLifecycle.qualification, impact: adapterQuery(60_011) } }, scope),
+  /Capture the source expiry and refresh while the incident is open/);
 if (process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE) {
   const directory = process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE;
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, 'verification.json'), JSON.stringify(verification, null, 2) + '\n');
   writeFileSync(join(directory, 'lifecycle.json'), JSON.stringify(lifecycle, null, 2) + '\n');
+  writeFileSync(join(directory, 'incident-lifecycle.json'), JSON.stringify(adapterIncidentLifecycle, null, 2) + '\n');
 }
 if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
   const sourceRevision = process.env.GITHUB_SHA;
