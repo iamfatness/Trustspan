@@ -93,8 +93,10 @@ function observedUse(path, check, match) {
 }
 
 function retiredUse(subject, check, role, capturedAt, assessedAt) {
-  if (role === 'server-certificate' && subject.kind === 'certificate') {
-    return check.retirement?.identitySha256 === subject.ref && check.retirement.outcome === 'rejected' ?
+  if (['server-certificate', 'tls-trust-anchor'].includes(role) && subject.kind === 'certificate') {
+    const retirement = check.retirement;
+    return retirement?.identitySha256 === subject.ref && retirement.outcome === 'rejected' &&
+      Boolean(retirement.anchorControl) === (role === 'tls-trust-anchor') ?
       { status: 'rejected', evidence: check.evidence } : { status: 'unverified' };
   }
   if (role === 'verifier-credential' && subject.kind === 'credential') {

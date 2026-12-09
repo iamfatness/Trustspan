@@ -30,7 +30,7 @@ function review({ verification, evidence }, revision) {
   const scope = verificationScope(verification);
   const packet = opened(evidence, fixtureKind, scope);
   requireShape(packet, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'legacyAnchor', 'newAnchor',
-    'serverCertificate', 'rotation', 'pending', 'revocation', 'graph', 'impact', 'inventory', 'health']);
+    'serverCertificate', 'rotation', 'pending', 'revocation', 'verifiedRevocation', 'retiredLeaf', 'graph', 'impact', 'inventory', 'health']);
   assert.equal(packet.schemaVersion, 1);
   assert.equal(packet.evidenceClass, 'fixture');
   assert.equal(packet.sourceRevision, revision);
@@ -46,6 +46,16 @@ function review({ verification, evidence }, revision) {
   assert.equal(retirement.status, 'held');
   assert.equal(retirement.checks[0].reason, 'retired-material-rejection-unverified');
   assert.equal(retirement.checks[0].owner.id, 'order-support');
+  const confirmed = verifyAlternativeRehearsal(packet.verifiedRevocation, scope);
+  assert.equal(confirmed.status, 'verified');
+  assert.equal(confirmed.checks[0].role, 'tls-trust-anchor');
+  assert.equal(confirmed.checks[0].previousTrust, 'rejected');
+  const rehearsal = opened(packet.verifiedRevocation.rehearsal, 'workflow-rehearsal', scope);
+  const control = rehearsal.paths[0].locations[0].retirement;
+  assert.equal(control.identitySha256, legacyAnchor);
+  assert.equal(control.anchorControl.candidateAnchorSha256, newAnchor);
+  assert.equal(control.anchorControl.leafSha256, packet.retiredLeaf);
+  assert.notEqual(control.anchorControl.leafSha256, serverCertificate);
 
   const graphSummary = verify(graph, 'trust-graph-impact', scope);
   const graphPayload = opened(graph, 'trust-graph-impact', scope);
@@ -90,11 +100,19 @@ async function generate(revision) {
   const directory = mkdtempSync(join(tmpdir(), 'trustspan-https-anchor-'));
   const servers = [];
   const db = new DatabaseSync(':memory:');
-  const received = new Set();
-  async function serve(pair) {
-    const server = createServer({ key: readFileSync(pair.key), cert: readFileSync(pair.cert) }, (request, response) => {
+    const received = new Set();
+  const retiredRequests = [];
+  const material = (pair, issuer) => ({ key: readFileSync(pair.key),
+    cert: issuer ? Buffer.concat([readFileSync(pair.cert), readFileSync(issuer.cert)]) : readFileSync(pair.cert) });
+  async function serve(pair, { requests, issuer, rotate } = {}) {
+    const server = createServer(material(pair, issuer), (request, response) => {
       received.add(request.headers['x-trustspan-operation']);
+      requests?.push(request.headers['x-trustspan-operation']);
       response.end('transport succeeded');
+    });
+    if (rotate) server.on('connection', () => {
+      rotate.connections++;
+      if (rotate.connections === 1) server.setSecureContext(material(rotate.replacement));
     });
     servers.push(server);
     server.listen(0, '127.0.0.1');
@@ -110,7 +128,7 @@ async function generate(revision) {
     const successor = certificate(directory, 'successor', root, ca);
     const legacyLeaf = certificate(directory, 'legacy-checkout', legacy, leaf);
     const successorLeaf = certificate(directory, 'successor-checkout', successor, leaf);
-    const legacyUrl = await serve(legacyLeaf);
+    const legacyUrl = await serve(legacyLeaf, { requests: retiredRequests });
     const successorUrl = await serve(successorLeaf);
     const signingKeyFile = join(directory, 'observer.pem');
     writeFileSync(signingKeyFile, observer.privateKey);
@@ -146,13 +164,13 @@ async function generate(revision) {
       outcomes: { [path]: { ...outcome, signer: evidenceKeyId(application.publicKey) } },
     }, start);
     trust.monitor(targetId, workflow, 'operator', { version, policy: manifest.policySha256 }, start);
-    const material = (ref, name) => ({ kind: 'certificate', ref, name });
     const configured = graph.configure(targetId, workflow, 'operator', { version, revision: null,
       sources: [{ id: 'checkout-runtime', kind: 'runtime', signer: evidenceKeyId(source.publicKey), maxAgeSeconds: 60 }],
       declared: [] }, start);
     graph.observe(targetId, workflow, signGraphSnapshot({ targetSha256, workflow, version, enrollment: configured.sources[0].enrollment,
       source: 'checkout-runtime', observedAt: new Date(start).toISOString(), coverage: 'complete',
-      edges: [{ from: { kind: 'service', ref: from.id, name: from.name }, to: material(successor.sha256, 'Successor CA'), relation: 'alternative' }],
+      edges: [{ from: { kind: 'service', ref: from.id, name: from.name },
+        to: { kind: 'certificate', ref: successor.sha256, name: 'Successor CA' }, relation: 'alternative' }],
     }, source.privateKey), start);
 
     const config = { targetSha256, workflow, version, path, vantage, signingKeyFile, disallowedIdentities: [],
@@ -190,6 +208,9 @@ async function generate(revision) {
     const plan = { schemaVersion: 1, evidenceClass: 'fixture', policy, from: since, to: new Date(approvedAt + 55_000).toISOString(),
       checks: [{ edge: rotate.alternatives[0].edge, path, observer: vantage, operationSha256 }] };
     const approvals = [rotate, revoke].map(impact => approveAlternativeRehearsal(plan, impact.evidence, scope, approver.privateKey, approvedAt));
+    const retirementOperation = hash('approved synthetic CA retirement order');
+    const retirementPlan = { ...plan, checks: [{ ...plan.checks[0], operationSha256: retirementOperation }] };
+    const retirementApproval = approveAlternativeRehearsal(retirementPlan, revoke.evidence, scope, approver.privateKey, approvedAt);
     const candidate = { ...config, url: successorUrl, caFile: successor.cert, trustAnchorSha256: successor.sha256,
       policy, lane: 'rehearsal', operationSha256, expectedIdentity: successorLeaf.sha256 };
     await assert.rejects(runTrustProbe({ ...candidate, caFile: mixed }), /only the pinned TLS CA/);
@@ -211,15 +232,45 @@ async function generate(revision) {
     await delay(2);
     assert.ok(!received.has(candidate.operationSha256));
     await record(candidate);
-    function packet(index, now = Date.now()) {
+    function packet(index, approval = approvals[index], now = Date.now()) {
       const initial = [rotate, revoke][index];
-      return { approval: approvals[index], impact: initial.evidence, rehearsal: trust.rehearse(targetId, workflow, policy, since, now),
+      return { approval, impact: initial.evidence, rehearsal: trust.rehearse(targetId, workflow, policy, since, now),
         currentImpact: study(legacy.sha256, ['rotate', 'revoke'][index], now).evidence };
     }
     const pending = packet(0);
     acknowledge(candidate);
     const rotation = packet(0);
     const revocation = packet(1);
+
+    const retiredChallenge = { url: legacyUrl, identitySha256: legacy.sha256, caFile: legacy.cert };
+    await assert.rejects(runTrustProbe({ ...candidate, retiredChallenge: { url: legacyUrl, identitySha256: successor.sha256,
+      caFile: successor.cert } }), /different pinned CAs/);
+    const unknown = await read({ ...candidate, operationSha256: hash('unknown retired peer'),
+      retiredChallenge: { ...retiredChallenge, url: successorUrl } });
+    assert.equal(unknown.retirement.outcome, 'unverified');
+    assert.equal(unknown.retirement.anchorControl, undefined);
+    const endpointRotation = { replacement: successorLeaf, connections: 0 };
+    const rotatedEndpoint = await serve(legacyLeaf, { rotate: endpointRotation });
+    const changedPeer = await read({ ...candidate, operationSha256: hash('changed retired peer'),
+      retiredChallenge: { ...retiredChallenge, url: rotatedEndpoint } });
+    assert.equal(changedPeer.retirement.outcome, 'unverified', 'Both retired control handshakes must present the same leaf');
+    assert.equal(changedPeer.retirement.anchorControl, undefined);
+    assert.equal(endpointRotation.connections, 2);
+    const rootCandidateUrl = await serve(successorLeaf, { issuer: successor });
+    const rootTrustedLegacyUrl = await serve(legacyLeaf, { issuer: legacy });
+    const stillAccepted = await read({ ...candidate, url: rootCandidateUrl, caFile: root.cert, trustAnchorSha256: root.sha256,
+      operationSha256: hash('retired peer still accepted'), retiredChallenge: { ...retiredChallenge, url: rootTrustedLegacyUrl } });
+    assert.equal(stillAccepted.retirement.outcome, 'accepted', 'An overlapping surviving CA still accepts the retired leaf');
+    assert.equal(stillAccepted.retirement.anchorControl.leafSha256, legacyLeaf.sha256);
+    const retirementInput = { ...candidate, operationSha256: retirementOperation, retiredChallenge };
+    assert.ok(!received.has(retirementOperation));
+    const retiredDocument = await record(retirementInput);
+    acknowledge(retirementInput);
+    const verifiedRevocation = packet(1, retirementApproval);
+    const { payload: mismatchedControl } = openSignedEnvelope(retiredDocument, 'workflow-check', [observerKey]);
+    mismatchedControl.retirement.anchorControl.candidateAnchorSha256 = root.sha256;
+    assert.throws(() => trust.observe(targetId, workflow, seal(mismatchedControl, observer.privateKey), Date.now()), /distinct current and retired anchors/);
+    assert.deepEqual(retiredRequests, [config.operationSha256], 'The retired endpoint must receive only the baseline HTTP operation');
 
     const live = { ...candidate, lane: 'live', policy: config.policy, operationSha256: hash('replacement live order') };
     const liveDocument = await record(live);
@@ -248,8 +299,8 @@ async function generate(revision) {
     caEdge.sources[0].fromRef = to.id;
     assert.throws(() => verify(seal(changedGraph, scope.privateKey), 'trust-graph-impact', scope));
     const evidence = seal({ schemaVersion: 1, kind: fixtureKind, evidenceClass: 'fixture', sourceRevision: revision,
-      newAnchor: successor.sha256, legacyAnchor: legacy.sha256, serverCertificate: successorLeaf.sha256,
-      rotation, pending, revocation, graph: caImpact.evidence, impact, health, inventory }, scope.privateKey);
+      newAnchor: successor.sha256, legacyAnchor: legacy.sha256, serverCertificate: successorLeaf.sha256, retiredLeaf: legacyLeaf.sha256,
+      rotation, pending, revocation, verifiedRevocation, graph: caImpact.evidence, impact, health, inventory }, scope.privateKey);
     return { verification, evidence };
   } finally {
     await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
@@ -270,4 +321,4 @@ if (mode === '--verify') {
   review(packet, sourceRevision);
   if (filename) writeFileSync(filename, JSON.stringify(packet) + '\n');
 }
-console.log('Verified HTTPS trust anchor, directed client impact, scoped CBOM, same-order recovery, and CA retirement hold.');
+console.log('Verified HTTPS trust anchor, directed client impact, scoped CBOM, same-order recovery, and authenticated CA retirement.');
