@@ -290,6 +290,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm --pull never --network none --read-only \
+            --env NODE_PATH=/app/node_modules \
             --user "$(id -u):$(id -g)" \
             --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/evidence,dst=/proof,readonly" \
