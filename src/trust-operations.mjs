@@ -1047,7 +1047,8 @@ export class TrustOperations {
 
   #unreviewedPaths(workflow, draft, graphReview) {
     const reviewed = new Set(reviewedWorkflowPaths(workflow));
-    return [...(draft?.edges ?? []), ...(graphReview?.paths ?? [])].filter(edge => !reviewed.has(edge.id));
+    const discoveredGraphPaths = graphReview?.paths.filter(path => path.sources.length) ?? [];
+    return [...(draft?.edges ?? []), ...discoveredGraphPaths].filter(edge => !reviewed.has(edge.id));
   }
 
   view(target, now = Date.now(), workflowId = null) {
