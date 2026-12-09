@@ -105,6 +105,7 @@ let partnerRevoked = false;
 let acknowledgeOrders = true;
 let sampledPartnerTraces = false;
 let unavailablePartnerTraces = false;
+let extraPartnerPath = false;
 let unavailableCmdb = false;
 let dynatraceAccess = 'dt-access';
 const delegatedAttempts = new Map();
@@ -244,6 +245,8 @@ try {
         tables.topology.push({ from: partnerIngress, to: 'SERVICE-partner', fromName: 'Order intake', toName: 'Trading partner' },
           { from: partnerIngress, to: 'SERVICE-control-partner', fromName: 'Order intake', toName: 'Control partner' },
           { from: 'SERVICE-partner', to: 'SERVICE-order-intake', fromName: 'Trading partner', toName: 'Internal order acknowledgment' });
+        if (extraPartnerPath) tables.topology.push({ from: 'SERVICE-partner', to: 'SERVICE-late-partner-receipt',
+          fromName: 'Trading partner', toName: 'Late receipt archive' });
         tables.traces.push({ trace: 'partner-order', span: 'order-gateway', entity: partnerIngress, route: '/partner-orders', at },
           { trace: 'partner-order', span: 'control-partner', parent: 'order-gateway', entity: 'SERVICE-control-partner', at },
           { trace: 'partner-order', span: 'receipt-archive', parent: 'control-partner', entity: 'SERVICE-receipt-archive', at });
@@ -1436,6 +1439,7 @@ try {
   const pilotPlan = {
     evidenceClass: partnerScenario.evidenceClass,
     requireCurrentOwnership: true,
+    requireReviewedPaths: true,
     workflowOwner: ciId('order operations'),
     responseOperators: ['operator'],
     authorizationSha256: hash(partnerScenario),
@@ -1611,6 +1615,7 @@ try {
   assert.equal(baselineReview.checkpointSha256, hash(baselineCapture));
   assert.equal(baselineReview.baseline.dependencies.connectorOriginsMatched, true);
   assert.equal(baselineReview.currentOwnershipVerified, true);
+  assert.equal(baselineReview.baseline.dependencies.pathReview.status, 'reviewed');
   assert.throws(() => runPilotCheckpointReview('pending', baselineCaptureFile));
   assert.throws(() => runPilotCheckpointReview('baseline', baselineCaptureFile, '--require-live-evidence'), /requires a signed live-customer enrollment/);
   assert.equal(baselineCapture.schemaVersion, 3);
@@ -1650,6 +1655,21 @@ try {
     return path.currentOwnership?.ownerId === partnerPath.to.ci.owner.id;
   });
 
+  async function refreshExtraPartnerPath(present) {
+    extraPartnerPath = present;
+    assert.equal((await setup('discover', 'operator', {})).status, 202);
+    await until('refresh the late receipt archive dependency', async () => {
+      const state = await api('');
+      const row = state.workflows.find(workflow => workflow.id === partnerWorkflowId);
+      const draft = state.snapshot?.workflows.find(workflow => workflow.id === partnerWorkflowId);
+      const branchPresent = Boolean(draft?.edges.some(edge => edge.to.id === 'SERVICE-late-partner-receipt'));
+      return !state.discovery.refreshing && branchPresent === present && Boolean(row?.unreviewedPaths) === present;
+    });
+  }
+
+  await refreshExtraPartnerPath(true);
+  await assert.rejects(runCapture('baseline'), /Review discovered and hidden required paths before qualifying the pilot/);
+  await refreshExtraPartnerPath(false);
   const lookalike = await partnerProbe(partnerPath, { url: partnerOrigin + partnerScenario.requestTargets.gateway, correlateOutcome: true });
   const { payload: lookalikeCheck } = openSignedEnvelope(lookalike, 'workflow-check', verifying.trust.evidenceKeys);
   assert.equal(lookalikeCheck.trust, 'accepted');
@@ -1754,6 +1774,29 @@ try {
     pendingIncident: seal(unresolvedPending, coordinator.privateKey) })), /Current ServiceNow ownership is unresolved for the partner path/);
   assert.equal(pendingReview.pending.traceCoverage.status, 'unknown');
   assert.equal(pendingReview.pending.response.approvedOpening.primary.status, 'confirmed');
+  assert.equal(pendingReview.pending.pathReview.status, 'reviewed');
+
+  await refreshExtraPartnerPath(true);
+  const latePathCaptureFile = join(dir, 'pilot-pending-late-path.json');
+  const latePathCapture = await runCapture('pending', baselineCaptureFile, '--output', latePathCaptureFile);
+  const latePathReview = runPilotCheckpointReview('pending', latePathCaptureFile);
+  const { pathReview: extraPathReview } = latePathReview.pending;
+  assert.equal(extraPathReview.status, 'hold');
+  assert.equal(extraPathReview.gaps.length, 1);
+  const [latePath] = extraPathReview.gaps;
+  assert.equal(latePath.status, 'unknown');
+  assert.equal(latePath.from, 'SERVICE-partner');
+  assert.equal(latePath.to, 'SERVICE-late-partner-receipt');
+  assert.equal(latePath.ownerSource, 'workflow-fallback');
+  assert.ok(latePath.supportGroup?.id);
+  const disguisedPendingGraph = editGraphImpact(latePathCapture.pendingGraph, graph => {
+    graph.workflowPathReview.reviewed = [...graph.workflowPathReview.reviewed, latePath.path].sort();
+    graph.gaps = graph.gaps.filter(gap => gap.source !== 'workflow-path-review' || gap.path !== latePath.path);
+  });
+  assert.throws(() => runPilotCheckpointReview('pending', files('disguised-new-path.json', {
+    ...latePathCapture, pendingGraph: disguisedPendingGraph,
+  })), /Graph path review differs from signed workflow enrollment/);
+  await refreshExtraPartnerPath(false);
   assert.throws(() => runPilotCheckpointReview('baseline', pendingCaptureFile));
   const lateBaseline = editGraphImpact(baselineGraph, (graph, _, payload) => { graph.at = payload.at = waitingGraph.at; });
   assert.throws(() => runPilotCheckpointReview('pending', files('late-baseline.json', { ...pendingCapture, baselineGraph: lateBaseline })),
@@ -1888,6 +1931,20 @@ try {
     baselineGraph: automatedBundle.evidence.pendingGraph } }, verifying), /complete baseline dependency graph captured.*before the pilot failure/);
   assert.equal(automatedReview.pendingResponseVerified, true);
   assert.equal(automatedReview.currentOwnershipVerified, true);
+  assert.equal(automatedReview.pathReview.status, 'reviewed');
+  const latePathBundle = { ...automatedBundle, evidence: { ...automatedBundle.evidence, pending: latePathCapture.pending,
+    pendingGraph: latePathCapture.pendingGraph, pendingIncident: latePathCapture.pendingIncident } };
+  const lateBundleReview = verifyPilotReviewBundle(latePathBundle, verifying);
+  assert.equal(lateBundleReview.completeBundleVerified, true);
+  assert.equal(lateBundleReview.orderAcknowledgmentSha256, automatedReview.orderAcknowledgmentSha256);
+  assert.equal(lateBundleReview.pathReview.status, 'hold');
+  assert.equal(lateBundleReview.pathReview.stages.recovery.status, 'reviewed');
+  assert.deepEqual(lateBundleReview.pathReview.stages.pending.gaps, extraPathReview.gaps);
+  const lateBundleFile = files('late-path-bundle.json', latePathBundle);
+  const heldReview = spawnSync(process.execPath, ['src/trust-pilot-review.mjs', 'verify-bundle', lateBundleFile, pilotVerification,
+    '--require-reviewed-paths'], { encoding: 'utf8' });
+  assert.equal(heldReview.status, 2);
+  assert.match(heldReview.stderr, /Review discovered and hidden required paths before qualifying the pilot/);
   assert.equal(automatedReview.pendingResponse.responseOperatorsVerified, true);
   assert.equal(automatedReview.responseOperatorsVerified, true);
   assert.deepEqual(automatedReview.approvedResponseOperators, pilotPlan.responseOperators);
@@ -1967,6 +2024,7 @@ try {
       enrollment: 'enrollment.json', authorization: 'authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' }) + '\n');
     packageFile('baseline.json', readFileSync(baselineCaptureFile));
     packageFile('baseline-ownership-drift.json', readFileSync(driftedCaptureFile));
+    packageFile('late-path-bundle.json', readFileSync(lateBundleFile));
     packageFile('pending.json', readFileSync(pendingCaptureFile));
     packageFile('enrollment.json', JSON.stringify(pilotEnrollment) + '\n');
     packageFile('authorization.bin', authorization);
