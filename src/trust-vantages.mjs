@@ -5,6 +5,18 @@ import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { ldapsEndpoint } from './trust-ldaps.mjs';
 import { sshEndpoint, sshOperation } from './trust-ssh.mjs';
 
+export function httpsProbeUrl(value) {
+  const url = new URL(value);
+  assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.hash, 'Use a configured HTTPS endpoint');
+  return url;
+}
+
+export function httpsProbeAuthority(url) {
+  const port = Number(url.port || '443');
+  assert.ok(port > 0, 'Use a configured HTTPS port');
+  return { hostname: url.hostname.replace(/^\[|\]$/g, ''), port };
+}
+
 export const hasHttpsEndpointPin = endpoint => Boolean(endpoint && Object.hasOwn(endpoint, 'requestTargetSha256'));
 
 export function validateHttpsEndpointPin(endpoint) {

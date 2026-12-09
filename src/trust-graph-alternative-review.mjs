@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { openSignedEnvelope, seal } from './operator-evidence.mjs';
+import { digest, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { probeAlgorithms } from './trust-graph.mjs';
-import { pathChecks } from './trust-vantages.mjs';
+import { httpsProbeAuthority, httpsProbeUrl, pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const approvalKind = 'trust-alternative-rehearsal-approval';
@@ -25,9 +26,15 @@ function openApproval(document, scope) {
   const checks = new Set();
   assert.ok(Array.isArray(payload.checks) && payload.checks.length >= 1 && payload.checks.length <= 100, 'Approve one to 100 path checks');
   for (const check of payload.checks) {
-    requireShape(check, ['edge', 'path', 'observer', 'operationSha256']);
+    requireShape(check, ['edge', 'path', 'observer', 'operationSha256',
+      ...(Object.hasOwn(check, 'retiredCaControl') ? ['retiredCaControl'] : [])]);
     for (const field of ['edge', 'path', 'operationSha256']) assert.match(check[field], sha256);
     if (check.observer !== null) assert.match(check.observer, identifier);
+    if (Object.hasOwn(check, 'retiredCaControl')) {
+      requireShape(check.retiredCaControl, ['endpointSha256', 'leafSha256']);
+      assert.match(check.retiredCaControl.endpointSha256, sha256);
+      assert.match(check.retiredCaControl.leafSha256, sha256);
+    }
     const binding = JSON.stringify([check.edge, check.path, check.observer]);
     assert.ok(!checks.has(binding), 'An alternative path and observer can only be approved once');
     checks.add(binding);
@@ -47,11 +54,28 @@ function requireBaseline(plan, impact, scope, now) {
   assert.equal(hash(impact), plan.impactSha256, 'Review must use the exact approved impact export');
   const baseline = readImpact(impact, scope, now);
   assert.ok(baseline.at <= plan.approvedAt, 'The impact export must precede rehearsal approval');
-  for (const { edge } of plan.checks) {
-    const match = baseline.observed.get(edge);
+  for (const check of plan.checks) {
+    const match = baseline.observed.get(check.edge);
     assert.ok(match?.consumerConfidence === 'confirmed', 'Approve a currently observed alternative for a confirmed consumer');
+    if (!check.retiredCaControl) continue;
+    const { subject } = baseline.result;
+    assert.ok(baseline.input.action === 'revoke' && subject.kind === 'certificate' &&
+      match.consumer.kind === 'service' && match.alternative.kind === 'certificate',
+    'Approve a retired CA control for a certificate revocation with a service and a certificate alternative');
+    const dependency = baseline.graph.edges.find(edge => edge.from === match.consumer.id && edge.to === subject.id && edge.relation === 'trusts');
+    assert.ok(dependency?.sources.some(source => source.kind === 'probe' && source.status === 'observed' &&
+      source.path === check.path && source.vantage === check.observer),
+    'Approve the retired CA observed for the same path and observer in the baseline graph');
+    assert.notEqual(check.retiredCaControl.leafSha256, subject.ref, 'Approve the served leaf for the retired CA control');
   }
   return baseline;
+}
+
+export function retiredCaControlBinding(config, leafPem) {
+  requireShape(config, ['url']);
+  const leaf = new X509Certificate(leafPem);
+  assert.ok(!leaf.ca, 'Use the retired endpoint leaf certificate');
+  return { endpointSha256: hash(httpsProbeAuthority(httpsProbeUrl(config.url))), leafSha256: digest(leaf.raw) };
 }
 
 export function approveAlternativeRehearsal(plan, impact, scope, key, now = Date.now()) {
@@ -92,12 +116,19 @@ function observedUse(path, check, match) {
   return selected && selected[1] === alternative.ref ? { role: selected[0], evidence: verification.evidence } : null;
 }
 
-function retiredUse(subject, check, role, capturedAt, assessedAt) {
+function retiredUse(subject, check, role, approvedControl, capturedAt, assessedAt) {
   if (['server-certificate', 'tls-trust-anchor'].includes(role) && subject.kind === 'certificate') {
     const retirement = check.retirement;
-    return retirement?.identitySha256 === subject.ref && retirement.outcome === 'rejected' &&
-      Boolean(retirement.anchorControl) === (role === 'tls-trust-anchor') ?
-      { status: 'rejected', evidence: check.evidence } : { status: 'unverified' };
+    if (retirement?.identitySha256 !== subject.ref || retirement.outcome !== 'rejected' ||
+        Boolean(retirement.anchorControl) !== (role === 'tls-trust-anchor')) return { status: 'unverified' };
+    if (role === 'tls-trust-anchor') {
+      if (!approvedControl) return { status: 'unverified', reason: 'retired-ca-control-unapproved' };
+      if (retirement.anchorControl.endpointSha256 !== approvedControl.endpointSha256 ||
+          retirement.anchorControl.leafSha256 !== approvedControl.leafSha256) {
+        return { status: 'unverified', reason: 'retired-ca-control-mismatch' };
+      }
+    }
+    return { status: 'rejected', evidence: check.evidence };
   }
   if (role === 'verifier-credential' && subject.kind === 'credential') {
     const control = check.decisions.find(record => record.purpose === 'retirement' && record.status === 'rejected' &&
@@ -144,11 +175,11 @@ export function verifyAlternativeRehearsal({ approval, impact, currentImpact, re
     if (outcome.status !== 'passed') return hold('application-' + outcome.status);
     if (check.status !== 'healthy') return hold('rehearsal-path-unverified');
     const use = observedUse(required.path, check, alternate);
-    if (!use) return hold('candidate-use-unverified');
+    if (!use || (binding.retiredCaControl && use.role !== 'tls-trust-anchor')) return hold('candidate-use-unverified');
     const decision = check.decisions?.find(record => record.evidence === use.evidence);
     if (decision && (decision.observedAt > payload.at || decision.expiresAt <= current.at)) return hold('candidate-use-unverified');
-    const previous = retiredUse(baseline.result.subject, check, use.role, payload.at, current.at);
-    if (current.input.action === 'revoke' && previous.status !== 'rejected') return hold('retired-material-rejection-unverified');
+    const previous = retiredUse(baseline.result.subject, check, use.role, binding.retiredCaControl, payload.at, current.at);
+    if (current.input.action === 'revoke' && previous.status !== 'rejected') return hold(previous.reason ?? 'retired-material-rejection-unverified');
     return { ...row, status: 'verified', role: use.role, previousTrust: previous.status,
       evidenceSha256: { probe: hash(check.evidence), application: hash(outcome.evidence), use: hash(use.evidence),
         ...(previous.evidence && { retirement: hash(previous.evidence) }) } };
@@ -171,7 +202,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   try {
     const [mode, first, second, third, ...extra] = process.argv.slice(2);
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
-    if (mode === 'approve') {
+    if (mode === 'retired-ca-control') {
+      assert.ok(first && second && !third && !extra.length,
+        'Usage: node src/trust-graph-alternative-review.mjs retired-ca-control endpoint.json retired-leaf.pem');
+      console.log(JSON.stringify(retiredCaControlBinding(read(first), readFileSync(second))));
+    } else if (mode === 'approve') {
       const [key] = extra;
       assert.ok(first && second && third && key && extra.length === 1,
         'Usage: node src/trust-graph-alternative-review.mjs approve plan.json impact.json verification.json approver.pem');

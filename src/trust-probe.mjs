@@ -12,6 +12,7 @@ import { checkWorkflowDns, observedLookup } from './trust-dns.mjs';
 import { ldapsEndpoint, ldapsOperation, rootDseRequest, rootDseResponse } from './trust-ldaps.mjs';
 import { inspectTrustBundle } from './trust-bundles.mjs';
 import { probeSsh, sshEndpoint, sshOperation } from './trust-ssh.mjs';
+import { httpsProbeAuthority, httpsProbeUrl } from './trust-vantages.mjs';
 
 const authErrors = new Set(['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'DEPTH_ZERO_SELF_SIGNED_CERT',
   'ERR_TLS_CERT_ALTNAME_INVALID', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT',
@@ -33,12 +34,6 @@ function chain(socket) {
     current = current.issuerCertificate;
   }
   return fingerprints;
-}
-
-function endpoint(value) {
-  const url = new URL(value);
-  assert.ok(url.protocol === 'https:' && !url.username && !url.password && !url.hash, 'Use a configured HTTPS endpoint');
-  return url;
 }
 
 function requirePinnedCa(ca, identity) {
@@ -190,7 +185,7 @@ function directoryOperation(endpoint, config, options) {
 
 function retiredControl(config, options, directory) {
   if (!config) return null;
-  const url = directory ? ldapsEndpoint(config.url) : endpoint(config.url);
+  const url = directory ? ldapsEndpoint(config.url) : httpsProbeUrl(config.url);
   assert.match(config.identitySha256, sha256);
   return new Promise(resolve => {
     const socket = connect({ ...options, host: url.hostname, servername: url.hostname,
@@ -223,12 +218,11 @@ function retiredCaConfig(config, candidateAnchorSha256) {
     'Use different pinned CAs for the workflow and retired control');
   const ca = config.caFile && readFileSync(config.caFile);
   requirePinnedCa(ca, config.identitySha256);
-  return { url: endpoint(config.url), ca, identitySha256: config.identitySha256, candidateAnchorSha256 };
+  return { url: httpsProbeUrl(config.url), ca, identitySha256: config.identitySha256, candidateAnchorSha256 };
 }
 
 async function retiredCaControl({ url, ca, identitySha256, candidateAnchorSha256 }, options) {
-  const hostname = url.hostname.replace(/^\[|\]$/g, '');
-  const port = Number(url.port || '443');
+  const { hostname, port } = httpsProbeAuthority(url);
   const issuer = new X509Certificate(ca);
   const destination = { host: hostname, port, ...(isIP(hostname) === 0 && { servername: hostname }),
     minVersion: options.minVersion, allowPartialTrustChain: true };
@@ -302,7 +296,7 @@ export async function runTrustProbe(config, dependencies) {
   if (config.expectedIdentity) assert.match(config.expectedIdentity, sha256);
   assert.ok(Array.isArray(config.disallowedIdentities) && config.disallowedIdentities.every(value => sha256.test(value)),
     'Configure disallowed certificate fingerprints');
-  const url = directory ? ldapsEndpoint(config.url) : endpoint(config.url);
+  const url = directory ? ldapsEndpoint(config.url) : httpsProbeUrl(config.url);
   const options = tlsOptions(config);
   const retired = config.retiredChallenge && Object.hasOwn(config.retiredChallenge, 'caFile') ?
     retiredCaConfig(config.retiredChallenge, config.trustAnchorSha256) : null;
@@ -318,7 +312,7 @@ export async function runTrustProbe(config, dependencies) {
     { identitySha256: control.identitySha256, outcome: 'unverified' } : control;
   return seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: config.targetSha256, workflow: config.workflow,
     version: config.version, path: config.path, policy: config.policy, lane: config.lane, observedAt: new Date().toISOString(),
-    ...result, endpoint: { hostname: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || '443'),
+    ...result, endpoint: { ...(directory ? { hostname: url.hostname, port: url.port } : httpsProbeAuthority(url)),
       ...(config.bindEndpoint && { requestTargetSha256: createHash('sha256').update(url.pathname + url.search).digest('hex') }),
       ...(config.operation && { operation: config.operation }) }, ...(retirement && { retirement }), ...(dns && { dns }),
     ...(config.vantage && { vantage: config.vantage }), ...(operationSha256 && { operationSha256 }) }, readFileSync(config.signingKeyFile));

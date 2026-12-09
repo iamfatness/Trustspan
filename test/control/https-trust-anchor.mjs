@@ -14,7 +14,7 @@ import { hash, requireShape } from '../../src/release-state.mjs';
 import { inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { TrustGraph, signGraphSnapshot } from '../../src/trust-graph.mjs';
-import { approveAlternativeRehearsal, verifyAlternativeRehearsal } from '../../src/trust-graph-alternative-review.mjs';
+import { approveAlternativeRehearsal, retiredCaControlBinding, verifyAlternativeRehearsal } from '../../src/trust-graph-alternative-review.mjs';
 import { impactReport } from '../../src/trust-impact.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
@@ -32,7 +32,7 @@ function review({ verification, evidence }, revision) {
   const packet = opened(evidence, fixtureKind, scope);
   requireShape(packet, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'legacyAnchor', 'newAnchor',
     'serverCertificate', 'rotation', 'pending', 'revocation', 'verifiedRevocation', 'retiredLeaf', 'graph', 'impact', 'inventory', 'health',
-    'endpoint', 'transition']);
+    'endpoint', 'transition', 'unapprovedControl', 'wrongControlEndpoint', 'wrongControlLeaf']);
   assert.equal(packet.schemaVersion, 1);
   assert.equal(packet.evidenceClass, 'fixture');
   assert.equal(packet.sourceRevision, revision);
@@ -58,6 +58,17 @@ function review({ verification, evidence }, revision) {
   assert.equal(control.anchorControl.candidateAnchorSha256, newAnchor);
   assert.equal(control.anchorControl.leafSha256, packet.retiredLeaf);
   assert.notEqual(control.anchorControl.leafSha256, serverCertificate);
+  assert.deepEqual(confirmed.checks[0].retiredCaControl,
+    { endpointSha256: control.anchorControl.endpointSha256, leafSha256: packet.retiredLeaf });
+  assert.equal(verifyAlternativeRehearsal(packet.unapprovedControl, scope).checks[0].reason, 'retired-ca-control-unapproved');
+  for (const [attempt, field] of [[packet.wrongControlEndpoint, 'endpointSha256'], [packet.wrongControlLeaf, 'leafSha256']]) {
+    const verdict = verifyAlternativeRehearsal(attempt, scope);
+    assert.equal(verdict.status, 'held');
+    const mismatched = opened(attempt.rehearsal, 'workflow-rehearsal', scope).paths[0].locations[0].retirement;
+    assert.equal(mismatched.outcome, 'rejected', 'The observer must really have rejected the alternate control');
+    assert.notEqual(mismatched.anchorControl[field], verdict.checks[0].retiredCaControl[field]);
+    assert.equal(verdict.checks[0].reason, 'retired-ca-control-mismatch');
+  }
 
   const graphSummary = verify(graph, 'trust-graph-impact', scope);
   const graphPayload = opened(graph, 'trust-graph-impact', scope);
@@ -134,11 +145,14 @@ async function generate(revision) {
     const legacy = certificate(directory, 'legacy', root, ca);
     const successor = certificate(directory, 'successor', root, ca);
     const legacyLeaf = certificate(directory, 'legacy-checkout', legacy, leaf);
+    const unapprovedLeaf = certificate(directory, 'other-legacy-checkout', legacy, leaf);
     const successorLeaf = certificate(directory, 'successor-checkout', successor, leaf);
     const activeUrl = new URL(await serve(legacyLeaf));
     const activeServer = servers.at(-1);
     activeUrl.searchParams.set('lane', 'fixture');
     const legacyUrl = await serve(legacyLeaf, { requests: retiredRequests });
+    const retiredServer = servers.at(-1);
+    const mirrorUrl = await serve(legacyLeaf, { requests: retiredRequests });
     const lookalikeUrl = new URL(await serve(successorLeaf));
     lookalikeUrl.search = activeUrl.search;
     const endpoint = { hostname: activeUrl.hostname, port: Number(activeUrl.port),
@@ -222,9 +236,24 @@ async function generate(revision) {
     const plan = { schemaVersion: 1, evidenceClass: 'fixture', policy, from: since, to: new Date(approvedAt + 55_000).toISOString(),
       checks: [{ edge: rotate.alternatives[0].edge, path, observer: vantage, operationSha256 }] };
     const approvals = [rotate, revoke].map(impact => approveAlternativeRehearsal(plan, impact.evidence, scope, approver.privateKey, approvedAt));
+    const controlFile = join(directory, 'retired-ca-endpoint.json');
+    writeFileSync(controlFile, JSON.stringify({ url: legacyUrl }));
+    const retiredCaControl = JSON.parse(execFileSync(process.execPath, [
+      'src/trust-graph-alternative-review.mjs', 'retired-ca-control', controlFile, legacyLeaf.cert,
+    ], { encoding: 'utf8' }));
+    assert.deepEqual(retiredCaControl, retiredCaControlBinding({ url: legacyUrl }, readFileSync(legacyLeaf.cert)));
     const retirementOperation = hash('approved synthetic CA retirement order');
-    const retirementPlan = { ...plan, checks: [{ ...plan.checks[0], operationSha256: retirementOperation }] };
-    const retirementApproval = approveAlternativeRehearsal(retirementPlan, revoke.evidence, scope, approver.privateKey, approvedAt);
+    const mirrorOperation = hash('synthetic CA retirement order using another control endpoint');
+    const wrongLeafOperation = hash('synthetic CA retirement order using another control leaf');
+    const retirementPlan = operation => ({ ...plan, checks: [{ ...plan.checks[0], operationSha256: operation, retiredCaControl }] });
+    const approveRetirement = operation => approveAlternativeRehearsal(retirementPlan(operation), revoke.evidence, scope, approver.privateKey, approvedAt);
+    const [retirementApproval, mirrorApproval, wrongLeafApproval] = [retirementOperation, mirrorOperation, wrongLeafOperation].map(approveRetirement);
+    const unapproved = approveAlternativeRehearsal({ ...plan, checks: [{ ...plan.checks[0], operationSha256: retirementOperation }] },
+      revoke.evidence, scope, approver.privateKey, approvedAt);
+    const wrongBaseline = retirementPlan(retirementOperation);
+    wrongBaseline.checks[0].observer = 'unrelated-observer';
+    assert.throws(() => approveAlternativeRehearsal(wrongBaseline, revoke.evidence, scope, approver.privateKey, approvedAt),
+      /same path and observer in the baseline graph/);
     activeServer.setSecureContext(material(successorLeaf));
     const candidate = { ...config, caFile: successor.cert, trustAnchorSha256: successor.sha256,
       policy, lane: 'rehearsal', operationSha256, expectedIdentity: successorLeaf.sha256 };
@@ -296,9 +325,19 @@ async function generate(revision) {
     const retiredDocument = await record(retirementInput);
     acknowledge(retirementInput);
     const verifiedRevocation = packet(1, retirementApproval);
+    const unapprovedControl = { ...verifiedRevocation, approval: unapproved };
     const { payload: mismatchedControl } = openSignedEnvelope(retiredDocument, 'workflow-check', [observerKey]);
     mismatchedControl.retirement.anchorControl.candidateAnchorSha256 = root.sha256;
     assert.throws(() => trust.observe(targetId, workflow, seal(mismatchedControl, observer.privateKey), Date.now()), /distinct current and retired anchors/);
+    const mirror = { ...retirementInput, operationSha256: mirrorOperation, retiredChallenge: { ...retiredChallenge, url: mirrorUrl } };
+    await record(mirror);
+    acknowledge(mirror);
+    const wrongControlEndpoint = packet(1, mirrorApproval);
+    retiredServer.setSecureContext(material(unapprovedLeaf));
+    const changedLeaf = { ...retirementInput, operationSha256: wrongLeafOperation };
+    await record(changedLeaf);
+    acknowledge(changedLeaf);
+    const wrongControlLeaf = packet(1, wrongLeafApproval);
     assert.deepEqual(retiredRequests, [], 'The dedicated retired endpoint must receive no HTTP operation');
 
     const live = { ...candidate, lane: 'live', policy: config.policy, operationSha256: hash('replacement live order') };
@@ -343,7 +382,8 @@ async function generate(revision) {
     assert.throws(() => verify(seal(changedTransition, scope.privateKey), 'trust-transition', scope), /enrolled HTTPS endpoint and request target/);
     const evidence = seal({ schemaVersion: 1, kind: fixtureKind, evidenceClass: 'fixture', sourceRevision: revision,
       newAnchor: successor.sha256, legacyAnchor: legacy.sha256, serverCertificate: successorLeaf.sha256, retiredLeaf: legacyLeaf.sha256,
-      rotation, pending, revocation, verifiedRevocation, graph: caImpact.evidence, impact, health, inventory, endpoint, transition }, scope.privateKey);
+      rotation, pending, revocation, verifiedRevocation, graph: caImpact.evidence, impact, health, inventory, endpoint, transition,
+      unapprovedControl, wrongControlEndpoint, wrongControlLeaf }, scope.privateKey);
     return { verification, evidence };
   } finally {
     await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
