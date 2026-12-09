@@ -125,6 +125,22 @@ export function consumerAssociation(row, digest, context, kind = 'consumer-diges
     ...(bundles.size && { bundles: [...bundles].sort() }) };
 }
 
+export function hasComparableConsumerRuntime(row, context, kind) {
+  if (kind === 'consumer-digest' && row.rule.store === 'certificate-pin') return true;
+  const direct = kind === 'consumer-digest' || row.rule.store === 'certificate-pin';
+  return ['loaded', 'exercised'].every(stage => {
+    const { event } = row.stages[stage];
+    return currentConsumerStage(row, stage, context) && event.digest &&
+      (direct || event.bundleMembers || event.digest === row.rule.declaredBundle?.digest);
+  });
+}
+
+export function unknownConsumerImpact(row, context, subject) {
+  if (consumerAssociation(row, subject.id, context, subject.kind) || hasComparableConsumerRuntime(row, context, subject.kind)) return null;
+  const { id, path, vantage } = row.rule;
+  return { id, path, observer: vantage, load: row.stages.loaded.status, use: row.stages.exercised.status };
+}
+
 export function consumerBundles(row, context) {
   const declared = row.rule.declaredBundle;
   const bundles = new Map();

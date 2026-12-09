@@ -19,7 +19,7 @@ import { incidentBackupRouteId, isIncidentCheckpointNotice, isIncidentNotice, va
   verifyIncidentRouteStates } from './trust-notification-status.mjs';
 import { verifyIncidentActions, verifyOpeningOwnership } from './trust-incident-assignment.mjs';
 import { verifyCbom } from './trust-cbom.mjs';
-import { consumerAssociation, consumerOutcomeBlocker, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
+import { consumerAssociation, consumerOutcomeBlocker, unknownConsumerImpact, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, rotationExposures,
   verifyRotationAuthorization } from './trust-emergency.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
@@ -550,6 +550,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     let observed = 0;
     let runtimeObserved = 0;
     let consumerObserved = 0;
+    const consumerReports = new Map();
     for (const { workflow, version, matches, consumerEvidence } of payload.workflows) {
       const consumer = consumerEvidence ? openSignedEnvelope(consumerEvidence, 'trust-consumer-report', [scope.coordinator]).payload : null;
       if (consumer) {
@@ -557,6 +558,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         assert.equal(consumer.workflow, workflow);
         assert.equal(consumer.version, version);
         assert.equal(consumer.at, payload.at);
+        consumerReports.set(workflow, consumer);
       }
       for (const match of matches) {
         assert.ok(['observed', 'runtime-observed', 'consumer-observed', 'potential'].includes(match.confidence));
@@ -643,9 +645,43 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         observed++;
       }
     }
+    const consumerGaps = payload.gaps.filter(gap => Object.hasOwn(gap, 'consumer'));
+    if (consumerGaps.length || Object.hasOwn(payload, 'consumerCoverage')) {
+      assert.ok(['certificate', 'consumer-digest'].includes(payload.subject.kind), 'Consumer coverage requires a cryptographic subject');
+      assert.ok(Array.isArray(payload.consumerCoverage) && payload.consumerCoverage.length <= consumerGaps.length,
+        'Consumer coverage requires signed reports');
+      for (const document of payload.consumerCoverage) {
+        const { payload: report } = openSignedEnvelope(document, 'trust-consumer-report', [scope.coordinator]);
+        verifyConsumerReport(report, scope);
+        assert.equal(report.at, payload.at, 'Consumer coverage belongs to another observation time');
+        assert.ok(!consumerReports.has(report.workflow), 'Duplicate consumer coverage report');
+        consumerReports.set(report.workflow, report);
+      }
+      const gapsByConsumer = new Map(consumerGaps.map(gap => [gap.workflow + ':' + gap.consumer.id, gap]));
+      assert.equal(gapsByConsumer.size, consumerGaps.length, 'Duplicate unknown consumer scope');
+      for (const report of consumerReports.values()) {
+        for (const row of report.consumers) {
+          const expected = unknownConsumerImpact(row, report, payload.subject);
+          if (!expected) continue;
+          const key = report.workflow + ':' + expected.id;
+          const gap = gapsByConsumer.get(key);
+          assert.ok(gap, 'Missing unknown consumer scope');
+          assert.equal(gap.version, report.version, 'Consumer coverage belongs to another workflow revision');
+          assert.equal(gap.path.id, expected.path, 'Consumer coverage belongs to another path');
+          assert.equal(gap.vantage ?? null, expected.observer, 'Consumer coverage belongs to another observer');
+          assert.deepEqual(gap.consumer, expected, 'Consumer coverage disagrees with signed stage receipts');
+          assert.ok(gap.supportGroup === null || typeof gap.supportGroup === 'string', 'Invalid consumer coverage support group');
+          const support = gap.supportGroup ? ' · Support group ' + gap.supportGroup : '';
+          assert.equal(gap.reason, 'Consumer ' + expected.id + ' has unknown trust material' + support,
+            'Consumer coverage reason differs from signed scope');
+          gapsByConsumer.delete(key);
+        }
+      }
+      assert.equal(gapsByConsumer.size, 0, 'Unknown consumer coverage has no signed stage report');
+    }
     return { kind, subject: payload.subject, revision: payload.revision, workflows: payload.workflows.length,
       observed, ...(runtimeObserved && { runtimeObserved }), ...(consumerObserved && { consumerObserved }),
-      gaps: payload.gaps.length, at: payload.at };
+      ...(consumerGaps.length && { unknownConsumerCoverage: consumerGaps.length }), gaps: payload.gaps.length, at: payload.at };
   }
   if (kind === 'workflow-rehearsal') {
     if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);

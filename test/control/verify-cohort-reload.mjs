@@ -4,6 +4,7 @@ import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { gitCommit, requireShape } from '../../src/release-state.mjs';
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, revision, ...extra] = process.argv.slice(2);
 assert.ok(file && !extra.length, 'Usage: node test/control/verify-cohort-reload.mjs evidence.json source-commit');
@@ -13,7 +14,7 @@ const scope = verificationScope(packet.verification);
 const { payload } = openSignedEnvelope(packet.evidence, 'pinned-consumer-cohort-reload', [scope.coordinator]);
 requireShape(payload, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'plan', 'awaitingReload', 'failed',
   'pending', 'completed', 'differentOrder', 'expiredHealth',
-  ...(Object.hasOwn(payload, 'unknownConsumer') ? ['unknownConsumer'] : [])]);
+  ...['unknownConsumer', 'unknownOnlyImpact'].filter(field => Object.hasOwn(payload, field))]);
 assert.equal(payload.sourceRevision, revision);
 assert.equal(payload.evidenceClass, 'fixture');
 const { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth, unknownConsumer } = payload;
@@ -54,9 +55,16 @@ const { payload: { at: expiredAt } } = openSignedEnvelope(expiredHealth, 'workfl
 const expired = verifyReloadReview(plan, { ...pending, workflowHealth: expiredHealth }, scope, Math.max(Date.now(), Date.parse(expiredAt)));
 assert.equal(expired.consumerReadiness, 'held');
 assert.ok(expired.consumerProgress.every(row => row.after.applicationOutcome.status === 'unverified'));
+if (payload.unknownOnlyImpact) {
+  const coverage = verifyTrustExport(payload.unknownOnlyImpact, 'trust-impact', scope);
+  assert.equal(coverage.workflows, 0);
+  assert.equal(coverage.unknownConsumerCoverage, 1);
+  assert.equal(verifyTrustExport(pending.afterImpact, 'trust-impact', scope).unknownConsumerCoverage, 1);
+}
 console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevision: revision, workflow: plan.workflow,
   cohorts: results[2].consumerProgress.map(row => ({ consumer: row.id, supportGroup: row.supportGroup,
     replacementTiming: row.after.replacementTiming, applicationOutcome: row.after.applicationOutcome })),
   heldBeforeLoad: true, heldOnFailure: true, heldWhilePending: true, heldAfterExpiry: true,
   rejectedDifferentOrder: true, readiness: results[2].consumerReadiness,
-  ...(unknownConsumer && { heldForUnknownConsumer: unknownConsumer }) }));
+  ...(unknownConsumer && { heldForUnknownConsumer: unknownConsumer }),
+  ...(payload.unknownOnlyImpact && { unknownImpactCoverageVerified: true }) }));
