@@ -14,7 +14,7 @@ const scope = verificationScope(packet.verification);
 const { payload } = openSignedEnvelope(packet.evidence, 'pinned-consumer-cohort-reload', [scope.coordinator]);
 requireShape(payload, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'plan', 'awaitingReload', 'failed',
   'pending', 'completed', 'differentOrder', 'expiredHealth',
-  ...['unknownConsumer', 'unknownOnlyImpact'].filter(field => Object.hasOwn(payload, field))]);
+  ...['unknownConsumer', 'unknownOnlyImpact', 'graphImpact'].filter(field => Object.hasOwn(payload, field))]);
 assert.equal(payload.sourceRevision, revision);
 assert.equal(payload.evidenceClass, 'fixture');
 const { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth, unknownConsumer } = payload;
@@ -61,10 +61,18 @@ if (payload.unknownOnlyImpact) {
   assert.equal(coverage.unknownConsumerCoverage, 1);
   assert.equal(verifyTrustExport(pending.afterImpact, 'trust-impact', scope).unknownConsumerCoverage, 1);
 }
+if (payload.graphImpact) {
+  const coverage = verifyTrustExport(payload.graphImpact, 'trust-target-graph-impact', scope);
+  assert.equal(coverage.matched, 1);
+  const gap = coverage.coverageWorkflows.find(row => row.workflow === 'returns').gaps[0];
+  assert.equal(gap.consumer.id, 'returns-pin');
+  assert.equal(gap.owner.id, 'returns-team');
+}
 console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevision: revision, workflow: plan.workflow,
   cohorts: results[2].consumerProgress.map(row => ({ consumer: row.id, supportGroup: row.supportGroup,
     replacementTiming: row.after.replacementTiming, applicationOutcome: row.after.applicationOutcome })),
   heldBeforeLoad: true, heldOnFailure: true, heldWhilePending: true, heldAfterExpiry: true,
   rejectedDifferentOrder: true, readiness: results[2].consumerReadiness,
   ...(unknownConsumer && { heldForUnknownConsumer: unknownConsumer }),
-  ...(payload.unknownOnlyImpact && { unknownImpactCoverageVerified: true }) }));
+  ...(payload.unknownOnlyImpact && { unknownImpactCoverageVerified: true }),
+  ...(payload.graphImpact && { unmatchedWorkflowCoverageVerified: true }) }));
