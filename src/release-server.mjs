@@ -36,6 +36,7 @@ import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { currentImpactSubjects, impactReport } from './trust-impact.mjs';
 import { inventoryCbom, signCbom, workflowCbomEvidenceKind } from './trust-cbom.mjs';
 import { transitionReport } from './trust-transitions.mjs';
+import { verifyTrustExport } from './trust-verify.mjs';
 import { cirgAdvisory, RiskRecommendations } from './trust-risk.mjs';
 
 const permissions = {
@@ -444,7 +445,13 @@ async function handle(req, res) {
         return json(res, 200, certificateRenewals.evidence(target, url.searchParams.get('id')));
       }
       if (action === 'issuer-renewal' && url.searchParams.get('operation') === 'progress') {
-        return json(res, 200, certificateRenewals.progress(target, url.searchParams.get('id')));
+        const format = url.searchParams.get('format');
+        if (format !== null && format !== 'review') problem(400, 'Choose signed renewal progress or format=review');
+        const now = Date.now();
+        const evidence = certificateRenewals.progress(target, url.searchParams.get('id'), now);
+        return json(res, 200, format === 'review' ? {
+          evidence, review: verifyTrustExport(evidence, 'certificate-renewal-progress', trust.scope(target), new Map(), now),
+        } : evidence);
       }
       if (action === 'adcs-action') return json(res, 200, adcsActions.report(target, url.searchParams.get('id')));
     }

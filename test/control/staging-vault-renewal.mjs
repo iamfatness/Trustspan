@@ -280,17 +280,22 @@ try {
   await inventory(replacement);
   const successor = { key: file('successor.key'), cert: certificate };
   const progressRoute = 'issuer-renewal?operation=progress&id=' + job.id;
+  const reviewProgress = async () => {
+    const { evidence, review } = await settings(progressRoute + '&format=review');
+    assert.deepEqual(review, verifyTrustExport(evidence, 'certificate-renewal-progress', scope));
+    return evidence;
+  };
   const advance = { ...scheduleInput, fingerprint: replacement, revision: priorSchedule.revision };
   east.listener.setSecureContext(successor);
   await probe(east, replacement);
   await probe(west, fingerprint);
-  const laggingProgress = await settings(progressRoute);
+  const laggingProgress = await reviewProgress();
   await assert.rejects(settings(schedule, post('operator', advance)), /Verify the renewed leaf/);
 
   west.listener.setSecureContext(successor);
   const pendingOrder = await probe(west, replacement, false);
   const pending = (await settings(action())).evidence;
-  const pendingProgress = await settings(progressRoute);
+  const pendingProgress = await reviewProgress();
   await assert.rejects(settings(schedule, post('operator', advance)), /Verify the renewed leaf/);
   await stopCoordinator();
   origin = await startCoordinator(configuration, database);
@@ -301,18 +306,18 @@ try {
   assert.deepEqual(retried.providerResult, applied.providerResult);
   const afterRetry = await vaultSerials();
   assert.deepEqual(afterRetry, afterIssuance);
-  const restartProgress = await settings(progressRoute);
+  const restartProgress = await reviewProgress();
   await assert.rejects(settings(schedule, post('operator', advance)), /Verify the renewed leaf/);
   await delay(10);
   await acknowledge(west, pendingOrder);
   const narrower = await settings(schedule, post('operator', { ...scheduleInput, maximumReplacementLifetimeHours: 12,
     revision: priorSchedule.revision }));
   assert.equal((await issuerState()).renewals.jobs.find(item => item.current).status, 'replacement-lifetime-exceeded');
-  const lifetimeProgress = await settings(progressRoute);
+  const lifetimeProgress = await reviewProgress();
   await assert.rejects(settings(schedule, post('operator', { ...advance, maximumReplacementLifetimeHours: 12,
     revision: narrower.revision })), /exceeds the enrolled replacement lifetime limit/);
   const reviewed = await settings(schedule, post('operator', { ...scheduleInput, revision: narrower.revision }));
-  const readyProgress = await settings(progressRoute);
+  const readyProgress = await reviewProgress();
   assert.equal(verifyTrustExport(readyProgress, 'certificate-renewal-progress', scope).escalation, 'advance-due');
   const deadline = Date.now() + 45_000;
   while (!received.length && Date.now() < deadline) await delay(100);
