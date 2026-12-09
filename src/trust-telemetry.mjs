@@ -148,6 +148,8 @@ export class TrustTelemetry {
     const { targetSha256: scope, workflow, version, source } = event;
     const stream = checkStream(event.policy, event.lane, event.vantage);
     const base = [scope, workflow, version, source, stream];
+    const receivedAt = date(now);
+    const availableAt = event.observedAt > receivedAt ? event.observedAt : receivedAt;
     const previous = this.db.prepare('SELECT document FROM trust_runtime_batches WHERE scope=? AND workflow=? AND source=? AND batch=?')
       .get(scope, workflow, source, event.batchSha256);
     if (previous) {
@@ -155,15 +157,19 @@ export class TrustTelemetry {
       return { accepted: 0, compromises: [] };
     }
     const batch = this.db.prepare('INSERT OR IGNORE INTO trust_runtime_batches VALUES (?,?,?,?,?,?,?,?,?,?)')
-      .run(...base, event.observedAt, date(now), event.batchSha256, event.coverage, JSON.stringify(document));
+      .run(...base, event.observedAt, receivedAt, event.batchSha256, event.coverage, JSON.stringify(document));
     assert.equal(batch.changes, 1, 'Conflicting telemetry heartbeat at the same time');
     const insert = this.db.prepare('INSERT OR IGNORE INTO trust_runtime_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
-    const lookup = this.db.prepare('SELECT document,version,stream FROM trust_runtime_events WHERE scope=? AND workflow=? AND source=? AND event=?');
+    const lookup = this.db.prepare('SELECT e.document,e.version,e.stream,e.received_at,b.observed_at AS batch_observed_at' +
+      ' FROM trust_runtime_events e LEFT JOIN trust_runtime_batches b' +
+      ' ON b.scope=e.scope AND b.workflow=e.workflow AND b.source=e.source AND b.batch=e.batch' +
+      ' WHERE e.scope=? AND e.workflow=? AND e.source=? AND e.event=?');
+    const retainEarlier = this.db.prepare('UPDATE trust_runtime_events SET batch=?, received_at=? WHERE scope=? AND workflow=? AND source=? AND event=?');
     let accepted = 0;
     const compromises = [];
     for (const item of event.events) {
       const { result, reason } = classification(rule, item);
-      if (insert.run(...base, item.at, date(now), item.id, result, reason, JSON.stringify(item), event.batchSha256).changes) {
+      if (insert.run(...base, item.at, receivedAt, item.id, result, reason, JSON.stringify(item), event.batchSha256).changes) {
         accepted++;
         if (result === compromiseResult) compromises.push(item);
       } else {
@@ -171,6 +177,10 @@ export class TrustTelemetry {
         assert.equal(prior.version, version, 'Telemetry event ID was already used in another workflow revision');
         assert.equal(prior.stream, stream, 'Telemetry event ID was already used in another lane or policy');
         assert.equal(hash(JSON.parse(prior.document)), hash(item), 'Conflicting reuse of telemetry event ID');
+        const priorAvailableAt = prior.batch_observed_at > prior.received_at ? prior.batch_observed_at : prior.received_at;
+        if (prior.batch_observed_at && availableAt < priorAvailableAt) {
+          retainEarlier.run(event.batchSha256, receivedAt, scope, workflow, source, item.id);
+        }
       }
     }
     return { accepted, compromises };
@@ -191,16 +201,20 @@ export class TrustTelemetry {
       const last = this.db.prepare(batchFields + batchFilter + ' ORDER BY observed_at DESC LIMIT 1').get(...keys, since, at, at);
       const tainted = this.db.prepare(batchFields + batchFilter + " AND coverage<>'complete' ORDER BY observed_at DESC LIMIT 1")
         .get(...keys, start, at, at);
-      const anchor = this.db.prepare('SELECT observed_at' + batchFilter + ' AND observed_at<? ORDER BY observed_at DESC LIMIT 1')
+      const anchor = this.db.prepare(batchFields + batchFilter + ' AND observed_at<? ORDER BY observed_at DESC LIMIT 1')
         .get(...keys, since, at, at, start);
+      const carryIn = anchor && anchor.coverage !== 'complete' &&
+        !this.db.prepare('SELECT 1' + batchFilter + ' AND observed_at=? LIMIT 1').get(...keys, since, at, at, start);
       const oldest = anchor?.observed_at ?? start;
       const gap = this.db.prepare("SELECT prior AS previousAt, observed_at AS nextAt FROM (SELECT observed_at, " +
         "lag(observed_at, 1, ?) OVER (ORDER BY observed_at) AS prior" +
-        batchFilter + ") WHERE observed_at>=? AND observed_at>strftime('%Y-%m-%dT%H:%M:%fZ',prior,?) ORDER BY observed_at LIMIT 1")
+        batchFilter + ") WHERE observed_at>? AND observed_at>strftime('%Y-%m-%dT%H:%M:%fZ',prior,?) ORDER BY observed_at LIMIT 1")
         .get(since, ...keys, oldest, at, at, start, '+' + rule.heartbeatSeconds + ' seconds');
       const eventFilter = ' FROM trust_runtime_events WHERE scope=? AND workflow=? AND version=? AND source=? AND stream=? AND occurred_at>=?' +
-        ' AND occurred_at<=? AND received_at<=?';
-      const params = [...keys, start, at, at];
+        ' AND occurred_at<=? AND received_at<=? AND NOT EXISTS (SELECT 1 FROM trust_runtime_batches b WHERE' +
+        ' b.scope=trust_runtime_events.scope AND b.workflow=trust_runtime_events.workflow AND b.source=trust_runtime_events.source' +
+        ' AND b.batch=trust_runtime_events.batch AND (b.observed_at>? OR b.received_at>?))';
+      const params = [...keys, start, at, at, at, at];
       const outcomesOnly = eventFilter + " AND result<>'" + compromiseResult + "'";
       const compromises = detail && rule.allowCompromiseReports ? this.compromiseReceipts(eventFilter, params) : null;
       const windowReceipts = includeWindowReceipts ? this.windowReceipts(eventFilter, params, at, budget) : null;
@@ -218,16 +232,18 @@ export class TrustTelemetry {
       const known = counts.passed + counts.failed;
       const rate = known ? counts.failed * 100 / known : null;
       const expiresAt = date(Date.parse(last?.observed_at ?? since) + rule.heartbeatSeconds * 1000);
-      const status = coverageStatus(at, expiresAt, last?.coverage ?? null, Boolean(tainted || gap), known, rate, rule);
+      const status = coverageStatus(at, expiresAt, last?.coverage ?? null, Boolean(tainted || gap || carryIn), known, rate, rule);
       const recent = detail ? this.db.prepare('SELECT document,result,reason' + outcomesOnly + ' ORDER BY occurred_at DESC,event LIMIT 20')
         .all(...params).map(row => ({ event: JSON.parse(row.document), result: row.result, reason: row.reason })) : null;
       const coverageEvidence = detail ? {
         latest: last ? JSON.parse(last.document) : null,
         incomplete: tainted && tainted.observed_at !== last.observed_at ? JSON.parse(tainted.document) : null,
+        carryIn: carryIn ? JSON.parse(anchor.document) : null,
         gap: gap ? { ...gap } : null,
       } : null;
       if (coverageEvidence && windowReceipts) {
-        const included = new Set([last?.document, tainted?.document, ...windowReceipts.batches.map(batch => JSON.stringify(batch))]);
+        const included = new Set([last?.document, tainted?.document, carryIn ? anchor.document : null,
+          ...windowReceipts.batches.map(batch => JSON.stringify(batch))]);
         const rows = this.db.prepare('SELECT document' + batchFilter + ' ORDER BY observed_at LIMIT ?')
           .all(...keys, oldest, at, at, heartbeatBatchLimit + 1);
         const extra = rows.filter(row => !included.has(row.document));
@@ -529,7 +545,7 @@ function verifyWindowReceipts(row, report, scope, budget) {
 
 function verifyHeartbeatWindow(row, report, scope, budget) {
   const { rule, start, coverageEvidence, windowReceipts } = row;
-  const { latest, incomplete, gap, heartbeatWindow } = coverageEvidence;
+  const { latest, incomplete, carryIn = null, gap, heartbeatWindow } = coverageEvidence;
   requireShape(heartbeatWindow, ['status', 'batches']);
   const { status, batches } = heartbeatWindow;
   assert.ok(Array.isArray(batches) && batches.length <= heartbeatBatchLimit && batches.every(Boolean),
@@ -544,7 +560,7 @@ function verifyHeartbeatWindow(row, report, scope, budget) {
   budget.remaining -= bytes;
 
   const receipts = new Map();
-  for (const document of [...batches, ...windowReceipts.batches, latest, incomplete].filter(item => item !== null)) {
+  for (const document of [...batches, ...windowReceipts.batches, latest, incomplete, carryIn].filter(item => item !== null)) {
     const heartbeat = verifyCoverageReceipt(document, report, rule, scope);
     const fingerprint = hash(document);
     const prior = receipts.get(heartbeat.observedAt);
@@ -560,10 +576,17 @@ function verifyHeartbeatWindow(row, report, scope, budget) {
   const expectedIncomplete = lastIncomplete?.observedAt === newest?.observedAt ? null : lastIncomplete?.observedAt ?? null;
   const reportedIncomplete = incomplete === null ? null : verifyCoverageReceipt(incomplete, report, rule, scope).observedAt;
   assert.equal(reportedIncomplete, expectedIncomplete, 'Incomplete runtime heartbeat differs from the signed window');
+  if (report.sourceEvidenceVersion === 2) {
+    const anchor = ordered.find(item => item.observedAt < start);
+    const expectedCarryIn = anchor && anchor.coverage !== 'complete' && !receipts.has(start) ? anchor.observedAt : null;
+    const reportedCarryIn = carryIn === null ? null : verifyCoverageReceipt(carryIn, report, rule, scope).observedAt;
+    assert.equal(reportedCarryIn, expectedCarryIn, 'Carry-in coverage differs from the signed heartbeat window');
+  }
   let previousAt = report.since;
   let expectedGap = null;
   for (const { observedAt } of ordered) {
-    if (observedAt >= start && Date.parse(observedAt) - Date.parse(previousAt) > rule.heartbeatSeconds * 1000) {
+    const gapIntersectsWindow = report.sourceEvidenceVersion === 2 ? observedAt > start : observedAt >= start;
+    if (gapIntersectsWindow && Date.parse(observedAt) - Date.parse(previousAt) > rule.heartbeatSeconds * 1000) {
       expectedGap = { previousAt, nextAt: observedAt };
       break;
     }
@@ -587,7 +610,8 @@ export function verifyRuntimeReport(report, scope) {
     assert.ok(validTime(report.since) && report.since <= report.at);
   }
   const includesCoverage = Object.hasOwn(report, 'sourceEvidenceVersion');
-  if (includesCoverage) assert.equal(report.sourceEvidenceVersion, 1, 'Unsupported runtime source evidence version');
+  if (includesCoverage) assert.ok([1, 2].includes(report.sourceEvidenceVersion), 'Unsupported runtime source evidence version');
+  const includesCarryIn = report.sourceEvidenceVersion === 2;
   const includesSignalLatency = Object.hasOwn(report, 'signalEvidenceVersion');
   if (includesSignalLatency) assert.ok(includesCoverage && report.signalEvidenceVersion === 1, 'Unsupported runtime signal evidence version');
   const includesWindow = Object.hasOwn(report, 'windowEvidenceVersion');
@@ -599,6 +623,7 @@ export function verifyRuntimeReport(report, scope) {
   const heartbeatBudget = { remaining: heartbeatByteLimit };
   const windowCoverage = [];
   const heartbeatCoverage = [];
+  const sourceCoverage = [];
   const signalLatency = [];
   const sourceCompromises = [];
   let unmeasuredAnomalies = 0;
@@ -621,7 +646,8 @@ export function verifyRuntimeReport(report, scope) {
     assert.equal(row.failurePercent, known ? counts.failed * 100 / known : null);
     if (includesCoverage) {
       const evidence = row.coverageEvidence;
-      requireShape(evidence, ['latest', 'incomplete', 'gap', ...(includesHeartbeatWindow ? ['heartbeatWindow'] : [])]);
+      requireShape(evidence, ['latest', 'incomplete', 'gap', ...(includesCarryIn ? ['carryIn'] : []),
+        ...(includesHeartbeatWindow ? ['heartbeatWindow'] : [])]);
       assert.ok(bounded(rule.heartbeatSeconds, 30, 3600) && bounded(rule.windowSeconds, rule.heartbeatSeconds, 3600) &&
         bounded(rule.minSamples, 1, 10_000) && bounded(rule.maxFailurePercent, 0, 100));
       const latest = verifyCoverageReceipt(evidence.latest, report, rule, scope);
@@ -630,16 +656,21 @@ export function verifyRuntimeReport(report, scope) {
       if (latest) sourcesWithReceipts++;
       if (incomplete) assert.ok(latest && incomplete.observedAt < latest.observedAt && incomplete.observedAt >= row.start &&
         incomplete.coverage !== 'complete', 'Invalid incomplete coverage receipt');
+      const carryIn = includesCarryIn ? verifyCoverageReceipt(evidence.carryIn, report, rule, scope) : null;
+      if (carryIn) assert.ok(latest && carryIn.observedAt < row.start && carryIn.observedAt <= latest.observedAt &&
+        carryIn.coverage !== 'complete', 'Invalid carry-in runtime heartbeat');
       const gap = evidence.gap;
       if (gap !== null) {
         requireShape(gap, ['previousAt', 'nextAt']);
         assert.ok(latest && validTime(gap.previousAt) && validTime(gap.nextAt) && gap.previousAt >= report.since &&
-          gap.nextAt >= row.start && gap.nextAt <= latest.observedAt &&
+          (includesCarryIn ? gap.nextAt > row.start : gap.nextAt >= row.start) && gap.nextAt <= latest.observedAt &&
           Date.parse(gap.nextAt) - Date.parse(gap.previousAt) > rule.heartbeatSeconds * 1000, 'Invalid runtime heartbeat gap');
       }
-      const touched = incomplete || gap || (latest && latest.observedAt >= row.start && latest.coverage !== 'complete');
+      const touched = carryIn || incomplete || gap || (latest && latest.observedAt >= row.start && latest.coverage !== 'complete');
       assert.equal(row.status, coverageStatus(report.at, deadline, latest?.coverage ?? null,
         Boolean(touched), known, row.failurePercent, rule), 'Runtime coverage status differs from the receipts');
+      if (includesCarryIn) sourceCoverage.push({ source: rule.source, path: rule.path, observer: rule.vantage, status: row.status,
+        carryIn: carryIn ? { at: carryIn.observedAt, coverage: carryIn.coverage, receiptSha256: hash(evidence.carryIn) } : null });
     }
     assert.ok(findings.every(item => bounded(item.count, 1, counts.failed + counts.unknown)));
     assert.equal(findings.reduce((sum, item) => sum + item.count, 0), counts.failed + counts.unknown);
@@ -689,5 +720,6 @@ export function verifyRuntimeReport(report, scope) {
     degraded: report.sources.filter(row => row.status === 'degraded').length, at: report.at, sourceCompromises,
     ...(coordinatorBuild && { coordinatorBuild }),
     ...(includesCoverage && { sourcesWithReceipts }), ...(includesSignalLatency && { signalLatency, unmeasuredAnomalies }),
+    ...(includesCarryIn && { sourceCoverage }),
     ...(includesWindow && { windowCoverage }), ...(includesHeartbeatWindow && { heartbeatCoverage }), ...correlations };
 }

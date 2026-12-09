@@ -6,8 +6,9 @@ import { sha256 } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
-assert.ok(file && flags.every(flag => ['--require-window-replay', '--require-operation-correlation', '--require-heartbeat-replay'].includes(flag)),
-  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay]');
+assert.ok(file && flags.every(flag => ['--require-window-replay', '--require-operation-correlation', '--require-heartbeat-replay',
+  '--require-window-boundaries'].includes(flag)),
+  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -29,6 +30,7 @@ assert.equal(observed.sourceCompromises.length, 1);
 const requireWindowReplay = flags.includes('--require-window-replay');
 const requireOperationCorrelation = flags.includes('--require-operation-correlation');
 const requireHeartbeatReplay = flags.includes('--require-heartbeat-replay');
+const requireWindowBoundaries = flags.includes('--require-window-boundaries');
 if (requireHeartbeatReplay) {
   const { result: outage, report: during } = runtime(payload.outage);
   const { result: resume, report: resumed } = runtime(payload.resumed);
@@ -46,6 +48,41 @@ if (requireHeartbeatReplay) {
   assert.equal(outage.heartbeatCoverage.find(row => row.source === 'tls-east').status, 'receipt-verified');
   const restored = resume.heartbeatCoverage.find(row => row.source === 'tls-east');
   assert.ok(restored.status === 'receipt-verified' && restored.receipts >= 4);
+}
+if (requireWindowBoundaries) {
+  assert.ok(payload.windowBoundaries, 'Missing the signed runtime window boundary fixtures');
+  const { beforeWindowResume, atWindowResume, beforeFutureBatch, afterFutureBatch, earlyBatch } = payload.windowBoundaries;
+  const carried = runtime(beforeWindowResume);
+  const resumed = runtime(atWindowResume);
+  const early = runtime(beforeFutureBatch);
+  const matured = runtime(afterFutureBatch);
+  for (const { report } of [carried, resumed, early, matured]) {
+    for (const field of ['workflow', 'version', 'policy', 'since']) assert.equal(report[field], before[field]);
+  }
+  const tls = report => report.sources.find(row => row.rule.source === 'tls-east');
+  const webhook = report => report.sources.find(row => row.rule.source === 'webhook-east');
+  const coverage = (result, source) => result.sourceCoverage.find(row => row.source === source);
+  const carriedCoverage = coverage(carried.result, 'tls-east');
+  assert.equal(carriedCoverage.status, 'partial');
+  assert.equal(carriedCoverage.carryIn.coverage, 'unavailable');
+  assert.ok(carriedCoverage.carryIn.at < tls(carried.report).start);
+  assert.equal(tls(carried.report).coverageEvidence.gap, null);
+  assert.equal(coverage(resumed.result, 'tls-east').status, 'within-threshold');
+  assert.equal(coverage(resumed.result, 'tls-east').carryIn, null);
+  for (const report of [early, matured]) {
+    assert.equal(report.result.windowCoverage.find(row => row.source === 'webhook-east').status, 'receipt-verified');
+  }
+  assert.deepEqual(webhook(early.report).counts, { passed: 1, failed: 0, unknown: 0 });
+  const { recent, latestAnomaly, windowReceipts, counts } = webhook(matured.report);
+  assert.deepEqual(counts, { passed: 1, failed: 1, unknown: 0 });
+  assert.equal(latestAnomaly.queuedAt, matured.report.at);
+  const sourceBatch = windowReceipts.batches.map(document =>
+    openSignedEnvelope(document, 'workflow-telemetry', scope.trust.evidenceKeys).payload)
+    .find(batch => batch.batchSha256 === earlyBatch.batch);
+  assert.ok(sourceBatch && sourceBatch.observedAt === matured.report.at && earlyBatch.receivedAt === early.report.at &&
+    earlyBatch.receivedAt < sourceBatch.observedAt, 'Early batch evidence does not match both reporting cutoffs');
+  assert.ok(recent.some(row => row.result === 'failed' && row.event.at < early.report.at &&
+    sourceBatch.events.some(event => event.id === row.event.id)), 'Missing the failure held before the source observation cutoff');
 }
 if (requireWindowReplay) {
   assert.equal(anomaly.windowCoverage?.length, 5);
@@ -96,4 +133,5 @@ console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevisio
   sourceCompromiseVerified: true, independentAnomalyVerified: true, workflowHealth: health.status,
   ...(requireWindowReplay && { replayedAnomalySources: anomaly.windowCoverage.length }),
   ...(requireOperationCorrelation && { verifiedOperationLinks: anomaly.operationLinks.length }),
-  ...(requireHeartbeatReplay && { sourceOutageAndResumptionVerified: true }) }));
+  ...(requireHeartbeatReplay && { sourceOutageAndResumptionVerified: true }),
+  ...(requireWindowBoundaries && { carryInOutageVerified: true, futureObservationCutoffVerified: true }) }));

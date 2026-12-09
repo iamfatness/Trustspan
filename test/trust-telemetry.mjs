@@ -34,7 +34,7 @@ const verification = { manifest, mode: 'report', deploymentBinding: null, coordi
 const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
 const db = new DatabaseSync(':memory:');
 const trust = new TrustOperations(db, new Map([[target, scope]]));
-const start = Date.now() - 70_000;
+const start = Date.now() - 240_000;
 const at = offset => new Date(start + offset).toISOString();
 const from = { id: 'entry:checkout', name: 'Customer' };
 const group = { id: 'payments-support', name: 'Payments support' };
@@ -312,15 +312,7 @@ assert.deepEqual(JSON.parse(routed[0].document).recipients, [group.id]);
 await trust.deliver(target, { routes: [{ id: 'ops', group: group.id, type: 'teams', url: 'https://fixture.invalid/teams' }] },
   async (_, options) => { notifications.push(JSON.parse(options.body)); return new Response(null, { status: 204 }); }, start + 30_034);
 assert.ok(notifications.some(item => item.attachments[0].content.body.some(block => block.text.includes('trust-runtime-compromise-reported'))));
-if (process.env.TRUSTSPAN_COMPROMISE_EVIDENCE) {
-  const sourceRevision = process.env.GITHUB_SHA;
-  assert.match(sourceRevision, /^[a-f0-9]{40}$/);
-  const evidence = seal({ schemaVersion: 1, kind: 'runtime-compromise-fixture', evidenceClass: 'fixture', sourceRevision,
-    anomaly: report.evidence, compromise: reported.evidence, health: trust.healthReport(target, workflow.id, start + 30_034),
-    outage: sourceOutage.evidence, resumed: resumed.evidence,
-  }, coordinator.privateKey);
-  writeFileSync(process.env.TRUSTSPAN_COMPROMISE_EVIDENCE, JSON.stringify({ verification, evidence }) + '\n');
-}
+const compromiseHealth = trust.healthReport(target, workflow.id, start + 30_034);
 
 const livePeer = { ...meshEvents.passed, at: at(30_031) };
 ingest('tls', [livePeer], 30_031);
@@ -494,6 +486,7 @@ const sampled = await readTelemetrySource({ type: 'grail', origin: 'https://tena
 });
 assert.equal(sampled.coverage, 'unavailable');
 ingest('artifact', [], 70_000, 'partial');
+ingest('artifact', [], 70_001);
 ingest('artifact', [item('failed during coverage gap', {
   at: at(70_008), outcome: 'failed', reason: 'provenance-rejected',
 })], 70_010);
@@ -546,6 +539,104 @@ const capped = trust.runtimeReport(target, workflow.id, cappedAt, { includeWindo
 const verifiedCapped = verifyTrustExport(capped.evidence, 'trust-runtime-report', scope, new Map(), cappedAt);
 assert.deepEqual(verifiedCapped.heartbeatCoverage.find(row => row.source === 'tls-east'), { source: 'tls-east', status: 'truncated' });
 assert.deepEqual(verifiedCapped.windowCoverage.find(row => row.source === 'tls-east'), { source: 'tls-east', status: 'no-receipts' });
+const boundaryBase = cappedAt - start + 1_000;
+ingest('tls', [], boundaryBase, 'unavailable');
+ingest('tls', [item('TLS result collected after the source resumed', { at: at(boundaryBase + 3_000) })], boundaryBase + 4_000);
+ingest('tls', [], boundaryBase + 24_000);
+ingest('tls', [item('TLS result after restored coverage', { at: at(boundaryBase + 48_000) })], boundaryBase + 48_000);
+const windowReport = offset => trust.runtimeReport(target, workflow.id, start + offset, { includeWindowReceipts: true });
+const replayRuntimeWindow = packet => verifyTrustExport(packet.evidence, 'trust-runtime-report', scope, new Map(), Date.parse(packet.at));
+const coverageRow = (review, source) => review.sourceCoverage.find(item => item.source === source);
+const tlsRow = packet => packet.sources.find(row => row.rule.source === 'tls-east');
+const webhookRow = packet => packet.sources.find(row => row.rule.source === 'webhook-east');
+const beforeWindowResume = windowReport(boundaryBase + 62_000);
+const replayedCarryIn = replayRuntimeWindow(beforeWindowResume);
+const carriedInTls = tlsRow(beforeWindowResume);
+assert.equal(carriedInTls.start, at(boundaryBase + 2_000));
+assert.equal(carriedInTls.coverageEvidence.incomplete, null);
+assert.equal(carriedInTls.coverageEvidence.gap, null);
+assert.deepEqual(coverageRow(replayedCarryIn, 'tls-east'), { source: 'tls-east', path, observer: 'storefront', status: 'partial',
+  carryIn: { at: at(boundaryBase), coverage: 'unavailable', receiptSha256: hash(carriedInTls.coverageEvidence.carryIn) } });
+const atWindowResume = windowReport(boundaryBase + 64_000);
+const replayedBoundary = replayRuntimeWindow(atWindowResume);
+assert.equal(tlsRow(atWindowResume).start, at(boundaryBase + 4_000));
+assert.equal(coverageRow(replayedBoundary, 'tls-east').status, 'within-threshold');
+assert.equal(coverageRow(replayedBoundary, 'tls-east').carryIn, null);
+const omittedCarryIn = openSignedEnvelope(beforeWindowResume.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+const omittedTls = tlsRow(omittedCarryIn);
+omittedTls.coverageEvidence.heartbeatWindow.batches.push(omittedTls.coverageEvidence.carryIn);
+omittedTls.coverageEvidence.carryIn = null;
+omittedTls.status = 'within-threshold';
+assert.throws(() => replayRuntimeWindow({ ...omittedCarryIn, evidence: seal(omittedCarryIn, coordinator.privateKey) }),
+  /Carry-in coverage differs from the signed heartbeat window/);
+
+ingest('webhook', [], boundaryBase);
+ingest('webhook', [], boundaryBase + 20_000);
+ingest('webhook', [], boundaryBase + 45_000);
+ingest('webhook', [item('Webhook pass available at the cutoff', { at: at(boundaryBase + 70_000) })], boundaryBase + 70_000);
+const futureReceipt = boundaryBase + 80_000;
+const futureObservation = boundaryBase + 82_000;
+const failure = item('Webhook result in a heartbeat ahead of the coordinator', {
+  at: at(boundaryBase + 79_500), outcome: 'failed', reason: 'invalid-signature',
+});
+function observeAtCutoff(event, observedAt, receivedAt) {
+  const batch = telemetryBatch(config('webhook'), [event], 'normalized', at(observedAt));
+  return trust.observeTelemetry(target, workflow.id, signTelemetry(batch, adapter.privateKey), start + receivedAt);
+}
+observeAtCutoff(failure, futureObservation, futureReceipt);
+const earlyBatch = db.prepare('SELECT batch, received_at AS receivedAt FROM trust_runtime_batches WHERE scope=? AND workflow=? AND source=? AND observed_at=?')
+  .get(scope.selected.targetSha256, workflow.id, 'webhook-east', at(futureObservation));
+assert.equal(earlyBatch.receivedAt, at(futureReceipt));
+const beforeFutureBatch = windowReport(futureReceipt);
+assert.deepEqual(webhookRow(beforeFutureBatch).counts, { passed: 1, failed: 0, unknown: 0 });
+assert.equal(webhookRow(beforeFutureBatch).status, 'within-threshold');
+assert.ok(!webhookRow(beforeFutureBatch).recent.some(row => row.event.id === failure.id));
+const beforeFutureVerified = replayRuntimeWindow(beforeFutureBatch);
+assert.deepEqual(beforeFutureVerified.windowCoverage.find(row => row.source === 'webhook-east'),
+  { source: 'webhook-east', status: 'receipt-verified', receipts: 1 });
+trust.tick(target, start + futureObservation);
+const afterFutureBatch = windowReport(futureObservation);
+assert.deepEqual(webhookRow(afterFutureBatch).counts, { passed: 1, failed: 1, unknown: 0 });
+assert.equal(webhookRow(afterFutureBatch).status, 'degraded');
+assert.equal(webhookRow(afterFutureBatch).latestAnomaly.queuedAt, at(futureObservation));
+assert.equal(webhookRow(afterFutureBatch).latestAnomaly.measurement, null);
+assert.deepEqual(replayRuntimeWindow(afterFutureBatch).windowCoverage.find(row => row.source === 'webhook-east'),
+  { source: 'webhook-east', status: 'receipt-verified', receipts: 2 });
+
+const repeated = item('Event repeated in an earlier available source receipt', {
+  at: at(boundaryBase + 82_500), outcome: 'failed', reason: 'invalid-signature',
+});
+observeAtCutoff(repeated, boundaryBase + 84_000, boundaryBase + 83_000);
+assert.equal(webhookRow(windowReport(boundaryBase + 83_000)).counts.failed, 1);
+assert.equal(observeAtCutoff(repeated, boundaryBase + 83_500, boundaryBase + 83_500).accepted, 0);
+const overlappingCutoff = windowReport(boundaryBase + 83_500);
+assert.equal(webhookRow(overlappingCutoff).counts.failed, 2);
+assert.ok(replayRuntimeWindow(overlappingCutoff)
+  .windowCoverage.some(row => row.source === 'webhook-east' && row.status === 'receipt-verified'));
+assert.equal(webhookRow(windowReport(boundaryBase + 84_000)).counts.failed, 2);
+assert.equal(webhookRow(windowReport(boundaryBase + 83_000)).counts.failed, 1);
+
+const firstFederationAfterOutage = boundaryBase + 100_000;
+ingest('federation', [item('Federation resumes exactly at the window opening', { at: at(firstFederationAfterOutage) })],
+  firstFederationAfterOutage);
+for (const offset of [20_000, 40_000, 59_000]) ingest('federation', [], firstFederationAfterOutage + offset);
+const reopenedWindow = windowReport(firstFederationAfterOutage + 60_000);
+const reopenedSource = reopenedWindow.sources.find(row => row.rule.source === 'federation-east');
+assert.equal(reopenedSource.start, at(firstFederationAfterOutage));
+assert.equal(reopenedSource.coverageEvidence.gap, null);
+assert.equal(coverageRow(replayRuntimeWindow(reopenedWindow), 'federation-east').status, 'within-threshold');
+
+if (process.env.TRUSTSPAN_COMPROMISE_EVIDENCE) {
+  const sourceRevision = process.env.GITHUB_SHA;
+  assert.match(sourceRevision, /^[a-f0-9]{40}$/);
+  const evidence = seal({ schemaVersion: 1, kind: 'runtime-compromise-fixture', evidenceClass: 'fixture', sourceRevision,
+    anomaly: report.evidence, compromise: reported.evidence, health: compromiseHealth,
+    outage: sourceOutage.evidence, resumed: resumed.evidence,
+    windowBoundaries: { beforeWindowResume: beforeWindowResume.evidence, atWindowResume: atWindowResume.evidence,
+      beforeFutureBatch: beforeFutureBatch.evidence, afterFutureBatch: afterFutureBatch.evidence, earlyBatch },
+  }, coordinator.privateKey);
+  writeFileSync(process.env.TRUSTSPAN_COMPROMISE_EVIDENCE, JSON.stringify({ verification, evidence }) + '\n');
+}
 if (process.env.TRUSTSPAN_RUNTIME_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_RUNTIME_EVIDENCE, JSON.stringify({
   scope: 'Synthetic checkout activity, fixture Grail queries, and isolated Teams receiver',
   verification, anomaly: report.evidence, sourceOutage: sourceOutage.evidence, inventory: cbom, health: inventoryHealth,
