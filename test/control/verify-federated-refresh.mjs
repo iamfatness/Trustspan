@@ -9,8 +9,10 @@ import { verifyApprovedTransitionCoverage } from '../../src/trust-transition-cov
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
-assert.ok(file && flags.every(flag => ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom', '--require-signature-transition'].includes(flag)),
-  'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit [--require-cache-evidence] [--require-signature-impact] [--require-signature-cbom] [--require-signature-transition]');
+const supportedFlags = ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom', '--require-signature-transition',
+  '--require-target-signature-coverage'];
+assert.ok(file && flags.every(flag => supportedFlags.includes(flag)),
+  'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit ' + supportedFlags.map(flag => '[' + flag + ']').join(' '));
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -161,6 +163,41 @@ if (includesSignatureCbom) {
     }
   }
 }
+const targetSignature = fixture.targetSignatureImpact;
+if (flags.includes('--require-target-signature-coverage')) assert.ok(targetSignature, 'Missing target-wide token signature coverage');
+if (targetSignature) {
+  const initial = verifyTrustExport(targetSignature.stale, 'trust-target-graph-impact', scope);
+  const resolved = verifyTrustExport(targetSignature.resolved, 'trust-target-graph-impact', scope);
+  const alternate = verifyTrustExport(targetSignature.alternate, 'trust-graph-impact', scope);
+  for (const review of [initial, resolved]) {
+    assert.equal(review.coverageProtocol, 'token-signature');
+    assert.equal(review.scanned, 2);
+    assert.equal(review.matched, 1);
+    assert.equal(review.truncated, false);
+    assert.equal(review.workflowDependencies[0].workflow, fixture.workflow);
+  }
+  assert.equal(initial.at, stale.at);
+  assert.equal(initial.coverageWorkflows.length, 2);
+  const checkoutGap = initial.coverageWorkflows.find(item => item.workflow === fixture.workflow).gaps[0];
+  assert.equal(checkoutGap.path, affected);
+  assert.equal(checkoutGap.evidenceSha256, hash(failed.decisions[0].evidence));
+  const returns = initial.coverageWorkflows.find(item => item.workflow === 'returns');
+  assert.equal(returns.gaps.length, 1);
+  const [gap] = returns.gaps;
+  assert.equal(gap.path, targetSignature.alternatePath);
+  assert.equal(gap.vantage, targetSignature.alternateObserver);
+  assert.equal(gap.owner.id, 'returns-operations');
+  assert.equal(gap.evidenceSha256, null);
+  assert.deepEqual(resolved.coverageWorkflows, []);
+  assert.ok(alternate.rootAffected && alternate.workflow === returns.workflow && alternate.at === resolved.at);
+  const { graph, input } = signed(targetSignature.alternate, 'trust-graph-impact');
+  assert.equal(graph.nodes.find(node => node.id === input.subject)?.ref, 'token-signature:RS256');
+  assert.ok(graph.edges.some(edge => edge.to === input.subject && edge.sources.some(source =>
+    source.status === 'observed' && source.path === gap.path && source.vantage === gap.vantage)));
+  const original = signed(targetSignature.stale, 'trust-target-graph-impact').coverageRecords[0].graph;
+  assert.equal(graph.version, original.version);
+  assert.deepEqual(graph.tokenSignatureEnrollments, original.tokenSignatureEnrollments);
+}
 const includesSignatureTransition = Boolean(fixture.signatureTransition || fixture.signatureTransitionApproval || fixture.signatureTransitionHealth);
 if (flags.includes('--require-signature-transition')) assert.ok(includesSignatureTransition, 'Missing signed token signature transition');
 if (includesSignatureTransition) {
@@ -182,5 +219,6 @@ console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.
   healthyControlVerified: true, businessRecoveryVerified: true, predecessorRejectionVerified: true,
   ...(includesCacheEvidence && { verifierCacheReceiptsVerified: 2 }),
   ...(includesSignatureImpact && { tokenSignatureImpactVerified: true }),
+  ...(targetSignature && { targetSignatureCoverageVerified: true }),
   ...(includesSignatureCbom && { tokenSignatureCbomVerified: true }),
   ...(includesSignatureTransition && { tokenSignatureTransitionVerified: true }) }));

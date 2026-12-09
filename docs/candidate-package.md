@@ -341,8 +341,10 @@ The candidate install check also exports `trustspan-connected-portfolio` from tw
 
 The signed fixture `federated-verifier-refresh.json` records a checkout blocked when the verifier's key set lacks a valid successor key. Signed observations from the verifier record which public key digests it had cached before the failure and after refresh. An independent checkout stays healthy throughout. Offline review compares the signed CycloneDX inventory with verifier receipts and confirms that only the control reports an observed signature algorithm while the affected verifier is unavailable. The signed transition review measures actual RS256 and ES256 attempts and holds when one cohort misses the approved target. The affected incident closes once the order acknowledgment is signed and the predecessor token is rejected on the same operation.
 
+The target-wide ES256 query also records Unknown coverage for the failed checkout path and an enrolled returns workflow with no verifier receipt. Offline review confirms the returns observer and its support group. After the returns verifier records RS256 for that observer and checkout resumes ES256, the reviewer can verify both resolved gaps and the separate RS256 dependency.
+
 ```sh
-node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
+node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage
 ```
 
 ### Verify the installed HTTPS issuer refresh
