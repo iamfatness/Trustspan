@@ -342,6 +342,27 @@ export class CertificateRenewals {
       schedule, issuerEvidence }, this.trust.scope(target).privateKey);
   }
 
+  advance(target, principal, id, input, now = Date.now()) {
+    assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
+    assert.equal(principal.role, 'operator', 'Operator access is required');
+    assert.match(id, sha256, 'Choose a renewal job');
+    requireShape(input, ['revision']);
+    const scope = this.setup.scope(target);
+    const job = this.#job(scope, id);
+    assert.ok(job && !job.completion, 'Choose the current renewal job to advance');
+    const policy = this.#policy(scope, job.lineage);
+    assert.ok(policy?.fingerprint === job.fingerprint && policy.expiresAt === job.expiresAt,
+      'Choose the current renewal job to advance');
+    assert.equal(policy.owner, principal.id, 'Only the enrolled owner can advance the renewal schedule');
+    assert.equal(policy.revision, input.revision, 'Renewal policy changed. Reload it before saving.');
+    const action = this.#action(target, job);
+    assert.equal(action?.status, 'provider-applied', 'Confirm issuer replacement before advancing the renewal schedule');
+    const { lineage, provider, leadHours, escalationHours, revision } = policy;
+    return this.configure(target, principal, {
+      lineage, provider, leadHours, escalationHours, revision, fingerprint: action.providerResult.fingerprint,
+    }, now);
+  }
+
   async propose(target, principal, id, input, now = Date.now()) {
     assert.ok(this.writable(), 'Restored coordinator is in reconcile-only mode');
     assert.equal(principal.role, 'operator', 'Operator access is required');

@@ -601,6 +601,7 @@ async function handle(req, res) {
         allow(principal, target, 'operator');
         const operation = url.searchParams.get('operation');
         if (operation === 'schedule') return json(res, 200, certificateRenewals.configure(target, principal, input));
+        if (operation === 'advance') return json(res, 200, certificateRenewals.advance(target, principal, url.searchParams.get('id'), input));
         if (operation === 'propose') return json(res, 201, await certificateRenewals.propose(target, principal, url.searchParams.get('id'), input));
         problem(404, 'Unknown certificate renewal operation');
       }

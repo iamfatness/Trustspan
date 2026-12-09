@@ -280,23 +280,23 @@ try {
   await inventory(replacement);
   const successor = { key: file('successor.key'), cert: certificate };
   const progressRoute = 'issuer-renewal?operation=progress&id=' + job.id;
+  const advanceRoute = 'issuer-renewal?operation=advance&id=' + job.id;
   const reviewProgress = async () => {
     const { evidence, review } = await settings(progressRoute + '&format=review');
     assert.deepEqual(review, verifyTrustExport(evidence, 'certificate-renewal-progress', scope));
     return evidence;
   };
-  const advance = { ...scheduleInput, fingerprint: replacement, revision: priorSchedule.revision };
   east.listener.setSecureContext(successor);
   await probe(east, replacement);
   await probe(west, fingerprint);
   const laggingProgress = await reviewProgress();
-  await assert.rejects(settings(schedule, post('operator', advance)), /Verify the renewed leaf/);
+  await assert.rejects(settings(advanceRoute, post('operator', { revision: priorSchedule.revision })), /Verify the renewed leaf/);
 
   west.listener.setSecureContext(successor);
   const pendingOrder = await probe(west, replacement, false);
   const pending = (await settings(action())).evidence;
   const pendingProgress = await reviewProgress();
-  await assert.rejects(settings(schedule, post('operator', advance)), /Verify the renewed leaf/);
+  await assert.rejects(settings(advanceRoute, post('operator', { revision: priorSchedule.revision })), /Verify the renewed leaf/);
   await stopCoordinator();
   origin = await startCoordinator(configuration, database);
   const restoredJobs = (await issuerState()).renewals.jobs.filter(item => item.current);
@@ -307,15 +307,15 @@ try {
   const afterRetry = await vaultSerials();
   assert.deepEqual(afterRetry, afterIssuance);
   const restartProgress = await reviewProgress();
-  await assert.rejects(settings(schedule, post('operator', advance)), /Verify the renewed leaf/);
+  await assert.rejects(settings(advanceRoute, post('operator', { revision: priorSchedule.revision })), /Verify the renewed leaf/);
   await delay(10);
   await acknowledge(west, pendingOrder);
   const narrower = await settings(schedule, post('operator', { ...scheduleInput, maximumReplacementLifetimeHours: 12,
     revision: priorSchedule.revision }));
   assert.equal((await issuerState()).renewals.jobs.find(item => item.current).status, 'replacement-lifetime-exceeded');
   const lifetimeProgress = await reviewProgress();
-  await assert.rejects(settings(schedule, post('operator', { ...advance, maximumReplacementLifetimeHours: 12,
-    revision: narrower.revision })), /exceeds the enrolled replacement lifetime limit/);
+  await assert.rejects(settings(advanceRoute, post('operator', { revision: priorSchedule.revision })), /Renewal policy changed/);
+  await assert.rejects(settings(advanceRoute, post('operator', { revision: narrower.revision })), /exceeds the enrolled replacement lifetime limit/);
   const reviewed = await settings(schedule, post('operator', { ...scheduleInput, revision: narrower.revision }));
   const readyProgress = await reviewProgress();
   assert.equal(verifyTrustExport(readyProgress, 'certificate-renewal-progress', scope).escalation, 'advance-due');
@@ -323,7 +323,13 @@ try {
   while (!received.length && Date.now() < deadline) await delay(100);
   assert.equal(received.length, 1, 'The verified renewal must reach the enrolled support webhook once');
   const reminder = { receiver: receiver.publicKey, acceptance: received[0] };
-  await settings(schedule, post('operator', { ...advance, revision: reviewed.revision }));
+  await settings(advanceRoute, { ...post('reviewer', { revision: reviewed.revision }), status: 403 });
+  const advanced = await settings(advanceRoute, post('operator', { revision: reviewed.revision }));
+  assert.equal(advanced.fingerprint, replacement);
+  for (const field of ['lineage', 'provider', 'leadHours', 'escalationHours', 'maximumReplacementLifetimeHours']) {
+    assert.equal(advanced[field], reviewed[field]);
+  }
+  await assert.rejects(settings(advanceRoute, post('operator', { revision: reviewed.revision })), /Choose the current renewal job/);
   const completion = await settings('issuer-renewal?operation=evidence&id=' + job.id);
   const recoveredHealth = await api(workflowPath + 'health-export');
   const progress = { lagging: laggingProgress, pending: pendingProgress, restarted: restartProgress,
