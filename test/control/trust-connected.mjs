@@ -1786,6 +1786,24 @@ try {
     ...latePathCapture, pendingGraph: disguisedPendingGraph,
   })), /Graph path review differs from signed workflow enrollment/);
   await refreshExtraPartnerPath(false);
+  const captureInput = { origin: base, token: reviewerAccess, enrollment: pilotEnrollment, authorization, preflights: pilotPreflights };
+  unavailableCmdb = true;
+  try {
+    assert.equal((await setup('discover', 'operator', {})).status, 202);
+    await until('ServiceNow failure during the pending order', async () => {
+      const view = await api('');
+      return view.discovery.coverage.status === 'stale' && view.discovery.coverage.reason === 'refresh-failed';
+    });
+    await assert.rejects(capturePilot('pending', captureInput, verifying, { prior: baselineCapture }),
+      /Refresh unverified connector discovery before capturing current pilot ownership/);
+  } finally {
+    unavailableCmdb = false;
+  }
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  await until('current connector snapshot with sampled traces after ServiceNow recovers', async () => {
+    const view = await api('');
+    return view.discovery.coverage.status === 'partial' && view.discovery.coverage.reason === 'sampled';
+  });
   const pendingCaptureFile = join(dir, 'pilot-pending-capture.json');
   const pendingCapture = await runCapture('pending', baselineCaptureFile, '--output', pendingCaptureFile);
   const { pending: waitingForOrder, pendingGraph, pendingIncident } = pendingCapture;
@@ -1796,7 +1814,6 @@ try {
   const { payload: { graph: waitingGraph } } = openSignedEnvelope(pendingGraph, 'trust-graph-impact', [verifying.coordinator]);
   assert.equal(waitingGraph.traceCoverage.reason, 'sampled');
   assert.equal(pendingCapture.enrollmentSha256, hash(pilotEnrollment));
-  const captureInput = { origin: base, token: reviewerAccess, enrollment: pilotEnrollment, authorization, preflights: pilotPreflights };
   const invalidPendingGraphs = [
     [graph => { graph.discoveryHealth.configurationSha256 = hash('different configuration on the same origins'); },
       /Connector discovery configuration changed after the approved baseline/],
@@ -1823,23 +1840,6 @@ try {
       fetcher: () => assert.fail('The saved invalid graph must stop capture before any coordinator request'),
     }), error);
   }
-  unavailableCmdb = true;
-  try {
-    assert.equal((await setup('discover', 'operator', {})).status, 202);
-    await until('ServiceNow failure during the pending order', async () => {
-      const view = await api('');
-      return view.discovery.coverage.status === 'stale' && view.discovery.coverage.reason === 'refresh-failed';
-    });
-    await assert.rejects(capturePilot('pending', captureInput, verifying, { prior: baselineCapture }),
-      /Refresh unverified connector discovery before capturing current pilot ownership/);
-  } finally {
-    unavailableCmdb = false;
-  }
-  assert.equal((await setup('discover', 'operator', {})).status, 202);
-  await until('current connector snapshot with sampled traces after ServiceNow recovers', async () => {
-    const view = await api('');
-    return view.discovery.coverage.status === 'partial' && view.discovery.coverage.reason === 'sampled';
-  });
   const { payload: openIncident } = openSignedEnvelope(pendingIncident, 'trust-incident', [verifying.coordinator]);
   const pendingReview = runPilotCheckpointReview('pending', pendingCaptureFile);
   assert.equal(pendingReview.checkpointSha256, hash(pendingCapture));
