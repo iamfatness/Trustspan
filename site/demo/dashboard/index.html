@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
   <link rel="stylesheet" href="/demo/workspace.css?v=certificate-lifecycle">
-  <script type="module" src="/demo/workspace.mjs?v=partner-order-review"></script>
+  <script type="module" src="/demo/workspace.mjs?v=transition-readiness"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -238,6 +238,25 @@
             </details>
           </div>
           <p><a href="/evidence/negotiated-transition.json">Open the signed TLS fixture</a> · <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/candidate-package.md#verify-negotiated-tls-transition-counts">Verify the fixture offline</a></p>
+        </section>
+        <section class="incident-detail" aria-labelledby="transition-readiness-title">
+          <h2 id="transition-readiness-title">Checkout migration readiness</h2>
+          <p>Review a separate synthetic checkout rehearsal. Both locations reach the approved hybrid TLS adoption target. The rollout still depends on the application confirming the same order.</p>
+          <p id="transition-readiness-status" class="notice" role="status"></p>
+          <div id="transition-readiness-results" hidden>
+            <div class="trust-field">
+              <label for="transition-readiness-checkpoint">Readiness checkpoint</label>
+              <select id="transition-readiness-checkpoint">
+                <option value="failed">Application reports a failed order</option>
+                <option value="pending" selected>Order awaiting acknowledgment</option>
+                <option value="recovered">Application acknowledges the same order</option>
+                <option value="cutoff">Review the earlier observation cutoff</option>
+                <option value="differentOrder">Application acknowledges a different order</option>
+              </select>
+            </div>
+            <dl class="incident-facts" id="transition-readiness-facts" aria-live="polite"></dl>
+          </div>
+          <p><a href="/evidence/tls-transition-order-readiness.json" download>Download signed readiness evidence</a></p>
         </section>
       </section>
       <section id="workspace-integrations" aria-labelledby="workspace-title" hidden>

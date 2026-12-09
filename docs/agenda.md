@@ -76,7 +76,7 @@ The directed-graph fixture verifies forward and reverse impact through a queue a
 
 The Linux checkout drill captures delivery, effective reload, first verified use, and loss of collector readiness. The operator review verifies remaining impact against the signed consumer state and keeps the external partner and its owner visible. The negotiated transition drill verifies 16 signed TLS attempts across two observers, including legacy, successor, hybrid, rejected and inconclusive attempts. [Reload review](candidate-package.md#verify-a-consumer-reload-and-its-remaining-impact) · [Transition drill](candidate-package.md#verify-negotiated-tls-transition-counts)
 
-The public TLS transition view reads the signed fixture and filters its recorded counts by observer. [Compare the observers](https://trustspan.app/demo/dashboard/#transition)
+The public TLS transition view filters negotiated group counts by observer. A separate signed checkout fixture shows why reaching the hybrid adoption target still holds the rollout when a required order fails or awaits acknowledgment. A later review verifies the exact order and preserves the hold at the original cutoff. [Compare adoption and readiness](https://trustspan.app/demo/dashboard/#transition) · [Replay the fixture offline](candidate-package.md#verify-negotiated-tls-transition-counts)
 
 The emergency-rotation fixture connects each target's signed before-and-after cryptographic inventory to the checkout certificate observations used to verify retirement. [Offline rotation evidence](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery)
 
