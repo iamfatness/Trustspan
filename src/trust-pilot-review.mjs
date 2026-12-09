@@ -880,7 +880,8 @@ export function verifyPilotReview(plan, {
       if (partnerProbe.reference === hash(partnerHealthCheck.evidence)) {
         assert.equal(probeReceivedAt, partnerHealthCheck.probeReceivedAt, 'Reverse impact and workflow health disagree on the partner probe receipt time');
       } else {
-        assert.ok(partnerProbe.at > cbomCoverage.healthAt || probeReceivedAt > cbomCoverage.healthAt,
+        // A probe can arrive in the same millisecond after the coordinator signs workflow health.
+        assert.ok(partnerProbe.at > cbomCoverage.healthAt || probeReceivedAt >= cbomCoverage.healthAt,
           'A newer reverse-impact probe was already available at the workflow health checkpoint');
       }
     }
