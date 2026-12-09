@@ -149,6 +149,15 @@ jobs:
               rehearsal/pilot-capture/checkpoints.json "rehearsal/pilot-capture/$stage.json" \
               | jq -e --arg revision "$GITHUB_SHA" '.evidenceClass == "fixture" and .coordinatorBuild.sourceRevision == $revision and .currentOwnershipVerified'
           done
+          for stage in baseline pending; do
+            sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" "verify-$stage" \
+              rehearsal/pilot-capture/routing-checkpoints.json "rehearsal/pilot-capture/routing-$stage.json" \
+              | jq -e '.evidenceClass == "fixture" and .baseline.routingPreflight.status == "matched" and (.baseline.routingPreflight.checks | length) == 3'
+          done
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review-receipt.mjs" verify \
+            rehearsal/pilot-capture/routing-bundle.json rehearsal/pilot-capture/verification.json rehearsal/pilot-capture/routing-review-receipt.json \
+            rehearsal/pilot-capture/reviewer-public.pem --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$GITHUB_SHA" \
+            | jq -e '.review.evidenceClass == "fixture" and .review.routingPreflight.status == "matched" and (.review.routingPreflight.checks | length) == 3'
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" verify-reapproval \
             rehearsal/pilot-capture/checkpoints.json rehearsal/pilot-capture/baseline.json \
             rehearsal/pilot-capture/replacement-checkpoints.json rehearsal/pilot-capture/replacement-baseline.json \
@@ -391,6 +400,12 @@ jobs:
                 for stage in baseline pending; do
                   node src/trust-pilot-capture.mjs "verify-$stage" "/proof/$capture/checkpoints.json" "/proof/$capture/$stage.json"
                 done
+                for stage in baseline pending; do
+                  node src/trust-pilot-capture.mjs "verify-$stage" "/proof/$capture/routing-checkpoints.json" "/proof/$capture/routing-$stage.json"
+                done
+                node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/routing-bundle.json" "/proof/$capture/verification.json" \
+                  "/proof/$capture/routing-review-receipt.json" "/proof/$capture/reviewer-public.pem" \
+                  --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$1"
                 node src/trust-pilot-capture.mjs verify-reapproval "/proof/$capture/checkpoints.json" "/proof/$capture/baseline.json" \
                   "/proof/$capture/replacement-checkpoints.json" "/proof/$capture/replacement-baseline.json"
                 node src/trust-pilot-capture.mjs verify-reapproval \

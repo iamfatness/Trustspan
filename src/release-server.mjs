@@ -37,6 +37,8 @@ import { currentImpactSubjects, impactReport } from './trust-impact.mjs';
 import { inventoryCbom, signCbom, workflowCbomEvidenceKind } from './trust-cbom.mjs';
 import { transitionReport } from './trust-transitions.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
+import { openPilotEnrollment } from './trust-pilot-review.mjs';
+import { signPilotRoutingPreflight } from './trust-pilot-routing.mjs';
 import { cirgAdvisory, RiskRecommendations } from './trust-risk.mjs';
 
 const permissions = {
@@ -726,7 +728,16 @@ async function handle(req, res) {
   if (workflowRoute) {
     const [, target, id, action] = workflowRoute;
     const topologyAction = (id === 'bind-ci' && !action) || action === 'confirm';
-    allow(principal, target, req.method === 'POST' && !topologyAction && principal.role !== 'collector' ? 'operator' : undefined);
+    const routingPreflight = req.method === 'POST' && action === 'pilot-routing-preflight';
+    allow(principal, target, req.method === 'POST' && !topologyAction && !routingPreflight && principal.role !== 'collector' ? 'operator' : undefined);
+    if (routingPreflight) {
+      const scope = trust.scope(target);
+      const document = await body(req);
+      const approval = openPilotEnrollment(document, scope);
+      return json(res, 200, signPilotRoutingPreflight(document, approval, trust.workflow(target, id), {
+        config: setup.effective(target), writable: writable(), scope, coordinatorBuild: trust.coordinatorBuild,
+      }));
+    }
     if (req.method === 'GET' && !id) {
       return json(res, 200, { target, discovery: discovery.status(target), ...trust.view(target) });
     }

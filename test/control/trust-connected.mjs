@@ -1399,12 +1399,15 @@ try {
   const partnerDestination = origin + '/route/partner-on-call?sig=fixture-partner';
   const handoffGroup = ciId('order operations');
   const handoffDestination = origin + '/route/order-operations?sig=fixture-operations';
+  const pilotBackupUrl = origin + '/route/pilot-backup?sig=fixture-backup';
   const partnerConfig = await setup('integrations', 'operator', { revision: integrationState.revision, config: {
     ...directConfig, entry: { id: partnerWorkflowId, name: 'Partner order acknowledgment', entity: '', route: '/partner-orders' },
     serviceNow: { ...directConfig.serviceNow, ciIds: ['order-gateway', 'trading-partner', 'control-partner', 'order-intake'].map(ciId) },
     notifications: [{ id: 'partner-on-call', type: 'webhook', group: partnerOwner, receiptSigner: partnerReceiptSigner },
-      { id: 'order-operations', type: 'webhook', group: handoffGroup, receiptSigner: handoffReceiptSigner }],
-  }, credentials: { 'route:partner-on-call': partnerDestination, 'route:order-operations': handoffDestination } });
+      { id: 'order-operations', type: 'webhook', group: handoffGroup, receiptSigner: handoffReceiptSigner },
+      { id: 'pilot-backup', type: 'webhook', group: '', backup: true }],
+  }, credentials: { 'route:partner-on-call': partnerDestination, 'route:order-operations': handoffDestination,
+    'route:pilot-backup': pilotBackupUrl } });
   assert.equal(partnerConfig.status, 200, await partnerConfig.text());
   const [partnerFrom, partnerTo] = partnerScenario.paths.partner;
   const partnerDraft = (state, source) => {
@@ -1647,6 +1650,46 @@ try {
   assert.deepEqual(JSON.parse(readFileSync(baselineCaptureFile, 'utf8')), baselineCapture);
   if (process.platform !== 'win32') assert.equal(statSync(baselineCaptureFile).mode & 0o777, 0o600);
   const { baseline: baselineHealth, baselineGraph } = baselineCapture;
+
+  const routingDestinations = { ...destinations, backup: {
+    route: 'pilot-backup', type: 'webhook', endpointSha256: incidentDestinationFingerprint(pilotBackupUrl),
+  }, handoff: { group: handoffGroup, destination: {
+    route: 'order-operations', type: 'webhook', endpointSha256: incidentDestinationFingerprint(handoffDestination), receiptSigner: handoffReceiptSigner,
+  } } };
+  const approvedRoutingPlan = { ...pilotPlan, destinations: routingDestinations, requireRoutingPreflight: true };
+  const routingEnrollment = approvePilotEnrollment(approvedRoutingPlan, approver.privateKey, verifying);
+  const routingInput = { origin: base, token: reviewerAccess, enrollment: routingEnrollment, authorization, preflights: pilotPreflights };
+  const routingEndpoint = '/' + partnerWorkflowId + '/pilot-routing-preflight';
+  assert.equal((await request(reviewerAccess, otherRoot + routingEndpoint, routingEnrollment)).status, 403);
+  assert.equal((await request(collectorAccess, root + routingEndpoint, routingEnrollment)).status, 403);
+  const countPilotNotices = () => routedReceipts.filter(item => item.event.workflow === partnerWorkflowId).length;
+  const noticesBeforeRouting = countPilotNotices();
+  const routingBaseline = await capturePilot('baseline', routingInput, verifying);
+  assert.equal(countPilotNotices(), noticesBeforeRouting, 'The routing preflight must not send a notification');
+  assert.ok(routingBaseline.baselineRouting);
+  const { payload: routingPayload } = openSignedEnvelope(routingBaseline.baselineRouting, 'trust-pilot-routing-preflight', [verifying.coordinator]);
+  assert.equal(routingPayload.approvalSha256, hash(routingEnrollment));
+  assert.ok([partnerDestination, pilotBackupUrl, handoffDestination].every(url => !JSON.stringify(routingPayload).includes(url)));
+  const routingReviewConfig = files('routing-checkpoints.json', { ...JSON.parse(readFileSync(reviewConfig, 'utf8')),
+    enrollment: files('routing-enrollment.json', routingEnrollment) });
+  const reviewedRoutingBaseline = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-capture.mjs', 'verify-baseline',
+    routingReviewConfig, files('routing-baseline.json', routingBaseline)], { encoding: 'utf8' }));
+  assert.deepEqual(reviewedRoutingBaseline.baseline.routingPreflight.checks.map(check => [check.role, check.status]),
+    [['primary', 'matched'], ['backup', 'matched'], ['handoff', 'matched']]);
+  const approvalWithWrongRouting = approvePilotEnrollment({ ...approvedRoutingPlan, destinations: {
+    ...routingDestinations,
+    primary: { ...routingDestinations.primary, endpointSha256: hash('other endpoint'), receiptSigner: handoffReceiptSigner },
+    handoff: { ...routingDestinations.handoff, group: ciId('another team'),
+      destination: { ...routingDestinations.handoff.destination, receiptSigner: partnerReceiptSigner } },
+  } }, approver.privateKey, verifying);
+  await assert.rejects(capturePilot('baseline', { ...routingInput, enrollment: approvalWithWrongRouting }, verifying),
+    /Pilot routing preflight held: partner-on-call \(endpoint-fingerprint, receiver-signing-key\).*order-operations \(support-group, receiver-signing-key\)/);
+  const freshApproval = approvePilotEnrollment({ ...approvedRoutingPlan, workflowOwner: ciId('different accountable owner') },
+    approver.privateKey, verifying, Date.parse(openSignedEnvelope(routingEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys).payload.approvedAt));
+  await assert.rejects(capturePilot('pending', { ...routingInput, enrollment: freshApproval }, verifying, {
+    prior: { ...routingBaseline, enrollmentSha256: hash(freshApproval) },
+    fetcher: () => assert.fail('A routing preflight from another approval must fail before any request'),
+  }), /Pilot routing preflight belongs to another signed approval/);
   const baselineReview = runPilotCheckpointReview('baseline', baselineCaptureFile);
   assert.equal(baselineReview.evidenceClass, 'fixture');
   assert.equal(baselineReview.stage, 'baseline');
@@ -1808,6 +1851,12 @@ try {
   const pendingCaptureFile = join(dir, 'pilot-pending-capture.json');
   const pendingCapture = await runCapture('pending', baselineCaptureFile, '--output', pendingCaptureFile);
   const { pending: waitingForOrder, pendingGraph, pendingIncident } = pendingCapture;
+  const routingPending = await capturePilot('pending', routingInput, verifying, { prior: routingBaseline });
+  const { baselineRouting: savedRouting, ...missingRouting } = routingPending;
+  assert.deepEqual(savedRouting, routingBaseline.baselineRouting);
+  await assert.rejects(capturePilot('complete', routingInput, verifying, {
+    prior: missingRouting, fetcher: () => assert.fail('Missing routing must fail before any request'),
+  }), /Supply the signed pilot routing preflight/);
   assert.deepEqual(verifyHealth(waitingForOrder).incident, { id: incidentIdForPartner, open: true });
   assert.equal(verifyHealth(waitingForOrder).status, 'unverified');
   assert.equal(currentCheck(waitingForOrder, partnerPath).decisions[0].status, 'accepted');
@@ -2002,6 +2051,15 @@ try {
   const automatedBundle = await runCapture('complete', pendingCaptureFile, '--output', completedCaptureFile);
   const automatedReview = verifyPilotReviewBundle(automatedBundle, verifying);
   assert.equal(automatedReview.completeBundleVerified, true);
+  const routingBundle = await capturePilot('complete', routingInput, verifying, { prior: routingPending });
+  const completedRoutingReview = verifyPilotReviewBundle(routingBundle, verifying);
+  assert.equal(completedRoutingReview.completeBundleVerified, true);
+  assert.deepEqual(completedRoutingReview.routingPreflight, reviewedRoutingBaseline.baseline.routingPreflight);
+  const { payload: openingRoutingIncident } = openSignedEnvelope(routingBundle.evidence.recovery, 'trust-incident', [verifying.coordinator]);
+  const lateRouting = seal({ ...routingPayload, at: new Date(Date.parse(openingRoutingIncident.events[0].at) + 1).toISOString() },
+    coordinator.privateKey);
+  assert.throws(() => verifyPilotReviewBundle({ ...routingBundle, evidence: { ...routingBundle.evidence, baselineRouting: lateRouting } }, verifying),
+    /Pilot routing preflight is outside the baseline window/);
   assert.equal(automatedReview.evidenceClass, 'fixture');
   assert.equal(automatedReview.pendingOrder.operationSha256, approvedOrder.operationSha256);
   assert.equal(automatedReview.evidenceSha256.pending, hash(waitingForOrder));
@@ -2116,10 +2174,12 @@ try {
     requireReviewedPaths: true, requireDiscoveryCheckpoints: true };
   const reviewReceipt = signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
   const handoffReviewReceipt = signPilotReviewReceipt(handoffBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
+  const routingReviewReceipt = signPilotReviewReceipt(routingBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
   const verifyReceipt = (document, bundle, scope = verifying, reviewerKey = pilotReviewer.publicKey, requirements = receiptRequirements) =>
     verifyPilotReviewReceipt(document, bundle, scope, reviewerKey, requirements);
   assert.deepEqual(verifyReceipt(reviewReceipt, automatedBundle).review, automatedReview);
   assert.deepEqual(verifyReceipt(handoffReviewReceipt, handoffBundle).review, handoffReview);
+  assert.deepEqual(verifyReceipt(routingReviewReceipt, routingBundle).review.routingPreflight, completedRoutingReview.routingPreflight);
   const heldRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null, requireDiscoveryCheckpoints: true };
   const heldReviewReceipt = signPilotReviewReceipt(latePathBundle, verifying, pilotReviewer.privateKey, heldRequirements);
   assert.equal(verifyReceipt(heldReviewReceipt, latePathBundle, verifying, pilotReviewer.publicKey, heldRequirements).review.pathReview.status, 'hold');
@@ -2153,6 +2213,13 @@ try {
     packageFile('approved-handoff-bundle.json', JSON.stringify(handoffBundle) + '\n');
     packageFile('review-receipt.json', JSON.stringify(reviewReceipt) + '\n');
     packageFile('handoff-review-receipt.json', JSON.stringify(handoffReviewReceipt) + '\n');
+    packageFile('routing-review-receipt.json', JSON.stringify(routingReviewReceipt) + '\n');
+    packageFile('routing-bundle.json', JSON.stringify(routingBundle) + '\n');
+    packageFile('routing-enrollment.json', JSON.stringify(routingEnrollment) + '\n');
+    packageFile('routing-checkpoints.json', JSON.stringify({ schemaVersion: 1, verification: 'verification.json',
+      enrollment: 'routing-enrollment.json', authorization: 'authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' }) + '\n');
+    packageFile('routing-baseline.json', JSON.stringify(routingBaseline) + '\n');
+    packageFile('routing-pending.json', JSON.stringify(routingPending) + '\n');
     packageFile('held-review-receipt.json', JSON.stringify(heldReviewReceipt) + '\n');
     packageFile('reviewer-public.pem', pilotReviewer.publicKey);
     packageFile('verification.json', JSON.stringify(verification) + '\n');

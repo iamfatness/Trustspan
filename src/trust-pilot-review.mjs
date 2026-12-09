@@ -18,6 +18,7 @@ import { incidentDestinationFingerprint, validateIncidentDestination } from './t
 import { validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { pathChecks, validateHttpsEndpointPin, validateVantages } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
+import { assertPilotRoutingReady, verifyPilotRoutingPreflight } from './trust-pilot-routing.mjs';
 import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
 
 export function pilotPathCheck(snapshot, pair) {
@@ -358,7 +359,7 @@ function validateEnrollment(enrollment, scope) {
   }
 }
 
-function openPilotEnrollment(document, scope) {
+export function openPilotEnrollment(document, scope) {
   const { signer, payload } = openSignedEnvelope(document, 'trust-pilot-enrollment', scope.trust.approvalKeys);
   requireShape(payload, ['schemaVersion', 'kind', 'enrollment', 'evidenceClass', 'workflowOwner', 'authorizationSha256', 'approvedAt',
     ...(Object.hasOwn(payload, 'preflightSha256') ? ['preflightSha256'] : []),
@@ -372,6 +373,7 @@ function openPilotEnrollment(document, scope) {
     ...(Object.hasOwn(payload, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
     ...(Object.hasOwn(payload, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : []),
     ...(Object.hasOwn(payload, 'requireNoticeSequence') ? ['requireNoticeSequence'] : []),
+    ...(Object.hasOwn(payload, 'requireRoutingPreflight') ? ['requireRoutingPreflight'] : []),
     ...(Object.hasOwn(payload, 'replacesBaselineSha256') ? ['replacesBaselineSha256'] : [])]);
   if (Object.hasOwn(payload, 'replacesBaselineSha256')) {
     assert.match(payload.replacesBaselineSha256, sha256, 'Supply the digest of the previously approved baseline checkpoint');
@@ -381,6 +383,8 @@ function openPilotEnrollment(document, scope) {
   if (Object.hasOwn(payload, 'requireDiscoveryCheckpoints')) assert.equal(payload.requireDiscoveryCheckpoints, true,
     'Connector discovery checkpoints must be required when specified');
   if (Object.hasOwn(payload, 'requireNoticeSequence')) assert.equal(payload.requireNoticeSequence, true, 'Notice sequencing must be required when specified');
+  if (Object.hasOwn(payload, 'requireRoutingPreflight')) assert.ok(payload.requireRoutingPreflight === true && payload.destinations,
+    'Pilot routing preflight requires approved destinations');
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   if (Object.hasOwn(payload, 'partnerRelationship')) {
     const { partnerRelationship } = payload;
@@ -472,6 +476,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
     ...(Object.hasOwn(plan, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : []),
     ...(Object.hasOwn(plan, 'requireNoticeSequence') ? ['requireNoticeSequence'] : []),
+    ...(Object.hasOwn(plan, 'requireRoutingPreflight') ? ['requireRoutingPreflight'] : []),
     ...(Object.hasOwn(plan, 'replacesBaselineSha256') ? ['replacesBaselineSha256'] : [])]);
   if (Object.hasOwn(plan, 'requireCurrentOwnership')) assert.equal(plan.requireCurrentOwnership, true, 'Current ownership must be required when specified');
   if (Object.hasOwn(plan, 'requireReviewedPaths')) assert.equal(plan.requireReviewedPaths, true, 'Path review must be required when specified');
@@ -550,13 +555,14 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
   assertConnectorReadiness(connectorReview);
   const { approver, approvedAt, approvedOrder, authorizationSha256, coordinatorBuild, destinations, evidenceClass, enrollment,
     responseOperators, workflowOwner, requireCurrentOwnership, requireReviewedPaths, requireDiscoveryCheckpoints,
-    requireNoticeSequence, replacesBaselineSha256 } = approval;
+    requireNoticeSequence, requireRoutingPreflight, replacesBaselineSha256 } = approval;
   return { enrollmentVerified: true, evidenceClass, environment: scope.selected.environment, enrollment, workflowOwner,
     approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview,
     ...(destinations && { approvedDestinations: destinations }), ...(approvedOrder && { approvedOrder }),
     ...(responseOperators && { approvedResponseOperators: responseOperators }),
     ...(requireCurrentOwnership && { requireCurrentOwnership }), ...(requireReviewedPaths && { requireReviewedPaths }),
     ...(requireNoticeSequence && { requireNoticeSequence }), ...(requireDiscoveryCheckpoints && { requireDiscoveryCheckpoints }),
+    ...(requireRoutingPreflight && { requireRoutingPreflight }),
     ...(coordinatorBuild && { coordinatorBuild }), ...(replacesBaselineSha256 && { replacesBaselineSha256 }) };
 }
 
@@ -651,7 +657,8 @@ export function verifyPilotPendingIncident(document,
   const handoff = verifyPilotHandoff(metrics, approvedDestinations?.handoff, approvedResponseOperators);
   const openingReceipts = approvedDestinations && pilotDestinationReceipts(incident, approvedDestinations, enrollment.supportGroup).opening;
   if (approvedDestinations) assert.ok(openingReceipts.length, 'An approved destination must accept the opening notice before pending capture');
-  return { incident, openingReceipts, response: {
+  const firstFailureAt = pilotFailureCutoff(incident, metrics, partner);
+  return { incident, openingReceipts, firstFailureAt, response: {
     capturedAt: incident.at, acknowledgedAt: metrics.acknowledgedAt, acknowledgedBy: metrics.acknowledgedBy,
     mitigationRecordedAt: metrics.mitigationRecordedAt, mitigationRecordedBy: metrics.mitigationRecordedBy,
     ...(approvedResponseOperators && { responseOperatorsVerified }),
@@ -659,6 +666,14 @@ export function verifyPilotPendingIncident(document,
     ...(handoff && { handoff }), ...(metrics.noticeSequence && { noticeSequence: metrics.noticeSequence }),
     evidenceSha256: metrics.evidenceSha256,
   } };
+}
+
+function pilotFailureCutoff(incident, metrics, partner) {
+  const opening = incident.events[0];
+  const affected = opening.affected?.find(item => item.path === partner.path && (item.vantage ?? null) === partner.observer);
+  const confirmation = metrics.openingTransportConfirmations?.find(item => item.path === partner.path && item.observer === partner.observer);
+  return [opening.at, affected?.since, pilotPathCheck(incident.checks[0], partner).observedAt, confirmation?.priorObservedAt]
+    .filter(Boolean).sort()[0];
 }
 
 export function assertPilotApprovedDestinations(review) {
@@ -682,7 +697,7 @@ function measureApprovedNotice(event, receipts) {
 
 export function verifyPilotReview(plan, {
   baseline, baselineGraph, pending, pendingIncident, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights,
-  cbomEvidence, consumerImpact, incidentWindow,
+  cbomEvidence, consumerImpact, incidentWindow, baselineRouting,
 }, scope, now = Date.now()) {
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
@@ -692,6 +707,7 @@ export function verifyPilotReview(plan, {
   const requireCurrentOwnership = approval?.requireCurrentOwnership;
   const requireReviewedPaths = approval?.requireReviewedPaths;
   const requireDiscoveryCheckpoints = approval?.requireDiscoveryCheckpoints;
+  if (approval?.requireRoutingPreflight) assert.ok(baselineRouting, 'Supply the signed pilot routing preflight');
   if (live) {
     assertLivePilotInputs(approval, authorization, connectorReview);
     assertConnectorReadiness(connectorReview);
@@ -852,6 +868,9 @@ export function verifyPilotReview(plan, {
   if (enrollment.manualDependency) assert.ok(manual, 'Missing signed operator declaration for the partner dependency');
   if (partnerRelationship && enrollment.manualDependency) assert.ok(manual.at <= initial.at,
     'Declare the partner relationship before the signed baseline');
+  const routingPreflight = baselineRouting && verifyPilotRoutingPreflight(baselineRouting, approval, hash(plan), scope, initial,
+    pilotFailureCutoff(incident, incidentMetrics, paths.partner));
+  if (routingPreflight) assertPilotRoutingReady(routingPreflight);
   if (baselineGraph) {
     const baselineExport = signed(baselineGraph, 'trust-graph-impact');
     verifyExportBuild('baseline-dependencies', baselineExport);
@@ -1042,6 +1061,7 @@ export function verifyPilotReview(plan, {
     ...(recoveryOriginsMatched && pendingOriginsMatched && impactOriginsMatched &&
       (!baselineGraph || dependencyQueries.baseline.connectorOriginsMatched) && { connectorOriginsVerified: true }),
     ...(baselineGraph && { baselineGraphVerified: true }),
+    ...(routingPreflight && { routingPreflight }),
     ...(pendingResponse && { pendingResponseVerified: true, pendingResponse }),
     ...(verifiedNoticeSequence && { noticeSequenceVerified: true, noticeSequence: {
       opening: 1, pendingThrough: pendingNoticeSequence.lastRecorded, recovery: recoveredNoticeSequence.lastRecorded,
@@ -1070,6 +1090,7 @@ export function verifyPilotReview(plan, {
       ...(baselineGraph && { baselineGraph: hash(baselineGraph) }),
       ...(pendingIncident && { pendingIncident: hash(pendingIncident) }),
       ...(pendingGraph && { pendingGraph: hash(pendingGraph) }), ...(reviewedIncidentWindow && { incidentWindow: hash(incidentWindow) }),
+      ...(routingPreflight && { baselineRouting: routingPreflight.receiptSha256 }),
       ...(approval && { enrollment: hash(plan) }),
       ...(cbomCoverage && { cbomInventory: hash(cbomEvidence.inventory), cbomHealth: hash(cbomEvidence.health) }),
       ...(certificateImpact && { consumerImpact: hash(consumerImpact) }) } };
@@ -1096,9 +1117,10 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   assert.ok(preflights.dynatrace && preflights.serviceNow && requiredEvidence.every(field => evidence?.[field]) &&
     evidence.cbomEvidence.inventory && evidence.cbomEvidence.health,
   'Pilot bundle requires both preflights, all snapshots, scoped CBOM, and reverse impact evidence');
-  requireShape(evidence, [...requiredEvidence, ...['incidentWindow', 'baselineGraph', 'pendingIncident'].filter(field => Object.hasOwn(evidence, field))]);
+  requireShape(evidence, [...requiredEvidence, ...['incidentWindow', 'baselineGraph', 'pendingIncident', 'baselineRouting'].filter(field => Object.hasOwn(evidence, field))]);
   if (Object.hasOwn(evidence, 'baselineGraph')) assert.ok(evidence.baselineGraph, 'Supply the signed baseline dependency graph');
   if (Object.hasOwn(evidence, 'pendingIncident')) assert.ok(evidence.pendingIncident, 'Supply the signed pending incident response');
+  if (Object.hasOwn(evidence, 'baselineRouting')) assert.ok(evidence.baselineRouting, 'Supply the signed pilot routing preflight');
   if (!Object.hasOwn(evidence.cbomEvidence, 'kind')) requireShape(evidence.cbomEvidence, ['inventory', 'health']);
   verifyPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
   const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
@@ -1127,6 +1149,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       'require-live-evidence': { type: 'boolean' }, 'require-reviewed-paths': { type: 'boolean' }, cbom: { type: 'string' }, 'cbom-health': { type: 'string' },
       'cbom-evidence': { type: 'string' }, 'baseline-graph': { type: 'string' }, 'require-baseline-graph': { type: 'boolean' },
       'pending-incident': { type: 'string' }, 'require-pending-response': { type: 'boolean' }, 'source-commit': { type: 'string' },
+      'baseline-routing': { type: 'string' },
       'require-notice-sequence': { type: 'boolean' },
       'consumer-impact': { type: 'string' }, 'incident-window': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
     } });
@@ -1142,6 +1165,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const sourceCommit = values['source-commit'];
     const baselineGraphFile = values['baseline-graph'];
     const pendingIncidentFile = values['pending-incident'];
+    const baselineRoutingFile = values['baseline-routing'];
+    assert.ok(baselineRoutingFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle', 'destination-fingerprint'].includes(args[0]),
+      'Supply --baseline-routing with the individual pilot exports');
     assert.ok(!(requireBaselineGraph || requirePendingResponse || requireReviewedPaths || requireNoticeSequence) || args[0] === 'verify-bundle',
       'Use --require-baseline-graph, --require-pending-response, --require-reviewed-paths, or --require-notice-sequence when verifying a pilot bundle');
     if (sourceCommit !== undefined) {
@@ -1240,6 +1266,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const evidence = {
         baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
         ...(baselineGraphFile !== undefined && { baselineGraph: read(baselineGraphFile) }),
+        ...(baselineRoutingFile !== undefined && { baselineRouting: read(baselineRoutingFile) }),
         ...(pendingIncidentFile !== undefined && { pendingIncident: read(pendingIncidentFile) }),
         ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
         ...(incidentWindowFile && { incidentWindow: read(incidentWindowFile) }),
