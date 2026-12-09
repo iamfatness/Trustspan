@@ -644,10 +644,9 @@ export function verifyPilotOrderReceipts(window, check, phase, pendingAt) {
   return { probe, verifier, application };
 }
 
-export function verifyPilotWebhookCheckpoint(document, approval, { check, at, since, outcome }, scope, now = Date.now()) {
+function verifyPilotWebhookReport(document, approval, { at, since }, scope, now) {
   const { enrollment, approvedOrder, webhookRuntimeSource, coordinatorBuild } = approval;
   const { path, observer } = enrollment.paths.partner;
-  assert.ok(document, 'Supply the signed ' + (outcome === 'missing' ? 'pending' : 'recovered') + ' pilot webhook runtime report');
   const replay = verifyTrustExport(document, 'trust-runtime-report', scope, new Map(), now);
   const { payload: report } = openSignedEnvelope(document, 'trust-runtime-report', [scope.coordinator]);
   for (const field of ['workflow', 'version', 'policy']) {
@@ -659,6 +658,21 @@ export function verifyPilotWebhookCheckpoint(document, approval, { check, at, si
   const source = report.sources.find(item => item.rule.source === webhookRuntimeSource);
   assert.ok(source?.rule.profile === 'webhook' && source.rule.path === path && source.rule.vantage === observer,
     'Pilot webhook runtime report is missing the approved source, path or observer');
+  return { report, replay, source };
+}
+
+export function verifyPilotWebhookBaseline(document, approval, baseline, scope, now = Date.now()) {
+  assert.ok(document, 'Supply the signed pilot webhook source baseline');
+  const { report, source } = verifyPilotWebhookReport(document, approval, baseline, scope, now);
+  const { source: id, path, vantage } = source.rule;
+  return { at: report.at, source: id, path, observer: vantage, reportSha256: hash(document) };
+}
+
+export function verifyPilotWebhookCheckpoint(document, approval, { check, at, since, outcome }, scope, now = Date.now()) {
+  const { enrollment, approvedOrder, webhookRuntimeSource } = approval;
+  const { path, observer } = enrollment.paths.partner;
+  assert.ok(document, 'Supply the signed ' + (outcome === 'missing' ? 'pending' : 'recovered') + ' pilot webhook runtime report');
+  const { report, replay, source } = verifyPilotWebhookReport(document, approval, { at, since }, scope, now);
   const decision = check.decisions?.find(item => item.purpose === 'operation' && item.status === 'accepted');
   assert.ok(decision?.decision.profile === 'signed-webhook' && check.operationSha256 === approvedOrder.operationSha256,
     'Pilot webhook runtime requires the accepted verifier decision for the approved order');
@@ -779,7 +793,7 @@ function measureApprovedNotice(event, receipts) {
 
 export function verifyPilotReview(plan, {
   baseline, baselineGraph, pending, pendingIncident, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights,
-  cbomEvidence, consumerImpact, incidentWindow, baselineRouting, pendingWebhookRuntime, recoveredWebhookRuntime,
+  cbomEvidence, consumerImpact, incidentWindow, baselineRouting, baselineWebhookRuntime, pendingWebhookRuntime, recoveredWebhookRuntime,
 }, scope, now = Date.now()) {
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
@@ -1121,9 +1135,12 @@ export function verifyPilotReview(plan, {
     assert.ok(pendingProof.at <= orderReceiptWindow.recovery.application.receivedAt && pendingProof.at < closure.at,
       'Capture the pending webhook runtime before the order acknowledgment and recovery');
     assert.deepEqual(pendingProof.receipt, recoveryProof.receipt, 'Pending and recovered reports disagree on the retained pilot webhook batch receipt');
-    webhookRuntime = { pending: pendingProof, recovered: recoveryProof };
+    const baselineProof = baselineWebhookRuntime !== undefined && verifyPilotWebhookBaseline(baselineWebhookRuntime, approval, initial, scope, now);
+    if (baselineProof) assert.ok(baselineProof.at <= pilotFailureCutoff(incident, incidentMetrics, paths.partner),
+      'Capture the webhook source baseline before the opening failure');
+    webhookRuntime = { ...(baselineProof && { baseline: baselineProof }), pending: pendingProof, recovered: recoveryProof };
   } else {
-    assert.ok(!pendingWebhookRuntime && !recoveredWebhookRuntime, 'Pilot webhook runtime requires an approved source');
+    assert.ok(baselineWebhookRuntime === undefined && !pendingWebhookRuntime && !recoveredWebhookRuntime, 'Pilot webhook runtime requires an approved source');
   }
   const pendingNoticeSequence = pendingResponse?.noticeSequence;
   const recoveredNoticeSequence = incidentMetrics.noticeSequence;
@@ -1225,7 +1242,7 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   assert.ok(preflights.dynatrace && preflights.serviceNow && requiredEvidence.every(field => evidence?.[field]) &&
     evidence.cbomEvidence.inventory && evidence.cbomEvidence.health,
   'Pilot bundle requires both preflights, all snapshots, scoped CBOM, and reverse impact evidence');
-  requireShape(evidence, [...requiredEvidence, ...['incidentWindow', 'baselineGraph', 'pendingIncident', 'baselineRouting', 'pendingWebhookRuntime', 'recoveredWebhookRuntime'].filter(field => Object.hasOwn(evidence, field))]);
+  requireShape(evidence, [...requiredEvidence, ...['incidentWindow', 'baselineGraph', 'pendingIncident', 'baselineRouting', 'baselineWebhookRuntime', 'pendingWebhookRuntime', 'recoveredWebhookRuntime'].filter(field => Object.hasOwn(evidence, field))]);
   if (Object.hasOwn(evidence, 'baselineGraph')) assert.ok(evidence.baselineGraph, 'Supply the signed baseline dependency graph');
   if (Object.hasOwn(evidence, 'pendingIncident')) assert.ok(evidence.pendingIncident, 'Supply the signed pending incident response');
   if (Object.hasOwn(evidence, 'baselineRouting')) assert.ok(evidence.baselineRouting, 'Supply the signed pilot routing preflight');
@@ -1258,7 +1275,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       'cbom-evidence': { type: 'string' }, 'baseline-graph': { type: 'string' }, 'require-baseline-graph': { type: 'boolean' },
       'pending-incident': { type: 'string' }, 'require-pending-response': { type: 'boolean' }, 'source-commit': { type: 'string' },
       'baseline-routing': { type: 'string' },
-      'pending-webhook-runtime': { type: 'string' }, 'recovered-webhook-runtime': { type: 'string' },
+      'baseline-webhook-runtime': { type: 'string' }, 'pending-webhook-runtime': { type: 'string' }, 'recovered-webhook-runtime': { type: 'string' },
       'require-notice-sequence': { type: 'boolean' }, 'require-webhook-runtime': { type: 'boolean' },
       'consumer-impact': { type: 'string' }, 'incident-window': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
     } });
@@ -1276,9 +1293,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const baselineGraphFile = values['baseline-graph'];
     const pendingIncidentFile = values['pending-incident'];
     const baselineRoutingFile = values['baseline-routing'];
+    const baselineWebhookFile = values['baseline-webhook-runtime'];
     const pendingWebhookFile = values['pending-webhook-runtime'];
     const recoveredWebhookFile = values['recovered-webhook-runtime'];
     assert.equal(pendingWebhookFile !== undefined, recoveredWebhookFile !== undefined, 'Supply both pilot webhook runtime checkpoints');
+    assert.ok(baselineWebhookFile === undefined || pendingWebhookFile !== undefined, 'Supply the pending and recovered webhook reports with the baseline');
     assert.ok(pendingWebhookFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle', 'destination-fingerprint'].includes(args[0]),
       'Supply webhook runtime reports with the individual pilot exports');
     assert.ok(baselineRoutingFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle', 'destination-fingerprint'].includes(args[0]),
@@ -1384,6 +1403,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         ...(baselineGraphFile !== undefined && { baselineGraph: read(baselineGraphFile) }),
         ...(baselineRoutingFile !== undefined && { baselineRouting: read(baselineRoutingFile) }),
         ...(pendingIncidentFile !== undefined && { pendingIncident: read(pendingIncidentFile) }),
+        ...(baselineWebhookFile !== undefined && { baselineWebhookRuntime: read(baselineWebhookFile) }),
         ...(pendingWebhookFile !== undefined && { pendingWebhookRuntime: read(pendingWebhookFile), recoveredWebhookRuntime: read(recoveredWebhookFile) }),
         ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
         ...(incidentWindowFile && { incidentWindow: read(incidentWindowFile) }),

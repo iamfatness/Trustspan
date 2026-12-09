@@ -1693,7 +1693,17 @@ try {
   if (process.platform !== 'win32') assert.equal(statSync(baselineCaptureFile).mode & 0o777, 0o600);
   const { baseline: baselineHealth, baselineGraph } = baselineCapture;
   const webhookBaselineFile = join(dir, 'webhook-pilot-baseline.json');
-  await runWebhookCapture('baseline', '--output', webhookBaselineFile);
+  const webhookBaseline = await runWebhookCapture('baseline', '--output', webhookBaselineFile);
+  const webhookSourceReview = JSON.parse(execFileSync(process.execPath,
+    ['src/trust-pilot-capture.mjs', 'verify-baseline', webhookConfig, webhookBaselineFile], { encoding: 'utf8' }));
+  assert.equal(webhookSourceReview.baseline.webhookRuntime.source, 'partner-events');
+  assert.equal(webhookSourceReview.baseline.webhookRuntime.path, enrollment.paths.partner.path);
+  assert.equal(webhookSourceReview.baseline.webhookRuntime.observer, enrollment.paths.partner.observer);
+  const missingSource = approvePilotEnrollment({ ...webhookPlan, webhookRuntimeSource: 'missing-webhook-source' },
+    approver.privateKey, verifying);
+  const missingSourceConfig = files('webhook-missing-source-config.json', { ...JSON.parse(readFileSync(webhookConfig, 'utf8')),
+    enrollment: files('webhook-missing-source-enrollment.json', missingSource) });
+  await assert.rejects(captureWith(missingSourceConfig)('baseline'), /missing the approved source, path or observer/);
 
   const routingDestinations = { ...destinations, backup: {
     route: 'pilot-backup', type: 'webhook', endpointSha256: incidentDestinationFingerprint(pilotBackupUrl),
@@ -2119,6 +2129,11 @@ try {
   const webhookBundle = await runWebhookCapture('complete', webhookRecoveryFile, '--output', join(dir, 'webhook-pilot-bundle.json'));
   const webhookReview = verifyPilotReviewBundle(webhookBundle, verifying);
   assert.deepEqual(webhookBundle.evidence.recoveredWebhookRuntime, webhookRecovered.recoveredWebhookRuntime);
+  assert.deepEqual(webhookBundle.evidence.baselineWebhookRuntime, webhookBaseline.baselineWebhookRuntime);
+  assert.deepEqual(webhookReview.webhookRuntime.baseline, webhookSourceReview.baseline.webhookRuntime);
+  assert.throws(() => verifyPilotReviewBundle({ ...webhookBundle, evidence: { ...webhookBundle.evidence,
+    baselineWebhookRuntime: webhookBundle.evidence.pendingWebhookRuntime } }, verifying),
+  /Capture the webhook source baseline before the opening failure/);
   assert.equal(webhookReview.webhookRuntime.pending.receipt.eventSha256, pendingRuntimeOperation.eventSha256);
   assert.deepEqual(webhookReview.webhookRuntime.pending.receipt, webhookReview.webhookRuntime.recovered.receipt);
   assert.equal(webhookReview.webhookRuntime.recovered.outcome, 'passed');
