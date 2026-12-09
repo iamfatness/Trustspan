@@ -113,6 +113,28 @@ export function consumerOutcome(row, health, context, scope, { requireReceiptTim
     ...(outcome.status === 'failed' && { reason: 'The signed application outcome failed under the replacement' }) };
 }
 
+export function consumerStageIntervals({ issuedAt, distributedAt, loadedAt, exercisedAt }) {
+  const elapsed = (start, end) => start && end && start <= end ? Date.parse(end) - Date.parse(start) : null;
+  return {
+    distributionMs: elapsed(issuedAt, distributedAt),
+    reloadMs: elapsed(distributedAt, loadedAt),
+    firstUseMs: elapsed(loadedAt, exercisedAt),
+  };
+}
+
+export function reviewCurrentConsumer(row, health, context, scope) {
+  const observedAt = stage => row.stages[stage].status === 'observed' ? row.stages[stage].event.stateAt : null;
+  const timing = consumerStageIntervals({
+    issuedAt: observedAt('issued'), distributedAt: observedAt('distributed'),
+    loadedAt: observedAt('loaded'), exercisedAt: observedAt('exercised'),
+  });
+  if (!health.requiredOutcomes?.[row.rule.path]) return { timing };
+  const applicationOutcome = row.status === 'ready' ?
+    consumerOutcome(row, health, context, scope, { requireReceiptTiming: true }) :
+    { status: 'unverified', reason: 'Awaiting current issuance, distribution, load, and use evidence' };
+  return { timing, applicationOutcome };
+}
+
 export function consumerOutcomeBlocker(proof, scope, { receiptOnly = false } = {}) {
   for (const row of proof.consumerProof ?? []) {
     if (row.status !== 'ready') continue;
