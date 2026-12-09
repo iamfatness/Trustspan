@@ -55,9 +55,11 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (values.snapshot) {
     const { external, payload } = openFixture(fixture);
     const report = payload.reports.find(item => item.target === 'external').report;
-    const recovery = await verifyMonitoringRestoreRecoverySnapshot(report, payload.incidentBeforeRestore, payload.incident, external, values.snapshot);
-    const { snapshotVerified, snapshotBytes, archivedIncidentEvents, archivedIncidentActions } = recovery;
-    Object.assign(result, { snapshotVerified, snapshotBytes, archivedIncidentEvents, archivedIncidentActions });
+    const recovery = await verifyMonitoringRestoreRecoverySnapshot(report, payload.incidentBeforeRestore, payload.incident,
+      external, values.snapshot, undefined, payload.snapshot.capture);
+    const { snapshotVerified, snapshotBytes, archivedIncidentEvents, archivedIncidentActions, backupCapture } = recovery;
+    Object.assign(result, { snapshotVerified, snapshotBytes, archivedIncidentEvents, archivedIncidentActions,
+      ...(backupCapture && { backupCapture }) });
   }
   console.log(JSON.stringify(result));
 }

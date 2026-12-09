@@ -176,7 +176,7 @@ async function verifyMonitoringRestore() {
   } finally {
     reportStore.close();
   }
-  const snapshot = await snapshotDatabase(databasePath, snapshotPath);
+  const snapshot = await snapshotDatabase(databasePath, snapshotPath, monitorTargets.get('external'));
   assert.equal(snapshot.releases, 0);
   const archiveDirectory = mkdtempSync(join(root, 'monitoring-archive-'));
   const archived = JSON.parse(execFileSync(process.execPath, [
@@ -335,6 +335,21 @@ async function verifyMonitoringRestore() {
     assert.equal(archiveRecovery.snapshotBytes, archived.bytes);
     assert.equal(archiveRecovery.archivedIncidentEvents, original.events.length);
     assert.equal(archiveRecovery.archivedIncidentActions, original.actions.length);
+    const capturePath = join(root, 'monitor-archive-capture.json');
+    writeFileSync(capturePath, JSON.stringify(snapshot.capture));
+    const archiveWithCapture = cli('verify-monitoring-recovery', [...recoveryArgs, '--snapshot', archived.path, '--capture', capturePath]);
+    assert.equal(archiveWithCapture.backupCapture.captureToRestoreMs,
+      Date.parse(archiveRecovery.restoredAt) - Date.parse(archiveWithCapture.backupCapture.completedAt));
+    assert.equal(archiveWithCapture.backupCapture.captureToRecoveryMs,
+      Date.parse(archiveRecovery.recoveredAt) - Date.parse(archiveWithCapture.backupCapture.completedAt));
+    assert.throws(() => cli('verify-monitoring-recovery', [...recoveryArgs, '--capture', capturePath]),
+      /Supply the archived snapshot with its signed capture/);
+    const originalCapture = openSignedEnvelope(snapshot.capture, 'trust-backup-capture', [externalScope.coordinator]).payload;
+    const lateCaptureAt = new Date(Date.parse(archiveRecovery.restoredAt) + 1).toISOString();
+    writeFileSync(capturePath, JSON.stringify(seal({ ...originalCapture, startedAt: lateCaptureAt, completedAt: lateCaptureAt },
+      externalScope.privateKey)));
+    assert.throws(() => cli('verify-monitoring-recovery', [...recoveryArgs, '--snapshot', archived.path, '--capture', capturePath]),
+      /Backup capture must complete before the restore hold begins/);
     assert.throws(() => cli('verify-monitoring-recovery', [...recoveryArgs, '--snapshot', standbyPath]),
       /Snapshot digest differs from the recorded backup/);
     const earlier = openSignedEnvelope(incidentExport, 'trust-incident', [externalScope.coordinator]).payload;
@@ -359,7 +374,8 @@ async function verifyMonitoringRestore() {
       assert.match(fixtureRevision ?? '', /^[a-f0-9]{40}$/);
       const payload = {
         schemaVersion: 1, kind: 'monitoring-archive-fixture', evidenceClass: 'fixture', sourceRevision: fixtureRevision,
-        snapshot: { sha256: archived.sha256, bytes: archived.bytes }, reports, incident: incidentExport, incidentBeforeRestore,
+        snapshot: { sha256: archived.sha256, bytes: archived.bytes, capture: snapshot.capture }, reports,
+        incident: incidentExport, incidentBeforeRestore,
       };
       const roster = [...monitorTargets.values()].map(item => item.verification);
       writeFileSync(fixtureOutput, JSON.stringify({ verification: roster, evidence: seal(payload, coordinator.privateKey) }) + '\n',
@@ -477,7 +493,7 @@ try {
   }]);
   graph.observe(targetId, workflow.id, complete, monitoringAt + 1);
   const earlierBackup = join(root, 'earlier-evidence.sqlite');
-  const earlierProof = await snapshotDatabase(database, earlierBackup);
+  const { capture: earlierCapture, ...earlierProof } = await snapshotDatabase(database, earlierBackup, targets.get(targetId));
   const partial = signSnapshot(runtime, monitoringAt + 3, 'partial', []);
   const unavailable = signSnapshot(secondary, monitoringAt + 3, 'unavailable', []);
   graph.observe(targetId, workflow.id, partial, monitoringAt + 3);
@@ -579,7 +595,8 @@ try {
   const settled = join(root, 'settled.sqlite');
   const restoredFile = join(root, 'restored.sqlite');
   const primaryLease = store.db.prepare('SELECT next_attempt FROM trust_notifications WHERE sent_at IS NULL').get().next_attempt;
-  const settledProof = await snapshotDatabase(database, settled);
+  const { capture: laterCapture, ...settledProof } = JSON.parse(execFileSync(process.execPath, ['src/backup.mjs', 'snapshot',
+    '--database', database, '--output', settled, '--config', configPath, '--target', targetId], { encoding: 'utf8' }));
   const before = new Date(monitoringAt + 3).toISOString();
   const cli = ['src/trust-retention.mjs'];
   const result = execFileSync(process.execPath, [...cli, 'profile', '--config', configPath, '--target', targetId,
@@ -665,12 +682,36 @@ try {
   assert.equal(checkoutComparison.later.workflowRevision, workflow.version);
   assert.equal(checkoutComparison.snapshotsVerified, true);
   assert.equal(checkoutComparison.countsDelta['workflow-checks'].all.records, 2);
+  const earlierCapturePath = join(root, 'earlier-capture.json');
+  const laterCapturePath = join(root, 'later-capture.json');
+  writeFileSync(earlierCapturePath, JSON.stringify(earlierCapture));
+  writeFileSync(laterCapturePath, JSON.stringify(laterCapture));
+  const verifiedCapture = JSON.parse(execFileSync(process.execPath, ['src/backup.mjs', 'verify-capture',
+    '--snapshot', settled, '--capture', laterCapturePath, '--verification', verificationPath], { encoding: 'utf8' }));
+  assert.equal(verifiedCapture.snapshotSha256, settledProof.sha256);
+  assert.equal(verifiedCapture.snapshotBytes, settledProof.bytes);
+  assert.equal(verifiedCapture.snapshotVerified, true);
+  const compareCaptures = (earlier, later, earlierSnapshot, laterSnapshot, firstCapture, secondCapture) => execFileSync(process.execPath,
+    [...cli, 'compare', '--earlier', earlier, '--later', later, '--verification', verificationPath,
+      '--earlier-snapshot', earlierSnapshot, '--later-snapshot', laterSnapshot,
+      '--earlier-capture', firstCapture, '--later-capture', secondCapture], { encoding: 'utf8' });
+  const timedComparison = JSON.parse(compareCaptures(earlierWorkflowPath, laterWorkflowPath,
+    earlierBackup, settled, earlierCapturePath, laterCapturePath));
+  const { captureWindow, ...untimedComparison } = timedComparison;
+  assert.deepEqual(untimedComparison, checkoutComparison);
+  assert.ok(captureWindow.elapsedMs > 0 && captureWindow.earlier.completedAt <= captureWindow.later.startedAt);
+  assert.equal(captureWindow.later.completedAt, verifiedCapture.completedAt);
+  assert.throws(() => compareCaptures(earlierWorkflowPath, laterWorkflowPath, earlierBackup, settled, laterCapturePath, earlierCapturePath),
+    /Backup capture differs from the verified footprint snapshot/);
+  assert.throws(() => compareCaptures(laterWorkflowPath, earlierWorkflowPath, settled, earlierBackup, laterCapturePath, earlierCapturePath),
+    /Backup captures must be in order without overlap/);
   const footprintEvidence = process.env.TRUSTSPAN_FOOTPRINT_EVIDENCE;
   if (footprintEvidence) {
     mkdirSync(footprintEvidence, { recursive: true });
     for (const [name, file] of Object.entries({ 'earlier.sqlite': earlierBackup, 'later.sqlite': settled,
       'earlier-footprint.json': earlierPath, 'later-footprint.json': laterPath, 'verification.json': verificationPath,
-      'earlier-checkout.json': earlierWorkflowPath, 'later-checkout.json': laterWorkflowPath })) {
+      'earlier-checkout.json': earlierWorkflowPath, 'later-checkout.json': laterWorkflowPath,
+      'earlier-capture.json': earlierCapturePath, 'later-capture.json': laterCapturePath })) {
       copyFileSync(file, join(footprintEvidence, name));
     }
   }

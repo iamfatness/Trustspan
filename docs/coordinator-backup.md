@@ -11,6 +11,19 @@ node src/restore.mjs status --config config.json --database restored.sqlite
 
 Keep the emitted snapshot SHA-256, deployment enrollment and signer recovery materials in their independent operator channels. A restored database has a durable reconciliation hold. The coordinator can show signed histories and serve verification exports while the hold is active. New proposals, approvals, dispatch and retries wait for reconciliation. Stop the previous writer before starting service from a restored database.
 
+### Sign the backup capture window
+
+Add `--config` and `--target` when you need a signed capture window for retention or recovery measurements. The snapshot command includes a `capture` envelope with the enrolled target, snapshot digest and byte count, and the start and completion times of capture and validation.
+
+```sh
+node src/backup.mjs snapshot --database release.sqlite --output release-backup.sqlite \
+  --config config.json --target checkout > backup-result.json
+jq -e '.capture' backup-result.json > capture.json
+node src/backup.mjs verify-capture --snapshot release-backup.sqlite --capture capture.json --verification verification.json
+```
+
+Keep the capture alongside the archived snapshot. A reviewer verifies the original bytes and both times using the verification configuration obtained through the target enrollment. [M5 acceptance](trust-observability-plan.md#delivery-sequence)
+
 ### Archive a snapshot on customer-managed storage
 
 Mount a protected archive directory on a customer-managed filesystem that supports hard links. Publish the verified snapshot under its SHA-256 digest and keep that digest in your independent backup record.
@@ -90,7 +103,7 @@ node src/trust-retention.mjs compare --earlier earlier-footprint.json \
   --earlier-snapshot earlier.sqlite --later-snapshot later.sqlite
 ```
 
-A comparison with both snapshots verifies the two profiles against the underlying backups and reports the whole-file `snapshotBytesDelta` alongside the target-scoped payload change. A missing table or a category absent from an archived profile yields a null comparison for that category. The combined payload byte change is null when the profile versions or table availability differ. Different cutoffs still allow total counts to be compared, with the older-record comparison left null. Use the backup capture times and restore timings from the pilot when sizing capacity. Profile timestamps record when reports were generated.
+A comparison with both snapshots verifies the two profiles against the underlying backups and reports the whole-file `snapshotBytesDelta` alongside the target-scoped payload change. A missing table or a category absent from an archived profile yields a null comparison for that category. The combined payload byte change is null when the profile versions or table availability differ. Different cutoffs still allow total counts to be compared, with the older-record comparison left null. Use the backup capture times and restore timings from the pilot when sizing capacity. Profile timestamps record when reports were generated. Include `--earlier-capture earlier-capture.json --later-capture later-capture.json` with both snapshots to verify their capture order and see `captureWindow.elapsedMs` between capture completions. Repeat measurements on the intended infrastructure before choosing a capacity target. [Enterprise qualification](must-have-features.md#p2--enterprise-qualification-and-scale)
 
 To reproduce the synthetic backup comparison from the candidate, run `test/release-backup.mjs` with `TRUSTSPAN_FOOTPRINT_EVIDENCE` set to an output directory. The fixture saves both backups, the target and checkout profiles, and their public verification configuration.
 
@@ -125,7 +138,7 @@ node src/restore.mjs verify-monitoring-recovery --evidence restore-report.json \
   --incident-after recovered-incident.json
 ```
 
-The verifier checks that the same incident history, signed checkpoints and responder actions carried over. The incident must keep the same workflow revision and policy across the two exports. If the canary uses that workflow, its revision and policy must also match. The canary can use a separate standalone workflow on the same target. The final checkpoint must include post-reconciliation observations for each affected path or observer, including any enrolled application outcome and verifier decision. The output records both reconciliation time and time from reconciliation to verified recovery, along with the count of affected paths and observers backed by signed application outcomes. Add `--snapshot release-backup.sqlite` to verify the exact archived file read-only. The reviewer checks that it held the incident open and that its recorded events, checkpoints, and responder actions survived the restore. [M4 and M5 acceptance](trust-observability-plan.md#delivery-sequence)
+The verifier checks that the same incident history, signed checkpoints and responder actions carried over. The incident must keep the same workflow revision and policy across the two exports. If the canary uses that workflow, its revision and policy must also match. The canary can use a separate standalone workflow on the same target. The final checkpoint must include post-reconciliation observations for each affected path or observer, including any enrolled application outcome and verifier decision. The output records both reconciliation time and time from reconciliation to verified recovery, along with the count of affected paths and observers backed by signed application outcomes. Add `--snapshot release-backup.sqlite` to verify the exact archived file read-only. The reviewer checks that it held the incident open and that its recorded events, checkpoints, and responder actions survived the restore. With the snapshot, add `--capture capture.json` to measure elapsed time from signed backup completion to the restore hold and to verified recovery. [M4 and M5 acceptance](trust-observability-plan.md#delivery-sequence)
 
 For a multi-target restore, export the full report set. The reviewer prepares `expected-targets.json` as a trusted JSON array containing the verification configuration for every expected monitoring target. The offline check requires one valid report per target and verifies that all reports refer to the same snapshot, hold, and reconciliation time.
 
