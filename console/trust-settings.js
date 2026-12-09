@@ -777,9 +777,14 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       showScope();
       const url = field(panel, 'Webhook URL', { type: 'password', optional: true,
         hint: view.credentials.includes('route:' + id) ? 'Stored. Leave blank to keep it.' : 'Use the URL supplied by the destination.' });
+      const receiptSigner = field(panel, 'Receiver signing key ID', { value: current.receiptSigner ?? '', optional: true,
+        hint: 'Use an enrolled evidence key ID to require signed incident receipts from this webhook.' });
+      const showReceiptSigner = () => { receiptSigner.closest('label').hidden = type.value !== 'webhook'; };
+      type.addEventListener('change', showReceiptSigner);
+      showReceiptSigner();
       const remove = node(panel, 'button', 'Remove destination', 'plain');
       remove.type = 'button';
-      const row = { id, type, backup, group, url };
+      const row = { id, type, backup, group, url, receiptSigner };
       rows.push(row);
       remove.addEventListener('click', () => {
         rows.splice(rows.indexOf(row), 1);
@@ -805,7 +810,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           relationshipDepth: Number(depth.value), relationshipTypeIds: split(relationship.value.toLowerCase()),
           fields: Object.fromEntries(Object.entries(ownership).map(([key, input]) => [key, input.value.trim()])) },
         notifications: rows.map(row => ({ id: row.id, type: row.type.value,
-          group: row.backup.checked ? '' : row.group.value.trim().toLowerCase(), ...(row.backup.checked && { backup: true }) })),
+          group: row.backup.checked ? '' : row.group.value.trim().toLowerCase(), ...(row.backup.checked && { backup: true }),
+          ...(row.type.value === 'webhook' && row.receiptSigner.value.trim() && { receiptSigner: row.receiptSigner.value.trim() }) })),
       } });
       await refreshDiscovery();
     });

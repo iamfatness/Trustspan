@@ -259,9 +259,9 @@ function openPilotEnrollment(document, scope) {
     const { destinations } = payload;
     const hasBackup = Object.hasOwn(destinations ?? {}, 'backup');
     requireShape(destinations, ['primary', ...(hasBackup ? ['backup'] : [])]);
-    validateIncidentDestination(destinations.primary);
+    validateIncidentDestination(destinations.primary, scope);
     if (hasBackup) {
-      validateIncidentDestination(destinations.backup);
+      validateIncidentDestination(destinations.backup, scope);
       assert.notEqual(destinations.primary.endpointSha256, destinations.backup.endpointSha256, 'Choose a separate backup endpoint');
     }
   }
@@ -385,7 +385,8 @@ export function pilotDestinationReceipts(incident, destinations, group) {
     return (delivery.acceptedDestinations ?? []).filter(receipt => {
       const expected = receipt.backup ? destinations.backup : destinations.primary;
       return expected && receipt.group === (receipt.backup ? null : group) &&
-        ['route', 'type', 'endpointSha256'].every(field => receipt[field] === expected[field]);
+        ['route', 'type', 'endpointSha256'].every(field => receipt[field] === expected[field]) &&
+        (!expected.receiptSigner || (receipt.receiptSigner === expected.receiptSigner && receipt.receiverReceipt));
     });
   };
   return { opening: matched('trust-incident-opened', incident.events[0]),

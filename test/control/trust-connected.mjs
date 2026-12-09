@@ -47,6 +47,8 @@ const telemetrySigner = key();
 const graphSourceSigner = key();
 const grantIssuer = key();
 const approver = key();
+const partnerReceiver = key();
+const partnerReceiptSigner = evidenceKeyId(partnerReceiver.publicKey);
 const access = randomBytes(32).toString('hex');
 const adminAccess = randomBytes(32).toString('hex');
 const reviewerAccess = randomBytes(32).toString('hex');
@@ -58,7 +60,7 @@ const selected = target(manifest);
 const verification = { manifest, mode: 'report', deploymentBinding: null, coordinatorKey: coordinator.publicKey,
   trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: selected.targetSha256,
     evidenceKeys: [observer.publicKey, internalObserver.publicKey, application.publicKey, verifier.publicKey, telemetrySigner.publicKey,
-      graphSourceSigner.publicKey],
+      graphSourceSigner.publicKey, partnerReceiver.publicKey],
     approvalKeys: [approver.publicKey],
     maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
 const otherCoordinator = key();
@@ -270,7 +272,18 @@ try {
       if (url.pathname.startsWith('/route/')) {
         assert.equal(req.method, 'POST');
         assert.match(req.headers['idempotency-key'], /^[a-f0-9]{64}$/);
-        routedReceipts.push({ route: url.pathname.slice('/route/'.length), event: JSON.parse(await body(req)) });
+        const route = url.pathname.slice('/route/'.length);
+        const event = JSON.parse(await body(req));
+        routedReceipts.push({ route, event });
+        if (route === 'partner-on-call' && ['trust-incident-opened', 'trust-incident-recovered'].includes(event.kind)) {
+          const context = JSON.parse(Buffer.from(req.headers['x-trustspan-receipt-context'], 'base64url').toString());
+          const { incidentUrl, ...notice } = event;
+          assert.deepEqual(context, { schemaVersion: 1, kind: 'trust-webhook-acceptance', targetSha256: selected.targetSha256,
+            notificationSha256: hash(notice), deliveryId: req.headers['idempotency-key'],
+            endpointSha256: incidentDestinationFingerprint(new URL(req.url, origin)) });
+          const receipt = seal({ ...context, receivedAt: new Date().toISOString() }, partnerReceiver.privateKey);
+          return res.writeHead(204, { 'x-trustspan-receipt': Buffer.from(JSON.stringify(receipt)).toString('base64url') }).end();
+        }
         return res.writeHead(rejectPaymentsNotice && url.pathname === '/route/payments-on-call' ? 503 : 204).end();
       }
       if (url.pathname === '/teams') {
@@ -1287,11 +1300,11 @@ try {
 
   const integrationState = await (await setup('integrations', 'operator')).json();
   const partnerOwner = ciId(partnerScenario.supportGroup);
-  const partnerDestination = origin + '/teams?sig=fixture-partner';
+  const partnerDestination = origin + '/route/partner-on-call?sig=fixture-partner';
   const partnerConfig = await setup('integrations', 'operator', { revision: integrationState.revision, config: {
     ...directConfig, entry: { id: partnerWorkflowId, name: 'Partner order acknowledgment', entity: '', route: '/partner-orders' },
     serviceNow: { ...directConfig.serviceNow, ciIds: ['order-gateway', 'trading-partner', 'control-partner', 'order-intake'].map(ciId) },
-    notifications: [{ id: 'partner-on-call', type: 'teams', group: partnerOwner }],
+    notifications: [{ id: 'partner-on-call', type: 'webhook', group: partnerOwner, receiptSigner: partnerReceiptSigner }],
   }, credentials: { 'route:partner-on-call': partnerDestination } });
   assert.equal(partnerConfig.status, 200, await partnerConfig.text());
   const [partnerFrom, partnerTo] = partnerScenario.paths.partner;
@@ -1354,7 +1367,7 @@ try {
   const partnerPolicy = hash(partnerScenario.policyId);
   const { endpointSha256 } = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review.mjs', 'destination-fingerprint',
     files('pilot-destination.json', { url: partnerDestination })], { encoding: 'utf8' }));
-  const destinations = { primary: { route: 'partner-on-call', type: 'teams', endpointSha256 } };
+  const destinations = { primary: { route: 'partner-on-call', type: 'webhook', endpointSha256, receiptSigner: partnerReceiptSigner } };
   const approvedOrder = { operationSha256: randomBytes(32).toString('hex'), failureOperationSha256: randomBytes(32).toString('hex'),
     from: new Date().toISOString(),
     to: new Date(Date.now() + 5 * 60_000).toISOString() };
@@ -1543,7 +1556,7 @@ try {
   const baselineCbomResponse = await setup(scopedCbomAction, 'operator');
   assert.equal(baselineCbomResponse.status, 200);
   const baselineCbom = await baselineCbomResponse.json();
-  const beforePartnerOutage = teamsReceipts.length;
+  const beforePartnerOutage = routedReceipts.length;
   partnerRevoked = true;
   partnerTls.setSecureContext({ cert: readFileSync(outsidePolicy.cert), key: outsidePolicy.key });
   await delay(5);
@@ -1563,10 +1576,9 @@ try {
   assert.equal(currentCheck(deniedPartner, partnerPath).decisions[0].status, 'denied');
   assert.equal(currentCheck(deniedPartner, partnerPath).outcome.status, 'missing');
   assert.equal(currentCheck(deniedPartner, controlPath).status, 'healthy');
-  const partnerCard = async kind => until('partner Teams ' + kind, () => teamsReceipts.slice(beforePartnerOutage).find(card =>
-    card.attachments[0].content.body.some(block => block.text?.includes(kind)) &&
-    card.attachments[0].content.body.some(block => block.text?.includes('Partner order acknowledgment'))));
-  await partnerCard('trust-incident-opened');
+  const partnerNotice = async kind => until('partner webhook ' + kind, () => routedReceipts.slice(beforePartnerOutage).find(
+    entry => entry.route === 'partner-on-call' && entry.event.id === incidentIdForPartner && entry.event.kind === kind));
+  await partnerNotice('trust-incident-opened');
   await partnerApi('incident', { incident: incidentIdForPartner, request: randomUUID(), type: 'acknowledged', note: '' });
   await partnerApi('incident', { incident: incidentIdForPartner, request: randomUUID(), type: 'mitigation',
     note: 'Restored TLS and replaced the revoked partner credential. Confirm the order acknowledgment.' });
@@ -1642,7 +1654,7 @@ try {
   assert.equal(pendingRuntimeOperation.outcomeReceiptSha256, null);
   acknowledgeOrders = true;
   await acknowledge();
-  await partnerCard('trust-incident-recovered');
+  await partnerNotice('trust-incident-recovered');
   const partnerRecovery = await until('partner incident delivery receipt', async () => {
     const report = await partnerApi('incident-export?id=' + incidentIdForPartner);
     const { payload } = openSignedEnvelope(report, 'trust-incident', [verifying.coordinator]);
@@ -2231,8 +2243,11 @@ try {
   const unknownDelivery = { status: 'unknown', acceptedAt: null, elapsedMs: null, deliveryId: null };
   for (const kind of ['opening', 'recovery']) {
     assert.equal(bundleReview.destinationDeliveries[kind].length, 1);
-    const { route, type, endpointSha256, group, backup, acceptedAt, deliveryId } = bundleReview.destinationDeliveries[kind][0];
-    assert.deepEqual({ route, type, endpointSha256 }, destinations.primary);
+    const { route, type, endpointSha256, group, backup, acceptedAt, deliveryId, receiptSigner, receiverReceipt } =
+      bundleReview.destinationDeliveries[kind][0];
+    assert.deepEqual({ route, type, endpointSha256, receiptSigner }, destinations.primary);
+    assert.equal(openSignedEnvelope(receiverReceipt, 'trust-webhook-acceptance', [createPublicKey(partnerReceiver.publicKey)])
+      .payload.deliveryId, deliveryId);
     assert.equal(group, partnerOwner);
     assert.equal(backup, false);
     const noticeAt = (kind === 'opening' ? recoveredPartner.events[0] : recoveredPartner.events.at(-1)).at;
@@ -2245,7 +2260,7 @@ try {
     destinations: { ...destinations, backup: backupDestination } }, approver.privateKey, verifying, Date.parse(enrollmentReview.approvedAt));
   const { payload: backupOnlyRecovery } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
   const backupNotice = backupOnlyRecovery.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered');
-  const [primaryReceipt] = backupNotice.acceptedDestinations;
+  const [{ receiverReceipt: unusedReceipt, receiptSigner: unusedSigner, ...primaryReceipt }] = backupNotice.acceptedDestinations;
   const backupDeliveryId = hash({ event: backupNotice.id, destination: incidentBackupRouteId(backupDestination.type, backupDestination.route) });
   backupNotice.acceptedDestinations = [{ ...primaryReceipt, ...backupDestination, deliveryId: backupDeliveryId, group: null, backup: true }];
   backupNotice.routeStates = backupNotice.routeStates.map(route => route.deliveryId === primaryReceipt.deliveryId ?
@@ -2274,6 +2289,9 @@ try {
   const { payload: borrowedDestination } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
   const [openingDelivery, recoveryDelivery] = ['trust-incident-opened', 'trust-incident-recovered']
     .map(kind => borrowedDestination.deliveries.find(delivery => delivery.kind === kind));
+  recoveryDelivery.acceptedDestinations[0].receiverReceipt = openingDelivery.acceptedDestinations[0].receiverReceipt;
+  assert.throws(() => verifyTrustExport(seal(borrowedDestination, coordinator.privateKey), 'trust-incident', verifying),
+    /Webhook receipt belongs to a different target, notification, or destination/);
   recoveryDelivery.acceptedDestinations = openingDelivery.acceptedDestinations;
   assert.throws(() => verifyTrustExport(seal(borrowedDestination, coordinator.privateKey), 'trust-incident', verifying),
     /Destination receipt belongs to another notification/);

@@ -13,7 +13,8 @@ import { runtimeCorrelationByteLimit } from './trust-runtime-correlation.mjs';
 import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
-import { incidentBackupRouteId, isIncidentNotice, isIncidentReceiptNotice, notificationIncidentLink, TrustNotificationStatus } from './trust-notification-status.mjs';
+import { incidentBackupRouteId, incidentDestinationFingerprint, isIncidentNotice, isIncidentReceiptNotice, notificationIncidentLink,
+  parseReceiverReceipt, receiverReceiptContext, TrustNotificationStatus, verifyReceiverReceipt } from './trust-notification-status.mjs';
 import { assignedTeamAcceptance, assignmentNotice, incidentResponseRequest, incidentSupportGroup } from './trust-incident-assignment.mjs';
 import { incidentWindowKind, incidentWindowLimit, validateIncidentWindow } from './trust-incident-window.mjs';
 import { incidentCoverageDeadline, incidentFindingCutoff, incidentPairKey } from './trust-incident-scope.mjs';
@@ -1140,7 +1141,8 @@ export class TrustOperations {
           ...lines.map(text => ({ type: 'TextBlock', text, wrap: true }))],
         ...(event.incidentUrl && { actions: [{ type: 'Action.OpenUrl', title: 'Open incident', url: event.incidentUrl }] }) },
       }] };
-      const destination = { id: route.type + ':' + route.id, kind: route.type, name: route.id, group: route.group || null, url: route.url, payload };
+      const destination = { id: route.type + ':' + route.id, kind: route.type, name: route.id, group: route.group || null, url: route.url,
+        payload, receiptSigner: route.receiptSigner };
       if (route.backup) backup = { ...destination, id: incidentBackupRouteId(route.type, route.id), backup: true };
       else destinations.push(destination);
     }
@@ -1167,21 +1169,26 @@ export class TrustOperations {
             headers.authorization = 'Bearer ' + token;
           }
           const body = JSON.stringify(destination.payload);
+          const receiptScope = destination.receiptSigner && isIncidentReceiptNotice(event.kind) ? this.targets.get(target) : null;
+          const receiptContext = receiptScope && receiverReceiptContext(receiptScope, item.id, deliveryId, incidentDestinationFingerprint(url));
+          if (receiptContext) headers['x-trustspan-receipt-context'] = Buffer.from(JSON.stringify(receiptContext)).toString('base64url');
           state = 'confirmation-missing';
           const response = await fetcher(url, { method: 'POST', redirect: 'error', headers, body, signal: AbortSignal.timeout(10000) });
           state = 'destination-rejected';
           assert.ok(response.ok, 'Notification webhook rejected delivery');
           state = 'confirmation-missing';
           const acceptedAt = date(clock());
+          const receiverReceipt = receiptContext && parseReceiverReceipt(response.headers.get('x-trustspan-receipt'));
+          if (receiptContext) verifyReceiverReceipt(receiverReceipt, destination.receiptSigner, receiptContext, event.at, acceptedAt, receiptScope);
           if (dispatchProof) {
             this.transaction(() => {
-              const recorded = this.notificationStatus.accepted(destination, date(attemptedAt), acceptedAt, url, event.kind, dispatchSha256);
+              const recorded = this.notificationStatus.accepted(destination, date(attemptedAt), acceptedAt, url, event.kind, { dispatchSha256 });
               if (recorded) db.prepare("UPDATE trust_risk_decisions SET document=json_set(document,'$.dispatchProofs'," +
                 "json_patch(coalesce(json_extract(document,'$.dispatchProofs'),'{}'),json(?))) WHERE scope=? AND id=?")
                 .run(JSON.stringify({ [dispatchSha256]: dispatchProof }), item.scope, item.id);
             });
           } else {
-            this.notificationStatus.accepted(destination, date(attemptedAt), acceptedAt, url, event.kind);
+            this.notificationStatus.accepted(destination, date(attemptedAt), acceptedAt, url, event.kind, { receiverReceipt });
           }
         } catch (error) {
           this.notificationStatus.failed(item.id, deliveryId, state);
