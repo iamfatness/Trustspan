@@ -3203,6 +3203,9 @@ try {
   const eastReplacement = hash('east replacement');
   const westReplacement = hash('west replacement');
   const plannedId = hash('browser planned rollout');
+  const rolloutCheckpointAt = '2026-01-09T19:00:00.000Z';
+  const signedRollout = seal({ kind: 'trust-rollout', id: plannedId, at: rolloutCheckpointAt }, coordinator.privateKey);
+  let rolloutEvidenceRequests = 0;
   const eastWorkflow = enrolled.workflows[0];
   const caControls = Object.fromEntries([[selected.targetId, eastWorkflow.vantages], [westTarget, {}]].map(([target, vantages]) =>
     [target, eastWorkflow.paths.flatMap(path => (vantages[path.id] ?? [null]).map(observer => ({
@@ -3222,6 +3225,21 @@ try {
   await page.route('**/api/v1/trust-workflows', route => route.fulfill({ json: { targets: rows } }));
   await page.route('**/api/v1/releases', route => route.fulfill({ json: { releases: approvedWaves } }));
   await page.route('**/api/v1/trust-rollouts', route => route.fulfill({ json: { rollouts: [plannedRollout, emergencyPlan].filter(Boolean) } }));
+  await page.route('**/api/v1/trust-rollouts/' + plannedId + '/export*', async route => {
+    rolloutEvidenceRequests++;
+    const url = new URL(route.request().url());
+    assert.equal(url.searchParams.get('format'), 'review');
+    const proof = { criterion: 'consumer-outcome', lane: 'live', at: rolloutCheckpointAt,
+      reason: 'The signed workflow check refers to a different operation',
+      pairs: [{ path: eastWorkflow.paths[0].id, observer: 'east-client', status: 'verified', supportGroup: { id: 'payments', name: 'Payments' } }],
+      unresolvedConsumers: [{ consumer: 'checkout-bundle', vantage: 'east-client', status: 'application-outcome-unverified',
+        supportGroup: { id: 'payments', name: 'Payments' }, receiptHold: { operationSha256: hash('signed order'), probeReceivedAt: null } }],
+    };
+    return route.fulfill({ json: { evidence: signedRollout, review: { status: 'held', workflow: 'checkout', at: rolloutCheckpointAt,
+      hold: { ...proof, gate: 'promotion', destination: westTarget, target: selected.targetId },
+      dispatchHoldHistory: [{ ...proof, target: westTarget, affectedTarget: selected.targetId }],
+    } } });
+  });
   await page.route('**/checkout/rollout', async route => {
     const input = route.request().postDataJSON();
     assert.deepEqual(input.waves, [eastRelease, westRelease]);
@@ -3346,6 +3364,17 @@ try {
   await page.getByText('Rollout held: ' + westTarget + ' needs passing shadow checks', { exact: true }).waitFor();
   assert.ok(plannedRollout);
   const rolloutCard = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'checkout · held', exact: true }) });
+  await rolloutCard.getByRole('button', { name: 'Review signed rollout evidence' }).click();
+  await rolloutCard.getByText('Evidence target · ' + selected.targetId + ' · live · consumer outcome', { exact: true }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText('checkout-bundle · east-client · application outcome unverified', { exact: true }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText('Probe receipt · Unknown', { exact: true }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText('Recorded dispatch holds', { exact: true }).waitFor();
+  const heldEvidenceDownload = page.waitForEvent('download');
+  await rolloutCard.getByRole('button', { name: 'Download rollout evidence' }).click();
+  const holdFile = await heldEvidenceDownload;
+  assert.equal(holdFile.suggestedFilename(), 'checkout-rollout.json');
+  assert.deepEqual(JSON.parse(readFileSync(await holdFile.path(), 'utf8')), signedRollout);
+  assert.equal(rolloutEvidenceRequests, 1);
   await rolloutCard.getByText('HTTPS CA controls · ' + caControls[selected.targetId].length, { exact: true }).first().click();
   await rolloutCard.getByText('Endpoint SHA-256 · ' + caControls[selected.targetId][0].endpointSha256, { exact: true }).waitFor();
   await rolloutCard.getByRole('button', { name: 'Download HTTPS CA control request for ' + selected.targetId }).waitFor();

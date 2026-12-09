@@ -1871,6 +1871,48 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
   });
 }
 
+function paintRolloutHold(parent, hold, targets, workflowId) {
+  const details = put(parent, 'details', '', 'trust-draft');
+  put(details, 'summary', label(hold.gate) + ' · ' + hold.destination + ' · ' + new Date(hold.at).toLocaleString());
+  put(details, 'p', 'Evidence target · ' + hold.target + ' · ' + label(hold.lane) + ' · ' + label(hold.criterion), 'meta');
+  put(details, 'p', hold.reason);
+  const workflow = targets.find(row => row.target === hold.target)?.workflows.find(row => row.id === workflowId);
+  const paths = new Map((workflow?.paths ?? []).map(path => [path.id, path.from.name + ' → ' + path.to.name]));
+  const list = put(details, 'ul', '', 'trust-paths');
+  for (const pair of hold.pairs ?? []) {
+    const item = put(list, 'li', '', 'trust-path');
+    put(item, 'strong', (paths.get(pair.path) ?? pair.path) + ' · ' + (pair.observer ?? 'Default observer'), 'trust-fingerprint');
+    put(item, 'p', 'Support group · ' + (pair.supportGroup?.name ?? pair.supportGroup?.id ?? 'Unknown') + ' · ' + label(pair.status), 'meta');
+    if (Object.hasOwn(pair, 'probeReceivedAt')) put(item, 'p', 'Probe receipt · ' +
+      (pair.probeReceivedAt ? new Date(pair.probeReceivedAt).toLocaleString() : 'Unknown'), 'meta');
+  }
+  for (const consumer of hold.unresolvedConsumers ?? []) {
+    const item = put(list, 'li', '', 'trust-path');
+    put(item, 'strong', [consumer.consumer, consumer.vantage ?? 'Default observer', label(consumer.status)].join(' · '));
+    put(item, 'p', 'Support group · ' + (consumer.supportGroup?.name ?? consumer.supportGroup?.id ?? 'Unknown'), 'meta');
+    if (consumer.reason) put(item, 'p', consumer.reason, 'meta');
+    if (consumer.receiptHold) {
+      const receipt = consumer.receiptHold;
+      put(item, 'p', 'Probe receipt · ' + (receipt.probeReceivedAt ? new Date(receipt.probeReceivedAt).toLocaleString() : 'Unknown'), 'meta');
+      if (receipt.operationSha256) put(put(item, 'p', 'Operation ', 'meta'), 'code', receipt.operationSha256, 'trust-fingerprint');
+    }
+  }
+  return details;
+}
+
+function paintRolloutEvidence(output, review, targets) {
+  output.replaceChildren();
+  put(output, 'p', 'Signed checkpoint · ' + label(review.status) + ' · ' + new Date(review.at).toLocaleString(), 'meta');
+  if (review.hold) paintRolloutHold(output, review.hold, targets, review.workflow).open = true;
+  else if (review.blockedReason) put(output, 'p', review.blockedReason);
+  if (review.dispatchHoldHistory?.length) {
+    put(output, 'h4', 'Recorded dispatch holds');
+    for (const entry of review.dispatchHoldHistory) {
+      paintRolloutHold(output, { ...entry, gate: 'dispatch', destination: entry.target, target: entry.affectedTarget }, targets, review.workflow);
+    }
+  }
+}
+
 function paintEmergencyReview(parent, rollout) {
   put(parent, 'p', rollout.status === 'complete' ? 'Retirement verified in every wave target' :
     rollout.orderApproved ? 'Emergency order approved' : 'Awaiting independent approval of the order', 'meta');
@@ -2266,9 +2308,18 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
       trustAction(put(card, 'form', '', 'trust-form'), 'Complete rollout', credential =>
         request('/' + rollout.id + '/complete', credential, {}, '/trust-rollouts'));
     }
+    const route = '/' + rollout.id + '/export';
+    const reviewOutput = put(card, 'div', '');
+    let reviewedEvidence;
+    trustAction(put(card, 'form', '', 'trust-form'), 'Review signed rollout evidence', async credential => {
+      const { evidence, review } = await request(route + '?format=review', credential, undefined, '/trust-rollouts');
+      if (credential !== token || view !== 'trust-health') return;
+      paintRolloutEvidence(reviewOutput, review, targets);
+      reviewedEvidence = evidence;
+    }, false);
     const exportForm = put(card, 'form', '');
     trustAction(exportForm, 'Download rollout evidence', async credential => {
-      const evidence = await request('/' + rollout.id + '/export', credential, undefined, '/trust-rollouts');
+      const evidence = reviewedEvidence ?? await request(route, credential, undefined, '/trust-rollouts');
       if (credential === token && view === 'trust-health') downloadTrustRecord(rollout.workflowId + '-rollout', evidence);
     }, false);
   }

@@ -684,7 +684,11 @@ async function handle(req, res) {
     return json(res, 200, { rollouts: rollouts.list(principal) });
   }
   const rolloutExport = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/export$/.exec(path)?.[1];
-  if (rolloutExport && req.method === 'GET') return json(res, 200, rollouts.export(rolloutExport, principal));
+  if (rolloutExport && req.method === 'GET') {
+    const format = url.searchParams.get('format');
+    if (format !== null && format !== 'review') problem(400, 'Choose signed rollout evidence or format=review');
+    return json(res, 200, format === 'review' ? rollouts.reviewEvidence(rolloutExport, principal) : rollouts.export(rolloutExport, principal));
+  }
   const rolloutAuthorization = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/rotation-authorization$/.exec(path)?.[1];
   if (rolloutAuthorization && req.method === 'GET') {
     return json(res, 200, rollouts.rotationRequest(rolloutAuthorization, principal, url.searchParams.get('type')));

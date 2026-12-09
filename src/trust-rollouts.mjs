@@ -8,6 +8,7 @@ import { transitionReport } from './trust-transitions.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, RotationApprovals, rotationExposures,
   rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
 import { completionReceiptHold } from './trust-wave-hold.mjs';
+import { verifyTrustExport } from './trust-verify.mjs';
 
 const parsed = row => row ? JSON.parse(row.document) : null;
 
@@ -674,13 +675,25 @@ export class TrustRollouts {
     });
   }
 
-  export(id, principal, now = Date.now()) {
-    const plan = this.read(id, principal);
-    const completed = this.db.prepare('SELECT document FROM trust_rollout_completions WHERE id=?').get(id);
+  #exportPlan(plan, now) {
+    const completed = this.db.prepare('SELECT document FROM trust_rollout_completions WHERE id=?').get(plan.id);
     if (completed) return JSON.parse(completed.document);
     const scope = this.trust.scope(plan.target);
     return seal({ schemaVersion: 1, kind: 'trust-rollout', at: new Date(now).toISOString(),
       ...this.view(plan, true, now) }, scope.privateKey);
+  }
+
+  export(id, principal, now = Date.now()) {
+    return this.#exportPlan(this.read(id, principal), now);
+  }
+
+  reviewEvidence(id, principal, now = Date.now()) {
+    const plan = this.read(id, principal);
+    const scope = this.trust.scope(plan.target);
+    const waveScopes = new Map(plan.waves.map(wave => [wave.target, this.trust.scope(wave.target)]));
+    waveScopes.set(plan.target, scope);
+    const evidence = this.#exportPlan(plan, now);
+    return { evidence, review: verifyTrustExport(evidence, 'trust-rollout', scope, waveScopes, now) };
   }
 
   complete(id, principal, now = Date.now()) {
