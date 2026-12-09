@@ -4,6 +4,7 @@ import { transitionReadinessFixture } from './transition-readiness.mjs';
 import { manualReloadRehearsal } from './manual-reload-rehearsal.mjs';
 import { vaultRenewalRehearsal } from './vault-renewal-rehearsal.mjs';
 import { plannedRolloutRehearsal } from './planned-rollout-rehearsal.mjs';
+import { portfolioRehearsal } from './portfolio-rehearsal.mjs';
 
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -65,6 +66,7 @@ const files = {
   '/evidence/delegated-agent-action.json': ['evidence/delegated-agent-action.json', 'application/json; charset=utf-8'],
   '/evidence/emergency-rotation.json': ['evidence/emergency-rotation.json', 'application/json; charset=utf-8'],
   '/evidence/planned-rollout-review.json': ['evidence/planned-rollout-review.json', 'application/json; charset=utf-8'],
+  '/evidence/workflow-portfolio-review.json': ['evidence/workflow-portfolio-review.json', 'application/json; charset=utf-8'],
   '/evidence/artifact-recovery.json': ['evidence/artifact-recovery.json', 'application/json; charset=utf-8'],
   '/evidence/windows-fleet-checkout.json': ['evidence/windows-fleet-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/windows-dns-checkout.json': ['evidence/windows-dns-checkout.json', 'application/json; charset=utf-8'],
@@ -111,6 +113,7 @@ for (const [route, evidenceRoute, replay] of [
   ['/demo/manual-reload.json', '/evidence/staging-manual-pin.json', manualReloadRehearsal],
   ['/demo/vault-renewal.json', '/evidence/staging-vault-renewal.json', vaultRenewalRehearsal],
   ['/demo/planned-rollout.json', '/evidence/planned-rollout-review.json', plannedRolloutRehearsal],
+  ['/demo/workflow-portfolio.json', '/evidence/workflow-portfolio-review.json', portfolioRehearsal],
 ]) {
   const evidence = readFileSync(new URL(files[evidenceRoute][0], import.meta.url), 'utf8');
   const summary = replay(JSON.parse(evidence));

@@ -168,7 +168,7 @@ function signedPayload(envelope) {
 }
 
 async function fetchEvidence(path) {
-  const response = await fetch('/evidence/' + path);
+  const response = await fetch(path);
   if (!response.ok) throw new Error('Unable to load signed fixture');
   return response.json();
 }
@@ -257,7 +257,7 @@ partnerReviewLoad.addEventListener('click', async () => {
   partnerReviewLoad.disabled = true;
   status.textContent = 'Checking the fixture review signature and file digests…';
   try {
-    const review = await verifyPartnerFixture(await fetchEvidence('partner-order-review.json'));
+    const review = await verifyPartnerFixture(await fetchEvidence('/evidence/partner-order-review.json'));
     const { approvedRouting, cbomCoverage, controlCoverage, dependencyQueries, incidentMetrics, internalObserverGap,
       noticeSequence, orderAcknowledgedAt, pendingOrder, pendingTraceCoverage, recoveryVerifiedAt } = review;
     const openingGroup = incidentMetrics.openingNoticeOwners[0].group.name;
@@ -319,12 +319,31 @@ function showManualReload() {
   });
 }
 
+function renderPortfolioCheckpoint(fixture, checkpoint) {
+  const review = fixture.checkpoints[checkpoint];
+  const facts = [
+    ['Evidence class', 'Fixture · two synthetic checkouts'],
+    ['Monitored path and observer pairs', review.coveredPairs + ' of ' + review.requiredPairs],
+    ['Incidents already open at start', review.carriedIn],
+    ['Incidents open at cutoff', review.unresolved],
+    ['Verified recoveries', review.recovered],
+    ['Evidence cutoff', review.window.to],
+  ];
+  for (const workflow of review.workflows) {
+    const state = workflow.recovered ? 'Verified recovery' : 'Incident open';
+    facts.push([workflow.target, state + (workflow.ownerFallbacks ? ' · workflow fallback owner' : '')]);
+  }
+  factList(byId('portfolio-fixture-facts'), facts);
+}
+
 function showCoverage() {
   showManualReload();
   for (const [id, path, render] of [
-    ['graph', 'graph-source-refresh.json', renderGraphCheckpoint], ['reload', 'process-reload-drill.json', renderReloadCheckpoint],
-    ['cbom', 'emergency-rotation.json', renderCbomCheckpoint],
-    ['cache', 'federated-verifier-refresh.json', renderCacheCheckpoint],
+    ['graph', '/evidence/graph-source-refresh.json', renderGraphCheckpoint],
+    ['reload', '/evidence/process-reload-drill.json', renderReloadCheckpoint],
+    ['cbom', '/evidence/emergency-rotation.json', renderCbomCheckpoint],
+    ['cache', '/evidence/federated-verifier-refresh.json', renderCacheCheckpoint],
+    ['portfolio', '/demo/workflow-portfolio.json', renderPortfolioCheckpoint],
   ]) {
     if (coverageRequests.has(id)) continue;
     const prefix = id + '-fixture-';
@@ -396,7 +415,7 @@ function showTransition() {
   if (transitionRequest) return;
   const status = byId('transition-status');
   status.textContent = 'Loading the signed fixture…';
-  transitionRequest = fetchEvidence('negotiated-transition.json').then(({ evidence }) => {
+  transitionRequest = fetchEvidence('/evidence/negotiated-transition.json').then(({ evidence }) => {
     const fixture = signedPayload(evidence);
     const report = signedPayload(fixture.report);
     for (const cohort of report.cohorts) transitionObserver.add(new Option(cohort.vantage, cohort.vantage));

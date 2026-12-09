@@ -135,6 +135,11 @@
             <dd>Discover a service path, detect a trust failure, notify the current owner, and verify the customer operation before sending a recovery update.</dd>
             <dd class="report-actions"><a href="/evidence/trust-operations-checkout.json">Signed workflow report</a></dd>
           </div>
+          <div id="workflow-portfolio">
+            <dt>Workflow portfolio at two signed cutoffs</dt>
+            <dd>A fixture reviewer signs each portfolio against the same enrolled workflow set. The later cutoff verifies one checkout recovery and retains the open incident on the other checkout, including its fallback owner.</dd>
+            <dd class="report-actions"><a href="/evidence/workflow-portfolio-review.json" download>Signed portfolio reviews</a> · <a href="/demo/dashboard/#coverage">Compare reporting cutoffs</a></dd>
+          </div>
           <div id="envoy-mtls">
             <dt>Envoy mTLS certificate impact</dt>
             <dd>A disposable Envoy listener accepts the enrolled checkout client and rejects connections with a missing or untrusted certificate. Trustspan uses the listener's verified client and issuer fingerprints to identify the checkout path and its support group, with signed evidence available to export.</dd>
