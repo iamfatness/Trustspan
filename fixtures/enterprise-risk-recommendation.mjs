@@ -18,6 +18,7 @@ import { TrustOperations } from '../src/trust-operations.mjs';
 import { profileEvidenceRetention, verifyEvidenceRetention } from '../src/trust-retention.mjs';
 import { cirgAdvisory, RiskRecommendations } from '../src/trust-risk.mjs';
 import { verifyRiskNotification } from '../src/trust-risk-evidence.mjs';
+import { incidentDestinationFingerprint } from '../src/trust-notification-status.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -207,6 +208,10 @@ try {
   assert.equal(verified.workflowHealth, 'healthy');
   assert.equal(verified.matches[0].parameter, '1024');
   assert.deepEqual(verified.delivery.routes.map(route => [route.name, route.status]), [['owner', 'delivered']]);
+  assert.deepEqual(verified.delivery.recipientGroupsConfirmed, [owner.id]);
+  assert.deepEqual(verified.delivery.recipientGroupsUnverified, []);
+  assert.equal(verified.delivery.dispatches[0].at, date(now + 7));
+  assert.equal(verified.delivery.acceptedDestinations[0].endpointSha256, incidentDestinationFingerprint(routes.routes[0].url));
   const reSign = update => {
     const { payload } = openSignedEnvelope(deliveredProof, 'trust-risk-notification', [scope.coordinator]);
     update(payload);
@@ -216,6 +221,10 @@ try {
     /recipients differ/);
   assert.throws(() => verifyRiskNotification(reSign(payload => { payload.delivery.routes = []; }), scope, now + 7),
     /route acceptance/);
+  assert.throws(() => verifyRiskNotification(reSign(payload => { payload.delivery.acceptedDestinations[0].group = 'unrelated'; }), scope, now + 7),
+    /unapproved support group/);
+  assert.throws(() => verifyRiskNotification(reSign(payload => { payload.delivery.acceptedDestinations[0].dispatchSha256 = hash('unavailable proof'); }),
+    scope, now + 7), /missing its signed dispatch evidence/);
   assert.throws(() => verifyRiskNotification(reSign(payload => { payload.decision.policy = hash('different policy'); }), scope, now + 7));
   assert.throws(() => verifyRiskNotification(reSign(payload => { payload.targetSha256 = hash('another target'); }), scope, now + 7));
   const evidenceFile = join(location, 'risk-notification.json');
@@ -338,21 +347,51 @@ try {
   assert.equal(verifyRiskNotification(changedPolicyProof, scope, expired).delivery.hold.reason, 'workflow-changed');
   const retry = expired + 60_000;
   observe(revised, legacyTransport, otherPolicy, retry - 1);
-  await trust.deliver(targetId, nextRoutes, send, retry);
+  const sharedRoute = { id: 'shared-review', type: 'webhook', url: 'https://review.example.invalid/risk' };
+  const retryRoutes = { routes: [...nextRoutes.routes, sharedRoute] };
+  await trust.deliver(targetId, retryRoutes, async (url, options) => {
+    if (url.hostname === 'review.example.invalid') return new Response(null, { status: 503 });
+    return send(url, options);
+  }, retry);
+  const partialProof = risk.notificationEvidence(targetId, delayed.id, retry);
+  const partial = verifyRiskNotification(partialProof, scope, retry);
+  assert.equal(partial.status, 'pending');
+  assert.equal(partial.delivery.acceptedDestinations.length, 1);
+  assert.equal(partial.delivery.acceptedDestinations[0].route, 'gateway');
+  assert.equal(partial.delivery.dispatches[0].matches[0].observedAt, date(retry - 1));
+  const settledAt = retry + 30_000;
+  observe(revised, legacyTransport, otherPolicy, settledAt - 1);
+  await trust.deliver(targetId, retryRoutes, send, settledAt);
   assert.deepEqual(attempts.slice(2).filter(({ event }) => event.kind === 'trust-risk-recommendation').map(({ host, event }) => [host, event.id]),
-    [['gateway.example.invalid', delayed.id]]);
-  const retryProof = risk.notificationEvidence(targetId, delayed.id, retry);
-  assert.equal(verifyRiskNotification(retryProof, scope, retry).status, 'delivered');
+    [['gateway.example.invalid', delayed.id], ['review.example.invalid', delayed.id]]);
+  const retryProof = risk.notificationEvidence(targetId, delayed.id, settledAt);
+  const retried = verifyRiskNotification(retryProof, scope, settledAt);
+  assert.equal(retried.status, 'delivered');
+  assert.deepEqual(retried.delivery.recipientGroupsConfirmed, [gatewaySupport.id]);
+  assert.equal(retried.delivery.acceptedDestinations.find(row => row.route === 'shared-review').group, null);
+  assert.deepEqual(retried.delivery.dispatches.map(item => item.at).sort(), [date(retry), date(settledAt)]);
+  assert.deepEqual(retried.delivery.dispatches.map(item => item.matches[0].observedAt).sort(), [date(retry - 1), date(settledAt - 1)]);
+  assert.deepEqual(risk.notify(targetId, operator.id, request, settledAt), delayed);
+  const { payload: alteredRetry } = openSignedEnvelope(retryProof, 'trust-risk-notification', [scope.coordinator]);
+  const { payload: expiredExport } = openSignedEnvelope(expiredProof, 'trust-risk-notification', [scope.coordinator]);
+  const { payload: staleHealth } = openSignedEnvelope(expiredExport.delivery.hold.workflowHealth, 'workflow-health', [scope.coordinator]);
+  const priorReceipt = alteredRetry.delivery.acceptedDestinations.find(row => row.group === gatewaySupport.id);
+  const staleDispatch = seal({ ...staleHealth, at: priorReceipt.attemptedAt }, coordinator.privateKey);
+  delete alteredRetry.delivery.dispatchProofs[priorReceipt.dispatchSha256];
+  priorReceipt.dispatchSha256 = hash(staleDispatch);
+  alteredRetry.delivery.dispatchProofs[priorReceipt.dispatchSha256] = staleDispatch;
+  assert.throws(() => verifyRiskNotification(seal(alteredRetry, coordinator.privateKey), scope, settledAt),
+    /dispatch requires a fresh match/);
 
   const historical = verifyRiskNotification(risk.notificationEvidence(targetId, notification.id, now + 23), scope, now + 23);
   assert.equal(historical.workflowRevision, legacy.version);
   assert.deepEqual(historical.recipients, [owner]);
   const snapshotFile = join(location, 'advisory-footprint.sqlite');
   const backup = await snapshotDatabase(database, snapshotFile);
-  const footprintAt = date(retry);
+  const footprintAt = date(settledAt);
   const footprint = await profileEvidenceRetention({ snapshot: snapshotFile, sha256: backup.sha256, before: footprintAt },
-    targets.get(targetId), retry);
-  const storedAdvisories = verifyEvidenceRetention(footprint, scope, retry).counts['advisory-decisions'].all;
+    targets.get(targetId), settledAt);
+  const storedAdvisories = verifyEvidenceRetention(footprint, scope, settledAt).counts['advisory-decisions'].all;
   assert.equal(storedAdvisories.records, 6);
   assert.ok(storedAdvisories.bytes > 0);
   if (process.env.TRUSTSPAN_CIRG_DEMO_REPORT) {
@@ -366,6 +405,7 @@ try {
     mkdirSync(output, { recursive: true });
     for (const [name, document] of Object.entries({ 'pending.json': queuedProof, 'delivered.json': deliveredProof,
       'former-route-held.json': formerRouteProof, 'rerouted.json': reroutedProof, 'expired-match-held.json': expiredProof,
+      'retry-partial.json': partialProof,
       'retry-delivered.json': retryProof, 'verification.json': verification })) {
       writeFileSync(join(output, name), JSON.stringify(document, null, 2) + '\n');
     }

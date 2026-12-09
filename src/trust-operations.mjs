@@ -1080,6 +1080,9 @@ export class TrustOperations {
   async #deliverNotification(target, config, fetcher, now, item, clock) {
     const db = this.db;
     const { deliveryHold, ...event } = parsed(item);
+    let dispatchProof;
+    let dispatchSha256;
+    let attemptedAt = now;
     if (event.kind === 'trust-risk-recommendation') {
       const checkedAt = clock();
       const hold = riskDeliveryHold(this, target, event, checkedAt);
@@ -1090,6 +1093,9 @@ export class TrustOperations {
             JSON.stringify({ at: date(checkedAt), ...hold }), item.id, now);
         return;
       }
+      attemptedAt = checkedAt;
+      dispatchProof = this.healthReport(target, event.workflow, checkedAt);
+      dispatchSha256 = hash(dispatchProof);
     }
     const link = item.attempts === 0 ? notificationIncidentLink(config.incidentOrigin, target, event) : '';
     if (link) event.incidentUrl = link;
@@ -1141,7 +1147,7 @@ export class TrustOperations {
       `).get(item.scope, event.id, backupRoute.name, backupRoute.kind);
       const send = async destination => {
         const { deliveryId } = destination;
-        if (!this.notificationStatus.begin(item.id, destination, date(now))) return;
+        if (!this.notificationStatus.begin(item.id, destination, date(attemptedAt))) return;
         let state = 'route-unavailable';
         try {
           const url = new URL(destination.url);
@@ -1158,7 +1164,17 @@ export class TrustOperations {
           state = 'destination-rejected';
           assert.ok(response.ok, 'Notification webhook rejected delivery');
           state = 'confirmation-missing';
-          this.notificationStatus.accepted(destination, date(now), date(clock()), url, event.kind);
+          const acceptedAt = date(clock());
+          if (dispatchProof) {
+            this.transaction(() => {
+              const recorded = this.notificationStatus.accepted(destination, date(attemptedAt), acceptedAt, url, event.kind, dispatchSha256);
+              if (recorded) db.prepare("UPDATE trust_risk_decisions SET document=json_set(document,'$.dispatchProofs'," +
+                "json_patch(coalesce(json_extract(document,'$.dispatchProofs'),'{}'),json(?))) WHERE scope=? AND id=?")
+                .run(JSON.stringify({ [dispatchSha256]: dispatchProof }), item.scope, item.id);
+            });
+          } else {
+            this.notificationStatus.accepted(destination, date(attemptedAt), acceptedAt, url, event.kind);
+          }
         } catch (error) {
           this.notificationStatus.failed(item.id, deliveryId, state);
           throw error;
@@ -1179,7 +1195,7 @@ export class TrustOperations {
         const backupRecord = deliveryBackup ? JSON.stringify(deliveryBackup) : null;
         db.prepare("UPDATE trust_notifications SET sent_at=?,confirmed_at=?,document=CASE WHEN ? IS NULL THEN document" +
           " ELSE json_set(document,'$.deliveryBackup',json(?)) END WHERE id=?")
-          .run(date(now), date(clock()), backupRecord, backupRecord, item.id);
+          .run(date(attemptedAt), date(clock()), backupRecord, backupRecord, item.id);
         db.prepare('DELETE FROM trust_notification_failures WHERE id=?').run(item.id);
       });
     } catch {
