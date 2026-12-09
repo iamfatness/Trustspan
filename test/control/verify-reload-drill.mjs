@@ -7,8 +7,8 @@ import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
-assert.ok(file && sourceRevision && flags.every(flag => ['--require-ca-impact', '--require-workflow-outcome'].includes(flag)),
-  'Usage: node test/control/verify-reload-drill.mjs evidence.json source-commit [--require-ca-impact] [--require-workflow-outcome]');
+assert.ok(file && sourceRevision && flags.every(flag => ['--require-ca-impact', '--require-workflow-outcome', '--require-reload-receipts'].includes(flag)),
+  'Usage: node test/control/verify-reload-drill.mjs evidence.json source-commit [--require-ca-impact] [--require-workflow-outcome] [--require-reload-receipts]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -91,17 +91,32 @@ for (const [name, checkpoint, expectedMatches] of [
   }
 }
 
-const review = verifyReloadReview({ schemaVersion: 1, workflow: drill.workflow, version: drill.version,
+const plan = { schemaVersion: 1, workflow: drill.workflow, version: drill.version,
   policy: drill.policy, consumer: drill.consumer, previousDigest: drill.oldDigest, replacementDigest: drill.newDigest,
-  requireWorkflowOutcome: flags.includes('--require-workflow-outcome'),
-}, { before: drill.states.awaitingLoad, after: drill.states.ready, beforeImpact: drill.impact.before, afterImpact: drill.impact.after,
-  ...(drill.workflowHealth && { workflowHealth: drill.workflowHealth }) }, scope);
+  requireWorkflowOutcome: flags.includes('--require-workflow-outcome') || flags.includes('--require-reload-receipts') };
+const reviewEvidence = { before: drill.states.awaitingLoad, after: drill.states.ready, beforeImpact: drill.impact.before, afterImpact: drill.impact.after,
+  ...(drill.workflowHealth && { workflowHealth: drill.workflowHealth }) };
+const review = verifyReloadReview(plan, reviewEvidence, scope);
 assert.deepEqual(review.remainingImpact.map(item => [item.path, item.supportGroup, item.confidence]),
   [[ready.partner.rule.path, 'partner-support', 'potential']]);
 assert.ok(review.remainingGaps.some(item => item.path === ready.partner.rule.path));
 if (drill.workflowHealth) {
   assert.equal(review.workflowOutcome.operationSha256, ready.consumer.stages.exercised.event.operationSha256);
   assert.equal(review.workflowOutcome.useSha256, hash(ready.consumer.stages.exercised.evidence));
+}
+
+if (flags.includes('--require-reload-receipts')) assert.ok(drill.unknownReceipt, 'Candidate reload evidence must include the signed receipt hold');
+if (drill.unknownReceipt) {
+  assert.equal(review.requireReceiptTiming, true);
+  assert.ok(review.workflowOutcome.probeReceivedAt && review.workflowOutcome.applicationReceivedAt);
+  const held = verifyReloadReview(plan, { ...reviewEvidence, workflowHealth: drill.unknownReceipt }, scope);
+  assert.equal(held.consumerReadiness, 'held');
+  assert.equal(held.workflowOutcome, undefined);
+  assert.equal(held.consumerProgress.find(row => row.id === drill.consumer).after.status, 'replacement-verified');
+  assert.equal(held.workflowOutcomeHold.receiptHold.code, 'probe-receipt-time-unknown');
+  assert.equal(held.workflowOutcomeHold.receiptHold.operationSha256, review.workflowOutcome.operationSha256);
+  assert.equal(held.workflowOutcomeHold.receiptHold.probeReceivedAt, null);
+  assert.equal(held.workflowOutcomeHold.receiptHold.applicationReceivedAt, review.workflowOutcome.applicationReceivedAt);
 }
 
 if (drill.caGraph) {
@@ -156,5 +171,6 @@ console.log(JSON.stringify({
   distributionMs: review.distributionMs, reloadMs: review.reloadMs, firstUseMs: review.firstUseMs,
   partnerRuntimeUnknown: true, readinessClearedOnCollectorLoss: true,
   ...(review.workflowOutcome && { workflowOutcome: review.workflowOutcome }),
+  ...(drill.unknownReceipt && { heldOnUnknownProbeReceipt: true }),
   ...(drill.caGraph && { directedCaConsumersVerified: true }),
 }));

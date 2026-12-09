@@ -296,9 +296,21 @@ try {
   const workflowHealth = trust.healthReport(target, binding.workflow);
   const reviewEvidence = { ...stageEvidence, workflowHealth };
   const verified = verifyReloadReview(reviewPlan, reviewEvidence, scope);
+  const { payload: receiptHealth } = openSignedEnvelope(workflowHealth, 'workflow-health', [scope.coordinator]);
+  const required = receiptHealth.paths.find(row => row.operationSha256 === operationSha256);
+  const healthPath = required.locations?.find(row => row.operationSha256 === operationSha256) ?? required;
   assert.deepEqual(verified.workflowOutcome, { operationSha256, assertion: outcome.assertion, observedAt: exercised.stateAt,
+    probeReceivedAt: healthPath.probeReceivedAt, applicationReceivedAt: healthPath.outcome.receivedAt,
     probeSha256: hash(checkoutProbe), outcomeSha256: hash(confirmedReceipt), useSha256: hash(assess(newDigest).stages.exercised.evidence) });
   assert.equal(verified.consumerReadiness, 'held');
+  healthPath.probeReceivedAt = null;
+  if (required.locations) required.probeReceivedAt = required.locations.find(row => row.status === required.status).probeReceivedAt;
+  const unknownReceipt = seal(receiptHealth, coordinator.privateKey);
+  const singleHold = verifyReloadReview(reviewPlan, { ...stageEvidence, workflowHealth: unknownReceipt }, scope);
+  assert.equal(singleHold.consumerReadiness, 'held');
+  assert.equal(singleHold.workflowOutcome, undefined);
+  assert.equal(singleHold.workflowOutcomeHold.receiptHold.code, 'probe-receipt-time-unknown');
+  assert.equal(singleHold.consumerProgress.find(row => row.id === rule.id).after.status, 'replacement-verified');
   await probeCheckout(randomBytes(32).toString('hex'));
   trust.observeOutcome(target, binding.workflow, applicationReceipt);
   assert.throws(() => verifyReloadReview(reviewPlan, { ...stageEvidence, workflowHealth: trust.healthReport(target, binding.workflow) }, scope),
@@ -348,7 +360,7 @@ try {
       policy: binding.policy, consumer: rule.id, partner: partnerRule.id, oldDigest, newDigest,
       states: { awaitingLoad, awaitingUse, ready, lostCollector },
       impact: { before: beforeImpact.evidence, after: afterImpact.evidence },
-      workflowHealth,
+      workflowHealth, unknownReceipt,
       caGraph: { before: beforeCaGraph.evidence, after: afterCaGraph.evidence, replacement: replacementCaGraph.evidence,
         stale: staleCaGraph.evidence },
     }, coordinator.privateKey);

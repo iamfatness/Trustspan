@@ -276,10 +276,10 @@ For archives through RC 23, use that release's source checkout and verifier. Whe
 The package carries `process-reload-drill.json` from a disposable Linux mTLS checkout. The old bundle remains effective after the new file is delivered. Reload changes effective trust. The verifier links the signed use, observer check, and independently signed checkout outcome to the same operation. A signed observation of an unavailable collector clears the resulting readiness. The same packet records the external partner and its owner before and after the local reload. That partner still has unknown runtime coverage.
 
 ```sh
-node test/control/verify-reload-drill.mjs /path/to/process-reload-drill.json "$(cat /path/to/SOURCE_COMMIT)" --require-ca-impact --require-workflow-outcome
+node test/control/verify-reload-drill.mjs /path/to/process-reload-drill.json "$(cat /path/to/SOURCE_COMMIT)" --require-ca-impact --require-workflow-outcome --require-reload-receipts
 ```
 
-The current candidate checks require the signed reverse CA query before and after reload, the replacement CA query, and its state at expiry. Use `--require-workflow-outcome` for current candidate reports. For archived drills, use the flags for checkpoints recorded in that packet. [Directed consumer queries](trust-operations.md#trace-directed-trust-across-service-boundaries) · [Consumer load and use](must-have-features.md#p1--planned-cryptographic-change)
+The current candidate checks require the signed reverse CA query before and after reload, the replacement CA query, and its state at expiry. They also verify that a passing checkout with an Unknown probe receipt holds business verification while the signed load and use remain visible. Use `--require-workflow-outcome` for current candidate reports. For archived drills, use the flags for checkpoints recorded in that packet. [Directed consumer queries](trust-operations.md#trace-directed-trust-across-service-boundaries) · [Consumer load and use](must-have-features.md#p1--planned-cryptographic-change)
 
 The verifier reports the workflow revision, observer, freshness window, sample size, and observed intervals for distribution, reload, and first use. The same [offline reload review](trust-operations.md#track-what-each-consumer-loaded) compares the consumer stages and impact reports and verifies that the external partner's coverage gap remains. These intervals describe one fixture reload. The install runner repeats the drill and verifies both exports without network access.
 
@@ -291,21 +291,21 @@ node test/control/verify-pinned-consumer.mjs /path/to/pinned-consumer-reload.jso
 
 Current pinned-consumer packets also replay the moment issuance evidence expires. The completed local use remains visible while the stale issuance interval becomes Unknown and readiness holds. The reviewer derives separate timings from each consumer's current signed receipts.
 
-The candidate also carries `pinned-cohort-reload.json`. Readiness holds before load, on a signed settlement failure, while a second order is pending, and when the receipts expire. After both synthetic checkout clients load and exercise the replacement pin, the same-order acknowledgment verifies both consumers. An acknowledgment for a different later order holds the review again. The packet retains per-consumer receipt digests and support groups.
+The candidate also carries `pinned-cohort-reload.json`. Readiness holds before load, on a signed settlement failure, while a second order is pending, and when the receipts expire. After both synthetic checkout clients load and exercise the replacement pin, the same-order acknowledgment verifies both consumers. An acknowledgment for a different later order holds the review again. A passing settlement order with an Unknown receipt also holds readiness until a fresh order has its own signed receipts. The packet retains per-consumer receipt digests and support groups.
 
 ```sh
-node test/control/verify-cohort-reload.mjs pinned-cohort-reload.json "$(cat SOURCE_COMMIT)"
-node test/control/verify-cohort-reload.mjs unknown-predecessor-reload.json "$(cat SOURCE_COMMIT)"
+node test/control/verify-cohort-reload.mjs pinned-cohort-reload.json "$(cat SOURCE_COMMIT)" --require-reload-receipts
+node test/control/verify-cohort-reload.mjs unknown-predecessor-reload.json "$(cat SOURCE_COMMIT)" --require-reload-receipts
 ```
 
 The second fixture also enrolls an external consumer without a declared predecessor or current runtime receipts. Both peers verify replacement and signed application recovery. The review keeps the external support group visible and holds on its Unknown exposure and replacement. The signed reverse-impact report also retains the consumer’s coverage gap when its application probe passes and when the queried certificate has zero confirmed consumers. The target-wide graph also keeps the separately enrolled Returns workflow in Unknown trust coverage when its trust-store evidence is missing and the selected certificate is absent from that workflow’s graph. [Consumer reload acceptance](must-have-features.md#p1--planned-cryptographic-change)
 
 ### Verify manual pin refresh on the installed coordinator
 
-The `staging-manual-pin.json` packet comes from an **owned staging** Helm install with a disposable HTTPS checkout and a manually reloaded client. The client rejects the replacement leaf until it loads the new pin. A private runtime socket reports what it actually loaded and exercised. The signed review holds when the workflow probe predates that load or saw a different leaf for the same operation. It verifies recovery when the client and workflow probe see the same replacement leaf and the application acknowledges that operation.
+The `staging-manual-pin.json` packet comes from an **owned staging** Helm install with a disposable HTTPS checkout and a manually reloaded client. The client rejects the replacement leaf until it loads the new pin. A private runtime socket reports what it actually loaded and exercised. The signed review holds when the workflow probe predates that load or saw a different leaf for the same operation. It verifies recovery when the client and workflow probe see the same replacement leaf and the application acknowledges that operation. The current packet verifies both recorded receipt times.
 
 ```sh
-node test/control/staging-manual-pin.mjs verify staging-manual-pin.json "$(cat SOURCE_COMMIT)"
+node test/control/staging-manual-pin.mjs verify staging-manual-pin.json "$(cat SOURCE_COMMIT)" --require-reload-receipts
 ```
 
 See the [consumer load and use acceptance criteria](must-have-features.md#p1--planned-cryptographic-change) for the rollout scope and remaining customer qualification.

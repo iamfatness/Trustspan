@@ -62,7 +62,7 @@ export function currentConsumerStage(row, stage, context) {
   return stage === 'loaded' || (event.stateAt >= context.since && Date.parse(event.stateAt) + age > at);
 }
 
-export function consumerOutcome(row, health, context, scope) {
+export function consumerOutcome(row, health, context, scope, { requireReceiptTiming = false } = {}) {
   const { loaded, exercised } = row.stages;
   const { path, vantage, issuer, distribution, runtime } = row.rule;
   const unverified = reason => ({ status: 'unverified', reason });
@@ -84,6 +84,20 @@ export function consumerOutcome(row, health, context, scope) {
       !['passed', 'failed'].includes(outcome.status) || (outcome.status === 'passed' && check.status !== 'healthy')) {
     return unverified('The same operation requires a fresh passing signed application outcome under the replacement');
   }
+  const probeReceivedAt = check.probeReceivedAt ?? null;
+  const applicationReceivedAt = outcome.receivedAt ?? null;
+  if (requireReceiptTiming) {
+    const hold = (code, reason) => ({ ...unverified(reason),
+      receiptHold: { code, operationSha256, probeReceivedAt, applicationReceivedAt } });
+    const inWindow = time => validTime(time) && time >= loaded.event.stateAt && time >= context.since && time <= health.at;
+    if (!probeReceivedAt) return hold('probe-receipt-time-unknown', 'The signed workflow probe receipt time is unknown');
+    if (!inWindow(probeReceivedAt)) return hold('probe-receipt-outside-window', 'The workflow probe receipt falls outside the replacement verification window');
+    if (!inWindow(applicationReceivedAt)) return hold('application-receipt-outside-window',
+      'The application outcome receipt falls outside the replacement verification window');
+    if (check.decisions?.some(decision => decision.evidence && !inWindow(decision.receivedAt))) {
+      return hold('verifier-receipt-outside-window', 'A verifier decision receipt falls outside the replacement verification window');
+    }
+  }
   const { signer: probeSigner } = openSignedEnvelope(check.evidence, 'workflow-check', scope.trust.evidenceKeys);
   const { signer: outcomeSigner } = openSignedEnvelope(outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
   const consumerSigners = [issuer, distribution, runtime];
@@ -91,6 +105,7 @@ export function consumerOutcome(row, health, context, scope) {
     return unverified('Application and probe evidence require signers separate from the enrolled consumer evidence keys');
   }
   const proof = { operationSha256, assertion: outcome.assertion, observedAt: outcome.observedAt,
+    ...(requireReceiptTiming && { probeReceivedAt, applicationReceivedAt }),
     probeSha256: hash(check.evidence), outcomeSha256: hash(outcome.evidence), ...(exercised.evidence && { useSha256: hash(exercised.evidence) }) };
   return { status: outcome.status, proof,
     ...(outcome.status === 'failed' && { reason: 'The signed application outcome failed under the replacement' }) };
