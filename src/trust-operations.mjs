@@ -11,7 +11,7 @@ import { matchConsumer, reviewCurrentConsumer, TrustConsumers, validateConsumerE
 import { prepareConsumerBundles, validateTlsAnchorObservation } from './trust-bundles.mjs';
 import { runtimeCorrelationByteLimit } from './trust-runtime-correlation.mjs';
 import { runtimeDispatchKind, runtimeNoticeKinds, runtimeRouteKey, runtimeRoutingByteLimit, runtimeRoutingLimit } from './trust-runtime-routing.mjs';
-import { runtimeAlerts, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
+import { runtimeAlerts, runtimeBatchTimingAllowed, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentSignals, TrustIncidentRelationships } from './trust-incident-relationships.mjs';
 import { incidentArtifactDeployments, incidentDeploymentBytes, incidentDeploymentContext, incidentDeploymentLimit,
@@ -568,7 +568,7 @@ export class TrustOperations {
     assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Runtime telemetry is for another target');
     assert.equal(payload.workflow, id, 'Runtime telemetry is for another workflow');
     const observed = Date.parse(payload.observedAt);
-    assert.ok(observed <= now + 5000 && observed >= now - 86_400_000, 'Runtime heartbeat is outside the receipt window');
+    assert.ok(runtimeBatchTimingAllowed(observed, now), 'Runtime heartbeat is outside the receipt window');
     return this.transaction(() => {
       const workflow = this.workflow(target, id);
       assert.equal(payload.version, workflow.version, 'Workflow changed since this runtime batch was issued');
@@ -628,7 +628,7 @@ export class TrustOperations {
     const report = { schemaVersion: 1, kind: 'trust-runtime-report', targetSha256: scope.selected.targetSha256, workflow: id, version: workflow.version,
       policy: policy ?? null, since: since ?? null, at: date(now), sourceEvidenceVersion: 2, signalEvidenceVersion: 1,
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
-      ...(includeWindowReceipts && { windowEvidenceVersion: 1, heartbeatEvidenceVersion: 1, correlationEvidence,
+      ...(includeWindowReceipts && { windowEvidenceVersion: 2, heartbeatEvidenceVersion: 1, correlationEvidence,
         notificationRouting: this.#runtimeRoutingEvidence(scope.selected.targetSha256, workflow, date(now)) }), sources };
     return { ...report, evidence: seal(report, scope.privateKey) };
   }

@@ -8,8 +8,8 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 assert.ok(file && flags.every(flag => ['--require-window-replay', '--require-operation-correlation', '--require-heartbeat-replay',
   '--require-window-boundaries', '--require-operation-receipt-timing', '--require-runtime-routing', '--require-collector-coverage',
-  '--require-collector-oauth'].includes(flag)),
-  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries] [--require-operation-receipt-timing] [--require-runtime-routing] [--require-collector-coverage] [--require-collector-oauth]');
+  '--require-collector-oauth', '--require-runtime-batch-receipt-timing'].includes(flag)),
+  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries] [--require-operation-receipt-timing] [--require-runtime-routing] [--require-collector-coverage] [--require-collector-oauth] [--require-runtime-batch-receipt-timing]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -36,6 +36,24 @@ const requireOperationReceiptTiming = flags.includes('--require-operation-receip
 const requireRuntimeRouting = flags.includes('--require-runtime-routing');
 const requireCollectorCoverage = flags.includes('--require-collector-coverage');
 const requireCollectorOAuth = flags.includes('--require-collector-oauth');
+const requireRuntimeBatchTiming = flags.includes('--require-runtime-batch-receipt-timing');
+if (requireRuntimeBatchTiming) {
+  assert.ok(payload.delayedBatchCutoff, 'Missing the signed delayed runtime batch cutoff');
+  const { before: earlier, after: later, eventSha256 } = payload.delayedBatchCutoff;
+  const cutoff = runtime(earlier);
+  const received = runtime(later);
+  for (const snapshot of [cutoff, received]) {
+    assert.equal(snapshot.report.windowEvidenceVersion, 2);
+    for (const field of ['workflow', 'version', 'policy', 'since']) assert.equal(snapshot.report[field], before[field]);
+  }
+  assert.ok(!cutoff.result.runtimeEventReceipts.some(item => item.eventSha256 === eventSha256));
+  const timing = received.result.runtimeEventReceipts.find(item => item.eventSha256 === eventSha256);
+  assert.ok(timing && timing.source === 'webhook-east' && timing.observedAt < cutoff.report.at &&
+    cutoff.report.at < timing.receivedAt && timing.receivedAt === received.report.at && timing.availableAt === timing.receivedAt,
+    'The delayed runtime batch must be counted at its verified receipt time');
+  const source = snapshot => snapshot.report.sources.find(row => row.rule.source === timing.source);
+  assert.equal(source(received).counts.failed, source(cutoff).counts.failed + 1);
+}
 if (requireCollectorOAuth) {
   assert.ok(Array.isArray(payload.collectorOAuth) && payload.collectorOAuth.length === 3, 'Missing the three signed OAuth collector checkpoints');
   const [initial, denied, resumed] = payload.collectorOAuth.map((document, index) => {
@@ -243,6 +261,7 @@ console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevisio
   ...(requireHeartbeatReplay && { sourceOutageAndResumptionVerified: true }),
   ...(requireWindowBoundaries && { carryInOutageVerified: true, futureObservationCutoffVerified: true }),
   ...(requireOperationReceiptTiming && { operationReceiptCutoffsVerified: true }),
+  ...(requireRuntimeBatchTiming && { runtimeBatchReceiptCutoffVerified: true }),
   ...(requireRuntimeRouting && { runtimeOwnershipChangeVerified: true }),
   ...(requireCollectorCoverage && { collectorCoverageReasonsVerified: true }),
   ...(requireCollectorOAuth && { collectorOAuthRecoveryVerified: true }) }));
