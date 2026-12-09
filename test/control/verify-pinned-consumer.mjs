@@ -42,7 +42,12 @@ assert.equal(pinned.after.replacementTiming.firstUseMs, null);
 assert.ok(Object.values(external.after.replacementTiming).every(value => value === null));
 if (flag === '--require-timing-expiry') assert.ok(payload.expiryImpact, 'Current pinned consumer proof must include issuance evidence expiry');
 if (payload.expiryImpact) {
-  const expiry = verifyReloadReview(payload.plan, { ...payload.evidence, afterImpact: payload.expiryImpact }, scope);
+  const { payload: after } = openSignedEnvelope(payload.evidence.after, 'trust-consumer-report', [scope.coordinator]);
+  const issued = after.consumers.find(row => row.rule.id === primary.id).stages.issued.event;
+  const expiryAt = Date.parse(issued.observedAt) + after.maxAgeSeconds * 1000;
+  const { payload: impact } = openSignedEnvelope(payload.expiryImpact, 'trust-impact', [scope.coordinator]);
+  assert.equal(impact.at, new Date(expiryAt).toISOString(), 'Expiry rehearsal must replay at the signed issuance freshness deadline');
+  const expiry = verifyReloadReview(payload.plan, { ...payload.evidence, afterImpact: payload.expiryImpact }, scope, expiryAt);
   const current = expiry.consumerProgress.find(row => row.id === primary.id).after;
   assert.equal(current.status, 'replacement-unverified');
   assert.equal(current.replacementTiming.issuedAt, null);
