@@ -9,6 +9,11 @@ const date = value => new Date(value).toISOString();
 const profiles = ['delegated-action', 'signed-webhook', 'federated-session', 'artifact-signature'];
 const retireReasons = ['revoked', 'expired', 'retired-credential'];
 const denyReasons = [...retireReasons, 'invalid-signature', 'audience-mismatch', 'scope-denied', 'issuer-denied', 'policy-denied'];
+export const verifierDecisionReasons = {
+  accepted: ['authorized'],
+  denied: denyReasons,
+  unverified: ['no-decision', 'source-unavailable', 'challenge-inconclusive'],
+};
 
 export function validateDecisionRequirements(input, paths, keys, vantages, outcomes) {
   assert.ok(input && typeof input === 'object' && !Array.isArray(input), 'Set verifier decisions by required path');
@@ -59,8 +64,8 @@ export function validateDecision(event) {
   if (event.profile === 'artifact-signature') assert.match(event.artifactSha256, sha256);
   assert.ok(profiles.includes(event.profile) && ['live', 'rehearsal'].includes(event.lane) &&
     ['operation', 'retirement'].includes(event.purpose), 'Invalid verifier decision profile or lane');
-  const reasons = { accepted: ['authorized'], denied: denyReasons, unverified: ['no-decision', 'source-unavailable', 'challenge-inconclusive'] };
-  assert.ok(Object.hasOwn(reasons, event.result) && reasons[event.result].includes(event.reason), 'Invalid verifier result or reason');
+  assert.ok(Object.hasOwn(verifierDecisionReasons, event.result) && verifierDecisionReasons[event.result].includes(event.reason),
+    'Invalid verifier result or reason');
   if (Object.hasOwn(event, 'tokenSignatureAlgorithm') && event.tokenSignatureAlgorithm !== null) {
     assert.ok(['ES256', 'RS256'].includes(event.tokenSignatureAlgorithm) && event.result !== 'unverified' && event.reason !== 'invalid-signature',
       'A token signing algorithm requires a verified signature');
@@ -128,16 +133,17 @@ export class TrustDecisions {
     assert.equal(result.changes, 1, 'This operation already has a terminal decision for this purpose');
   }
 
-  operationInWindow(check, rule, keys, from, to) {
+  operationInWindow(check, rule, keys, from, to, { includeUnverified = false } = {}) {
     if (!check.operationSha256) return null;
-    const row = this.db.prepare('SELECT document FROM trust_verifier_events WHERE scope=? AND workflow=? AND version=? AND path=?' +
-      " AND stream=? AND operation=? AND purpose='operation' AND result<>'unverified' AND observed_at>=? AND observed_at<=? AND received_at<=?")
+    const row = this.db.prepare('SELECT document,received_at FROM trust_verifier_events WHERE scope=? AND workflow=? AND version=? AND path=?' +
+      " AND stream=? AND operation=? AND purpose='operation' AND observed_at>=? AND observed_at<=? AND received_at<=?" +
+      (includeUnverified ? " ORDER BY result='unverified',observed_at DESC,event LIMIT 1" : " AND result<>'unverified'"))
       .get(...operationBinding(check), from, to, to);
     if (!row) return null;
     const evidence = JSON.parse(row.document);
     const { payload, signer } = openSignedEnvelope(evidence, 'workflow-verifier', keys);
     matchDecisionRule(payload, signer, rule);
-    return { payload, evidence };
+    return { payload, evidence, receivedAt: row.received_at };
   }
 
   assess(check, rule, keys, now, since, maxAgeSeconds) {

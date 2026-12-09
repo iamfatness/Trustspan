@@ -15,7 +15,9 @@ import { observeAdmission, signArtifactManifest } from '../../src/release-artifa
 import { verificationScope } from '../../src/release-journal.mjs';
 import { digest, evidenceKeyId, measurement, nonce, seal, target } from '../../src/operator-evidence.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
+import { signDecision } from '../../src/trust-decisions.mjs';
 import { dnsChangeApproval } from '../../src/trust-dns-actions.mjs';
+import { dnsPolicy } from '../../src/trust-dns.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { inspectTrustBundle } from '../../src/trust-bundles.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
@@ -3580,6 +3582,44 @@ try {
     [edges[0].id, 'east-client', issuerDigest, audienceDigest, 'unknown'],
     [edges[0].id, 'west-client', issuerDigest, audienceDigest, 'unknown'],
   ]);
+
+  assert.equal((await send('operator', 'monitor', { version: federationSetup.version, policy })).status, 200);
+  await wait(5);
+  const unavailableBinding = { targetSha256: selected.targetSha256, workflow: 'checkout', version: federationSetup.version,
+    path: edges[0].id, policy, lane: 'live', vantage: 'east-client', operationSha256: hash('console unavailable verifier') };
+  const observedAt = new Date().toISOString();
+  const unavailableReceipt = signDecision({ ...unavailableBinding, profile: 'federated-session', source: previousVerifier.source,
+    action: previousVerifier.action, purpose: 'operation', observedAt, eventSha256: hash('console unavailable event'), result: 'unverified',
+    reason: 'source-unavailable', credentialSha256: hash('console unknown credential'), issuerSha256: null, audienceSha256: null,
+    tokenSignatureAlgorithm: null }, verifierObserver.privateKey);
+  const recordedUnavailable = await send('operator', 'verifier', unavailableReceipt);
+  assert.equal(recordedUnavailable.status, 200, await recordedUnavailable.text());
+  const transitionTopology = await fetch(base + topologyAPI, { headers: { authorization: 'Bearer ' + roles.operator } })
+    .then(response => response.json());
+  const dnsConfig = transitionTopology.corrections.find(item => item.kind === 'dns' && item.value.path === edges[0].id).value.config;
+  const resolvedDnsPolicy = dnsPolicy(dnsConfig, dnsConfig.name);
+  const transitionDns = { zone: resolvedDnsPolicy.zone, name: resolvedDnsPolicy.name, type: resolvedDnsPolicy.type,
+    resolver: resolvedDnsPolicy.resolver, resolverSha256: resolvedDnsPolicy.resolverSha256,
+    policySha256: resolvedDnsPolicy.policySha256, status: 'resolved',
+    authenticated: false, addresses: ['192.0.2.10'], detail: 'Fixture hostname resolved' };
+  const federationCheck = binding => seal({ ...binding, schemaVersion: 1, kind: 'workflow-check',
+    observedAt: new Date().toISOString(), identitySha256: hash('test federation gateway'), trust: 'accepted',
+    operation: 'failed', detail: 'A fixture verifier could not confirm the operation', dns: transitionDns }, observer.privateKey);
+  const observedUnavailable = await send('operator', 'check', federationCheck(unavailableBinding));
+  assert.equal(observedUnavailable.status, 200, await observedUnavailable.text());
+  await wait(5);
+  assert.equal((await send('operator', 'check', federationCheck({ ...unavailableBinding, operationSha256: hash('console missing verifier') }))).status, 200);
+  await settingsView.selectOption('transitions');
+  await page.getByLabel('Cryptographic purpose').selectOption('federation-token-signature');
+  await page.getByRole('checkbox', { name: 'Include signed receipts' }).check();
+  await page.getByRole('button', { name: 'Measure transition' }).click();
+  await page.getByText('Verifier outcomes · 1 missing decision · 1 source unavailable', { exact: true }).first().waitFor();
+  const outcomesDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed transition report' }).click();
+  const verifierOutcomes = verifyTrustExport(JSON.parse(readFileSync(await (await outcomesDownload).path(), 'utf8')), 'trust-transition',
+    verificationScope(verification));
+  assert.deepEqual(verifierOutcomes.verifierOutcomes, { 'missing-decision': 1, 'source-unavailable': 1 });
+  assert.equal(verifierOutcomes.verifierReceiptsVerified, 1);
 
   console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
