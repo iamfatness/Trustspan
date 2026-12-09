@@ -113,33 +113,44 @@ function probe(ctx, lane, outcome = 'rejected', group = 'X25519MLKEM768', operat
       ...(anchorControl && { trustAnchorSha256: anchorControl.candidateAnchorSha256 }),
       publicKeyAlgorithm: 'rsa', rsaBits: 2048, curve: null, signatureOid: '1.2.840.113549.1.1.11' } }, ctx.observer.privateKey), now);
 }
-function stages(ctx, lane, consumer, effective = ctx.replacement, operationSha256) {
+function stages(ctx, lane, consumer, effective = ctx.replacement, operationSha256, pendingExercise) {
   for (const [stage, digest, signer] of [['issued', ctx.replacement, ctx.issuer], ['distributed', ctx.replacement, ctx.delivery],
     ['loaded', effective, ctx.runtime], ['exercised', effective, ctx.runtime]]) {
     if (stage === 'exercised' && effective === null) continue;
     now++;
-    trust.observeConsumer(ctx.id, 'checkout', signConsumerEvidence({ targetSha256: ctx.scope.selected.targetSha256,
+    const document = signConsumerEvidence({ targetSha256: ctx.scope.selected.targetSha256,
       workflow: 'checkout', version: ctx.workflow.version, policy: ctx.policy, path: ctx.path, lane, vantage: null,
       consumer, stage, digest, observedAt: at(), stateAt: digest ? at() : null, validUntil: null,
-      ...(stage === 'exercised' && operationSha256 && { operationSha256 }) }, signer.privateKey), now);
+      ...(stage === 'exercised' && operationSha256 && { operationSha256 }) }, signer.privateKey);
+    if (stage === 'exercised' && pendingExercise) pendingExercise.push(document);
+    else trust.observeConsumer(ctx.id, 'checkout', document, now);
   }
 }
 function checkout(ctx, lane, { correlate = true, retirement = 'rejected', group = 'X25519MLKEM768', result = 'passed', anchorControl,
-  probeBeforeLoad = false } = {}) {
+  probeBeforeLoad = false, outcomeReceiptDelayMs = 0, exerciseReceiptDelayMs = 0 } = {}) {
   const operationSha256 = hash({ lane, at: at(), target: ctx.id });
   const observe = () => probe(ctx, lane, retirement, group, operationSha256, anchorControl);
   let observation = probeBeforeLoad ? observe() : null;
+  const pendingExercise = exerciseReceiptDelayMs ? [] : null;
   if (correlate) {
-    for (const consumer of ctx.names) stages(ctx, lane, consumer, ctx.replacement, operationSha256);
+    for (const consumer of ctx.names) stages(ctx, lane, consumer, ctx.replacement, operationSha256, pendingExercise);
   }
   if (!probeBeforeLoad) observation = observe();
   if (result) {
     const { assertion, source, provenance } = ctx.outcome;
     now++;
-    trust.observeOutcome(ctx.id, 'checkout', signWorkflowOutcome({ targetSha256: ctx.scope.selected.targetSha256,
+    const document = signWorkflowOutcome({ targetSha256: ctx.scope.selected.targetSha256,
       workflow: 'checkout', version: ctx.workflow.version, path: ctx.path, policy: ctx.policy, lane,
       assertion, source, provenance, operationSha256, eventSha256: hash({ operationSha256, result }),
-      observedAt: at(), result }, ctx.application.privateKey), now);
+      observedAt: at(), result }, ctx.application.privateKey);
+    now += outcomeReceiptDelayMs;
+    trust.observeOutcome(ctx.id, 'checkout', document, now);
+  }
+  if (pendingExercise) {
+    now += exerciseReceiptDelayMs;
+    for (const document of pendingExercise) trust.observeConsumer(ctx.id, 'checkout', document, now);
+    now += 5;
+    for (const document of pendingExercise) trust.observeConsumer(ctx.id, 'checkout', document, now);
   }
   return observation;
 }
@@ -595,7 +606,7 @@ try {
   checkoutWithEarlyReceipt(west, 'live', 'application');
   assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover/);
   emergencyReceiptTiming.completion = exportConsumerReceiptHold(plan, scopes, 'completion', west, west, 'application-receipt-outside-window');
-  checkout(west, 'live');
+  checkout(west, 'live', { exerciseReceiptDelayMs: 700 });
   assert.equal(rollouts.complete(plan.id, operator, now).status, 'complete');
   const completed = rollouts.export(plan.id, operator, now);
   const verifiedEmergency = verifyTrustExport(completed, 'trust-rollout', east.scope, scopes, now);
@@ -770,7 +781,7 @@ try {
   const { payload: earlyCompletion } = openSignedEnvelope(plannedReceiptTiming.completion, 'trust-rollout', [east.scope.coordinator]);
   assert.throws(() => verifyTrustExport(seal({ ...earlyCompletion, status: 'verified', retired: true }, east.scope.privateKey),
     'trust-rollout', east.scope, scopes, now), /probe receipt falls outside/);
-  checkout(west, 'live');
+  checkout(west, 'live', { outcomeReceiptDelayMs: 500 });
   assert.equal(rollouts.complete(planned.id, operator, now).status, 'complete');
   const plannedCompletion = rollouts.export(planned.id, operator, now);
   const verified = verifyTrustExport(plannedCompletion, 'trust-rollout', east.scope, scopes, now);
@@ -780,6 +791,11 @@ try {
   assert.equal(verified.waveTargetsVerified, 2);
   assert.equal(verified.waveDispatchesVerified, 2);
   assert.equal(verified.retired, true);
+  const invalidStageReceipt = openSignedEnvelope(plannedCompletion, 'trust-rollout', [east.scope.coordinator]).payload;
+  const exercise = invalidStageReceipt.waveLive[1].consumerProof[0].stages.exercised;
+  exercise.receivedAt = at(1);
+  assert.throws(() => verifyTrustExport(seal(invalidStageReceipt, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /Consumer receipt is outside the signed evidence window/);
   const missingReceiptPolicy = openSignedEnvelope(plannedCompletion, 'trust-rollout', [east.scope.coordinator]).payload;
   const missingPolicyProof = openSignedEnvelope(missingReceiptPolicy.promotionDecisions[1], 'trust-wave-decision', [east.scope.coordinator]).payload;
   delete missingPolicyProof.shadow.evidence.consumerReceiptTimingRequired;
@@ -828,7 +844,8 @@ try {
   rotation.latestTransitionRollout = exerciseLatestTransitionRollout();
   verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true,
     requireDispatchEvidence: true, requireQueuedWithdrawal: true, requireEmergencyDispatch: true, requireCaRetirementControls: true,
-    requireLatestTransitionRollout: true, requireRecordedDispatchHolds: true, requireRolloutProbeReceipts: true, requireConsumerReceiptChronology: true });
+    requireLatestTransitionRollout: true, requireRecordedDispatchHolds: true, requireRolloutProbeReceipts: true, requireConsumerReceiptChronology: true,
+    requireRetirementReceiptTiming: true });
   if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify(rotation, null, 2) + '\n');
   console.log('Emergency and planned rotation verified destination gates, signed dispatch rechecks, post-cutover checks, and offline retirement.');
 } finally {

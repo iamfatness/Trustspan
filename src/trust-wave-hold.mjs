@@ -18,9 +18,12 @@ export function measureWavePaths(proof, binding) {
     if (unknownReceipt && status === 'healthy') status = 'probe-receipt-unknown';
     else if (retired) status = 'verified';
     else if (binding.retiredIdentity !== null && status === 'healthy') status = 'retirement-unverified';
+    const receiptTimes = [check.probeReceivedAt, ...(check.outcome?.evidence ? [check.outcome.receivedAt] : []),
+      ...(check.decisions ?? []).filter(decision => decision.evidence).map(decision => decision.receivedAt)];
     return { path, observer, status, supportGroup: item.owner ?? null, ownerSource: item.ownerSource ?? null,
       observedAt: check.observedAt ?? null, retirementControl: check.retirement?.outcome ?? null,
       ...(receiptRequired && { probeReceivedAt: check.probeReceivedAt ?? null }),
+      requiredReceiptAt: retired && receiptTimes.every(Boolean) ? latestTime(receiptTimes) : null,
       requiredEvidenceAt: retired ? latestTime([check.observedAt, check.outcome?.observedAt,
         ...(check.decisions ?? []).map(receipt => receipt.observedAt)]) : null };
   }));
