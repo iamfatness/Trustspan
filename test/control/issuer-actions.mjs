@@ -316,11 +316,12 @@ extendedKeyUsage = serverAuth
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
   }
-  const probe = async (server, options = {}) => trust.observe(target, workflow.id, await runTrustProbe({
+  const checkoutProbe = (server, options = {}) => runTrustProbe({
     targetSha256: scope.selected.targetSha256, signingKeyFile: write('probe.pem', probeKey.privateKey), workflow: workflow.id, version: workflow.version,
     path: edge.id, policy, lane: 'live', url: 'https://localhost:' + server.address().port + '/', caFile: path('ca.pem'),
     expectedStatus: 200, expectedBodySha256: digest('checkout passed'), disallowedIdentities: [], ...options,
-  }));
+  });
+  const probe = async (server, options) => trust.observe(target, workflow.id, await checkoutProbe(server, options));
   await probe(servers[0]);
   const baseline = trust.view(target).workflows[0].health.paths[0];
   assert.equal(baseline.status, 'healthy', baseline.detail);
@@ -518,8 +519,32 @@ extendedKeyUsage = serverAuth
   assert.equal(renewals.deliveryHold(target, expiredNotice, pastExpiry), 'ownership-changed');
   discoverCheckout(to);
   successorResponse = 'checkout passed';
-  const serving = await probe(servers[1], { crlFile: path('issuer.crl.pem'),
-    retiredChallenge: { url: 'https://localhost:' + servers[0].address().port + '/', identitySha256: priorFingerprint } });
+  const retirementProbe = { crlFile: path('issuer.crl.pem'),
+    retiredChallenge: { url: 'https://localhost:' + servers[0].address().port + '/', identitySha256: priorFingerprint } };
+  const migratedDocument = await checkoutProbe(servers[1], retirementProbe);
+  const migratedProbe = trust.observe(target, workflow.id, migratedDocument);
+  // Reproduce a retained probe from before the coordinator recorded first receipt times.
+  assert.equal(db.prepare('UPDATE trust_checks SET received_at=NULL WHERE scope=? AND workflow=? AND version=? AND path=? AND observed_at=?')
+    .run(scope.selected.targetSha256, workflow.id, workflow.version, edge.id, migratedProbe.observedAt).changes, 1);
+  trust.observe(target, workflow.id, migratedDocument);
+  const unknownReceiptProgress = renewals.progress(target, job.id);
+  const unknownReceipt = verifyTrustExport(unknownReceiptProgress, 'certificate-renewal-progress', scope);
+  assert.equal(unknownReceipt.status, 'issued-awaiting-client');
+  assert.equal(unknownReceipt.clientChecks[0].replacementObserved, true);
+  assert.equal(unknownReceipt.clientChecks[0].pathStatus, 'healthy');
+  assert.equal(unknownReceipt.clientChecks[0].probeReceivedAt, null);
+  assert.equal(unknownReceipt.clientChecks[0].blocker, 'probe-receipt-time-unknown');
+  const { payload: heldReport } = openSignedEnvelope(actions.report(target, requested.proposal.id).evidence,
+    'issuer-action-report', [scope.coordinator]);
+  assert.throws(() => verifyTrustExport(seal({ ...heldReport, client: 'verified' }, coordinator.privateKey),
+    'issuer-action-report', scope), /Issuer client status differs from the signed workflow evidence/);
+  assert.equal(renewals.view(target).jobs[0].status, 'issued-awaiting-client');
+  assert.throws(() => renewals.configure(target, operator, advance), /Verify the renewed leaf/);
+  assert.throws(() => renewals.evidence(target, job.id), /no signed renewal completion record/);
+  await delay(20);
+  const servingDocument = await checkoutProbe(servers[1], retirementProbe);
+  await delay(20);
+  const serving = trust.observe(target, workflow.id, servingDocument);
   assert.equal(serving.identitySha256, successorFingerprint);
   assert.deepEqual(serving.retirement, { identitySha256: priorFingerprint, outcome: 'rejected', reason: 'certificate-revoked' });
   const renewed = actions.report(target, requested.proposal.id);
@@ -614,7 +639,10 @@ extendedKeyUsage = serverAuth
   assert.equal(timing.requiredApplicationReceipts, 0);
   assert.equal(timing.requiredVerifierReceipts, 0);
   assert.equal(timing.lastRequiredApplicationReceiptAt, null);
-  assert.equal(timing.firstRetainedProbeAt, timing.latestRequiredEvidenceAt);
+  assert.equal(timing.firstRetainedProbeAt, serving.observedAt);
+  assert.ok(timing.firstRequiredProbeReceiptAt > timing.firstRetainedProbeAt);
+  assert.equal(timing.lastRequiredProbeReceiptAt, timing.firstRequiredProbeReceiptAt);
+  assert.equal(timing.lastRequiredProbeReceiptAt, timing.latestRequiredEvidenceAt);
   assert.ok(timing.approvalToIssuerConfirmationMs >= 0 && timing.issuerToFirstRetainedProbeMs > 0 &&
     timing.issuerToScheduleAdvancementMs >= timing.issuerToLatestRequiredEvidenceMs);
   const restartedAfterCompletion = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
@@ -644,6 +672,7 @@ extendedKeyUsage = serverAuth
   assert.throws(() => verifyTrustExport(clockSkewed(), 'certificate-renewal-completion', scope),
     /Probe observation is after the workflow evidence cutoff/);
   // Legacy issuer proofs could carry clock skew without recording receipt timing.
+  delete aheadClock.requireClientReceiptTiming;
   delete aheadClock.observations[0].probeReceiptCutoff;
   delete check.probeReceivedAt;
   const skewedTiming = verifyTrustExport(clockSkewed(), 'certificate-renewal-completion', scope).timing;
@@ -680,7 +709,7 @@ extendedKeyUsage = serverAuth
       schemaVersion: 1, scenario: 'short-certificate-renewal', evidenceClass: 'fixture', sourceRevision,
       verification, manifest: { workflow: workflow.id, version: workflow.version, path: edge.id, policy, target },
       providerOnly: priorDeploy.evidence, applicationFailed: blockedByApplication.evidence, completion,
-      progress: { application: failedProgress, lifetime: limitedProgress, ready: readyProgress },
+      progress: { application: failedProgress, unknownReceipt: unknownReceiptProgress, lifetime: limitedProgress, ready: readyProgress },
       routing: { before: originalOwnerHealth, after: currentOwnerHealth, receipt },
     }, null, 2) + '\n');
   }

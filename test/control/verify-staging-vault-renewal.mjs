@@ -254,18 +254,26 @@ export function verifyStagingVaultRenewal(packet, revision) {
       kind: renewalAdvanceReminder, recipients: event.recipients, ...(event.routingSha256 && { routingSha256: event.routingSha256 }) }));
   }
   const { timing } = verified;
+  const probeReceiptsVerified = Object.hasOwn(timing, 'firstRequiredProbeReceiptAt');
+  const probeReceipts = probeReceiptsVerified ? recovered.matches.map(({ check }) => check.probeReceivedAt).sort() : [];
+  if (probeReceiptsVerified) {
+    assert.ok(probeReceipts.every(time => time >= timing.issuerConfirmedAt && time <= verified.completedAt));
+    assert.equal(timing.firstRequiredProbeReceiptAt, probeReceipts[0]);
+    assert.equal(timing.lastRequiredProbeReceiptAt, probeReceipts.at(-1));
+  }
   assert.equal(timing.requiredClientChecks, observers.length);
   assert.equal(timing.requiredApplicationReceipts, observers.length);
   assert.equal(timing.firstRetainedProbeAt, completedOrders.map(({ probe }) => probe.observedAt).sort()[0]);
   assert.equal(timing.lastRequiredApplicationReceiptAt, recovered.matches.map(({ check }) => check.outcome.receivedAt).sort().at(-1));
-  assert.equal(timing.latestRequiredEvidenceAt, timing.lastRequiredApplicationReceiptAt);
+  assert.equal(timing.latestRequiredEvidenceAt,
+    [timing.lastRequiredApplicationReceiptAt, timing.lastRequiredProbeReceiptAt].filter(Boolean).sort().at(-1));
   assert.ok(timing.issuerToFirstRetainedProbeMs < timing.issuerToLatestRequiredEvidenceMs &&
     timing.issuerToLatestRequiredEvidenceMs <= timing.issuerToScheduleAdvancementMs);
   return { evidenceClass: stage.evidenceClass, sourceRevision: revision, vaultVersion: stage.vaultVersion, workflow: health.workflow,
     predecessorValiditySeconds: verified.predecessorValiditySeconds, replacementValiditySeconds: verified.replacementValiditySeconds,
     maximumReplacementLifetimeHours: verified.maximumReplacementLifetimeHours, rejectedLifetimeLimitHours: limit,
     replacementFingerprint: verified.replacementFingerprint, sameOrderAcknowledged: true, deadlineMet: true, timing,
-    ...(hasProgress && { signedProgressVerified: true }),
+    ...(hasProgress && { signedProgressVerified: true }), ...(probeReceiptsVerified && { probeReceiptsVerified }),
     ...(multiObserver && { verifiedObservers: observers, heldOnOlderLeaf: true, heldOnMissingObserverOutcome: true }),
     ...(hasRestart && { restartReplayVerified: true }), ...(hasReminder && { advanceReminderVerified: true }) };
 }

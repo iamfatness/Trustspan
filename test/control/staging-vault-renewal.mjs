@@ -336,6 +336,7 @@ try {
   assert.ok(verified.signedProgressVerified && verified.heldOnOlderLeaf && verified.heldOnMissingObserverOutcome);
   assert.equal(verified.restartReplayVerified, true);
   assert.equal(verified.advanceReminderVerified, true);
+  assert.equal(verified.probeReceiptsVerified, true);
   console.log(JSON.stringify(verified));
   writeFileSync(output, JSON.stringify(evidence) + '\n', { mode: 0o644 });
 } finally {

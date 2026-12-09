@@ -546,7 +546,7 @@ function verifyRenewalRouting(report, scope, renewal) {
   assert.ok(accepted.event.routingSha256, 'The new notice must bind its current path and support group');
 }
 
-export function verifyShortCertificateRenewal(report, expectedSource, { requireRouting = false } = {}) {
+export function verifyShortCertificateRenewal(report, expectedSource, { requireRouting = false, requireProbeReceipts = false } = {}) {
   checkManifest(report, 'short-certificate-renewal', expectedSource);
   assert.equal(report.evidenceClass, 'fixture');
   const scope = verificationScope(report.verification);
@@ -601,6 +601,30 @@ export function verifyShortCertificateRenewal(report, expectedSource, { requireR
     assert.equal(ready.replacementLifetimeLimitMet, true);
     assert.deepEqual(checkpoints.map(item => item.status), ['issued-awaiting-client', 'replacement-lifetime-exceeded', 'client-verified']);
   }
+  if (requireProbeReceipts) assert.ok(report.progress?.unknownReceipt, 'Current package requires the signed renewal receipt hold');
+  if (report.progress?.unknownReceipt) {
+    const held = verifyTrustExport(report.progress.unknownReceipt, 'certificate-renewal-progress', scope);
+    const [check] = held.clientChecks;
+    const { timing } = verified;
+    assert.equal(held.jobId, verified.jobId);
+    assert.equal(held.issuerActionId, verified.issuerActionId);
+    assert.equal(held.status, 'issued-awaiting-client');
+    assert.equal(held.client, 'unverified');
+    assert.equal(held.replacementFingerprint, verified.replacementFingerprint);
+    assert.ok(failed.at <= held.at && held.at < timing.firstRetainedProbeAt, 'Renewal receipt hold is outside the fixture sequence');
+    assert.equal(held.clientChecks.length, 1);
+    assert.equal(check.workflow, manifest.workflow);
+    assert.equal(check.path, manifest.path);
+    assert.equal(check.observedIdentitySha256, verified.replacementFingerprint);
+    assert.equal(check.replacementObserved, true);
+    assert.equal(check.pathStatus, 'healthy');
+    assert.equal(check.probeReceivedAt, null);
+    assert.equal(check.blocker, 'probe-receipt-time-unknown');
+    assert.ok(timing.firstRetainedProbeAt < timing.firstRequiredProbeReceiptAt &&
+      timing.firstRequiredProbeReceiptAt === timing.lastRequiredProbeReceiptAt &&
+      timing.lastRequiredProbeReceiptAt === timing.latestRequiredEvidenceAt &&
+      timing.latestRequiredEvidenceAt <= verified.completedAt, 'Renewal completion omits the retained probe receipt time');
+  }
   if (requireRouting) assert.ok(report.routing, 'Current package requires signed renewal routing evidence');
   if (report.routing) verifyRenewalRouting(report, scope, verified);
   return { scenario: report.scenario, evidenceClass: report.evidenceClass, workflow: manifest.workflow,
@@ -609,13 +633,14 @@ export function verifyShortCertificateRenewal(report, expectedSource, { requireR
     ...(verified.replacementLifetimeLimitMet && { maximumReplacementLifetimeHours: verified.maximumReplacementLifetimeHours,
       replacementLifetimeLimitMet: true }),
     shorterLifetimeVerified: true, heldOnFailedOperation: true, deadlineMet: true, completionVerified: true, timing: verified.timing,
-    ...(report.progress && { signedProgressVerified: true }) };
+    ...(report.progress && { signedProgressVerified: true }),
+    ...(report.progress?.unknownReceipt && { heldOnUnknownProbeReceipt: true }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [directory, source, ...flags] = process.argv.slice(2);
-  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-renewal-routing', '--require-artifact-impact', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls', '--require-latest-transition-rollout', '--require-recorded-dispatch-holds', '--require-rollout-probe-receipts'].includes(flag)),
-    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-renewal-routing] [--require-artifact-impact] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls] [--require-latest-transition-rollout] [--require-recorded-dispatch-holds] [--require-rollout-probe-receipts]');
+  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-renewal-routing', '--require-artifact-impact', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls', '--require-latest-transition-rollout', '--require-recorded-dispatch-holds', '--require-rollout-probe-receipts', '--require-renewal-probe-receipts'].includes(flag)),
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-renewal-routing] [--require-artifact-impact] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls] [--require-latest-transition-rollout] [--require-recorded-dispatch-holds] [--require-rollout-probe-receipts] [--require-renewal-probe-receipts]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
   const requireSignedCbom = flags.includes('--require-signed-cbom');
   console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom,
@@ -629,7 +654,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     { requireArtifactImpact: flags.includes('--require-artifact-impact'), requireMonitoringPolicyChange: flags.includes('--require-monitoring-policy-change') })));
   const renewal = 'short-certificate-renewal.json';
   const requireRouting = flags.includes('--require-renewal-routing');
-  if (requireRouting || flags.includes('--require-short-renewal') || existsSync(join(directory, renewal))) {
-    console.log(JSON.stringify(verifyShortCertificateRenewal(read(renewal), source, { requireRouting })));
+  const requireProbeReceipts = flags.includes('--require-renewal-probe-receipts');
+  if (requireRouting || requireProbeReceipts || flags.includes('--require-short-renewal') || existsSync(join(directory, renewal))) {
+    console.log(JSON.stringify(verifyShortCertificateRenewal(read(renewal), source, { requireRouting, requireProbeReceipts })));
   }
 }
