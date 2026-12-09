@@ -666,6 +666,13 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       missingEvidenceEvents: payload.checks.filter(item => !item).length, at: payload.at };
   }
   if (kind === 'trust-impact') {
+    const coordinatorBuild = Object.hasOwn(payload, 'coordinatorBuild') ? validateCoordinatorBuild(payload.coordinatorBuild) : undefined;
+    const verifyImpactConsumer = report => {
+      const consumer = verifyConsumerReport(report, scope);
+      if (coordinatorBuild && consumer.coordinatorBuild) {
+        assert.deepEqual(consumer.coordinatorBuild, coordinatorBuild, 'Impact and consumer evidence identify different coordinator builds');
+      }
+    };
     assert.equal(payload.targetSha256, scope.selected.targetSha256);
     assert.match(payload.revision, /^[a-f0-9]{64}$/);
     let observed = 0;
@@ -675,7 +682,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     for (const { workflow, version, matches, consumerEvidence } of payload.workflows) {
       const consumer = consumerEvidence ? openSignedEnvelope(consumerEvidence, 'trust-consumer-report', [scope.coordinator]).payload : null;
       if (consumer) {
-        verifyConsumerReport(consumer, scope);
+        verifyImpactConsumer(consumer);
         assert.equal(consumer.workflow, workflow);
         assert.equal(consumer.version, version);
         assert.equal(consumer.at, payload.at);
@@ -773,7 +780,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         'Consumer coverage requires signed reports');
       for (const document of payload.consumerCoverage) {
         const { payload: report } = openSignedEnvelope(document, 'trust-consumer-report', [scope.coordinator]);
-        verifyConsumerReport(report, scope);
+        verifyImpactConsumer(report);
         assert.equal(report.at, payload.at, 'Consumer coverage belongs to another observation time');
         assert.ok(!consumerReports.has(report.workflow), 'Duplicate consumer coverage report');
         consumerReports.set(report.workflow, report);
@@ -802,7 +809,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     }
     return { kind, subject: payload.subject, revision: payload.revision, workflows: payload.workflows.length,
       observed, ...(runtimeObserved && { runtimeObserved }), ...(consumerObserved && { consumerObserved }),
-      ...(consumerGaps.length && { unknownConsumerCoverage: consumerGaps.length }), gaps: payload.gaps.length, at: payload.at };
+      ...(consumerGaps.length && { unknownConsumerCoverage: consumerGaps.length }), gaps: payload.gaps.length, at: payload.at,
+      ...(coordinatorBuild && { coordinatorBuild }) };
   }
   if (kind === 'workflow-rehearsal') {
     if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
@@ -812,6 +820,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     return { kind, workflow: payload.workflow, status: payload.state, at: payload.at, ...timing };
   }
   if (kind === 'workflow-health') {
+    const coordinatorBuild = Object.hasOwn(payload, 'coordinatorBuild') ? validateCoordinatorBuild(payload.coordinatorBuild) : undefined;
     if (Object.hasOwn(payload, 'reviewedPathsSha256')) assert.match(payload.reviewedPathsSha256, sha256);
     if (Object.hasOwn(payload, 'reviewedGraphPathDetailsSha256')) assert.match(payload.reviewedGraphPathDetailsSha256, sha256);
     assert.equal(payload.schemaVersion, 1);
@@ -826,7 +835,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       assert.match(payload.incident.id, /^[a-f0-9]{64}$/);
       assert.equal(typeof payload.incident.open, 'boolean');
     }
-    return { kind, workflow: payload.workflow, status: payload.state, incident: payload.incident, at: payload.at, ...timing };
+    return { kind, workflow: payload.workflow, status: payload.state, incident: payload.incident, at: payload.at, ...timing,
+      ...(coordinatorBuild && { coordinatorBuild }) };
   }
   assert.equal(payload.scope, scope.selected.targetSha256);
   const scopedWaves = payload.waves.some(wave => wave.workflowBinding);

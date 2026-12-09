@@ -53,7 +53,7 @@ jobs:
           node test/control/staging-monitoring-restore.mjs verify-footprint "$TRUSTSPAN_PVC_RESTORE_EVIDENCE" "$GITHUB_SHA" --require-captures
           node test/control/staging-transition-outcome.mjs verify "$TRUSTSPAN_TRANSITION_EVIDENCE" "$GITHUB_SHA" --require-latest-selection
           node test/control/staging-federation-refresh.mjs verify "$TRUSTSPAN_FEDERATION_EVIDENCE" "$GITHUB_SHA"
-          node test/control/staging-manual-pin.mjs verify "$TRUSTSPAN_MANUAL_PIN_EVIDENCE" "$GITHUB_SHA" --require-reload-receipts
+          node test/control/staging-manual-pin.mjs verify "$TRUSTSPAN_MANUAL_PIN_EVIDENCE" "$GITHUB_SHA" --require-reload-receipts --require-checkpoint-builds
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-staging-manual-pin

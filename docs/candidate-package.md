@@ -302,11 +302,13 @@ The second fixture also enrolls an external consumer without a declared predeces
 
 ### Verify manual pin refresh on the installed coordinator
 
-The `staging-manual-pin.json` packet comes from an **owned staging** Helm install with a disposable HTTPS checkout and a manually reloaded client. The client rejects the replacement leaf until it loads the new pin. A private runtime socket reports what it actually loaded and exercised. The signed review holds when the workflow probe predates that load or saw a different leaf for the same operation. It verifies recovery when the client and workflow probe see the same replacement leaf and the application acknowledges that operation. The current packet verifies both recorded receipt times.
+The `staging-manual-pin.json` packet comes from an **owned staging** Helm install with a disposable HTTPS checkout and a manually reloaded client. The client rejects the replacement leaf until it loads the new pin. A private runtime socket reports what it actually loaded and exercised. The signed review holds when the workflow probe predates that load or saw a different leaf for the same operation. It verifies recovery when the client and workflow probe see the same replacement leaf and the application acknowledges that operation. The current packet verifies both recorded receipt times and checks that each signed consumer, impact, and workflow health checkpoint identifies the same coordinator package version and source commit as the staging session.
 
 ```sh
-node test/control/staging-manual-pin.mjs verify staging-manual-pin.json "$(cat SOURCE_COMMIT)" --require-reload-receipts
+node test/control/staging-manual-pin.mjs verify staging-manual-pin.json "$(cat SOURCE_COMMIT)" --require-reload-receipts --require-checkpoint-builds
 ```
+
+A reload review can span a coordinator upgrade when its workflow revision, monitoring session, and policy still match. The offline verifier reports each checkpoint's signed build independently. Older packets can be replayed without `--require-checkpoint-builds` and show `null` for checkpoints that lack build metadata.
 
 See the [consumer load and use acceptance criteria](must-have-features.md#p1--planned-cryptographic-change) for the rollout scope and remaining customer qualification.
 

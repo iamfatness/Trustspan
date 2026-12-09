@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkServerIdentity } from 'node:tls';
 import { DatabaseSync } from 'node:sqlite';
+import { readCoordinatorBuild } from '../../src/coordinator-build.mjs';
 import { digest, evidenceKeyId, openSignedEnvelope, seal, target as enrolledTarget } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
@@ -42,7 +43,8 @@ const verification = { manifest, mode: 'report', deploymentBinding: null, coordi
   approvalKeys: [approver.publicKey], maxObservationAgeSeconds: 120, maxApprovalAgeSeconds: 120,
 } };
 const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
-const trust = new TrustOperations(db, new Map([[target, scope]]));
+const build = readCoordinatorBuild() ?? { version: '1.0.0-fixture', sourceRevision: hash('fixture coordinator').slice(0, 40) };
+const trust = new TrustOperations(db, new Map([[target, scope]]), build);
 const workflowId = 'checkout';
 const policy = hash('checkout pin policy');
 const responseBody = 'Checkout acknowledged';
@@ -209,6 +211,26 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   assert.equal(recoveryOutcome.status, 'passed');
   assert.equal(recoveryOutcome.proof.operationSha256, retriedOrder.operationSha256);
   assert.ok(recoveryOutcome.proof.probeReceivedAt && recoveryOutcome.proof.applicationReceivedAt);
+  assert.deepEqual(verifyTrustExport(before, 'trust-consumer-report', scope).coordinatorBuild, build);
+  const laterBuild = { ...build, sourceRevision: hash('updated fixture coordinator').slice(0, 40) };
+  trust.coordinatorBuild = laterBuild;
+  try {
+    const upgraded = snapshot();
+    const checked = verifyReloadReview(plan, upgraded, scope);
+    assert.equal(checked.consumerReadiness, freshProof.consumerReadiness);
+    assert.deepEqual(checked.coordinatorBuilds, { before: build, beforeImpact: build, after: laterBuild,
+      afterImpact: laterBuild, workflowHealth: laterBuild });
+    const { payload: invalidReport } = openSignedEnvelope(upgraded.after, 'trust-consumer-report', [scope.coordinator]);
+    invalidReport.coordinatorBuild.sourceRevision = 'invalid';
+    assert.throws(() => verifyReloadReview(plan, { ...upgraded, after: seal(invalidReport, scope.privateKey) }, scope),
+      /Invalid coordinator source revision/);
+    const { payload: invalidImpact } = openSignedEnvelope(upgraded.afterImpact, 'trust-impact', [scope.coordinator]);
+    invalidImpact.coordinatorBuild = build;
+    assert.throws(() => verifyReloadReview(plan, { ...upgraded, afterImpact: seal(invalidImpact, scope.privateKey) }, scope),
+      /Impact and consumer evidence identify different coordinator builds/);
+  } finally {
+    trust.coordinatorBuild = build;
+  }
   assert.equal(verifyReloadReview(plan, { ...pending, workflowHealth: unknownReceipt }, scope).consumerReadiness, 'held');
 
   let unknownOnlyImpact;

@@ -25,7 +25,7 @@ const responseBody = 'Checkout acknowledged';
 const stamp = () => new Date().toISOString();
 const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
 
-function verify(packet, revision, requireReceiptTiming) {
+function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuilds }) {
   requireShape(packet, ['verification', 'session', 'plan', 'before', 'beforeImpact', 'waiting', 'earlyProbe', 'differentLeaf', 'recovered']);
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
@@ -46,6 +46,11 @@ function verify(packet, revision, requireReceiptTiming) {
     assert.equal(row.supportGroup, 'checkout-support');
     return { review, row, check: pathChecks(health.paths[0])[0] };
   });
+  const checkpointBuilds = cases.flatMap(({ review }) => Object.values(review.coordinatorBuilds));
+  for (const build of checkpointBuilds.filter(Boolean)) assert.deepEqual(build, session.coordinatorBuild,
+    'A signed checkpoint came from a different coordinator build than the staging session');
+  const checkpointBuildsVerified = checkpointBuilds.every(Boolean);
+  if (requireCheckpointBuilds) assert.equal(checkpointBuildsVerified, true, 'One or more signed checkpoints lack coordinator build metadata');
   const [waiting, early, wrong, recovered] = cases;
   assert.deepEqual(cases.map(item => item.review.consumerReadiness), ['held', 'held', 'held', 'verified']);
   assert.equal(waiting.row.after.status, 'previous-material-observed');
@@ -71,7 +76,8 @@ function verify(packet, revision, requireReceiptTiming) {
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow: workflowId, consumer: recovered.row.id,
     supportGroup: recovered.row.supportGroup, timing: recovered.row.after.replacementTiming,
     heldBeforeManualLoad: true, rejectedEarlyProbe: true, rejectedDifferentLeaf: true, readiness: recovered.review.consumerReadiness,
-    ...(probeReceiptVerified && { probeReceiptVerified }) };
+    ...(probeReceiptVerified && { probeReceiptVerified }),
+    ...(checkpointBuildsVerified && { checkpointBuildsVerified }) };
 }
 
 async function capture(state) {
@@ -224,10 +230,13 @@ async function capture(state) {
   }
 }
 
-const [mode, value, revision, flag, ...extra] = process.argv.slice(2);
-const requireReceiptTiming = flag === '--require-reload-receipts';
-assert.ok(['capture', 'verify'].includes(mode) && value && !extra.length &&
-  (!flag || (mode === 'verify' && requireReceiptTiming)),
-'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--require-reload-receipts]');
+const [mode, value, revision, ...flags] = process.argv.slice(2);
+const allowedFlags = ['--require-reload-receipts', '--require-checkpoint-builds'];
+assert.ok(['capture', 'verify'].includes(mode) && value &&
+  (!flags.length || (mode === 'verify' && flags.every(flag => allowedFlags.includes(flag)))),
+'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--require-reload-receipts] [--require-checkpoint-builds]');
 assert.match(revision, gitCommit);
-console.log(JSON.stringify(mode === 'capture' ? await capture(value) : verify(readJSON(value), revision, requireReceiptTiming)));
+console.log(JSON.stringify(mode === 'capture' ? await capture(value) : verify(readJSON(value), revision, {
+  requireReceiptTiming: flags.includes('--require-reload-receipts'),
+  requireCheckpointBuilds: flags.includes('--require-checkpoint-builds'),
+})));
