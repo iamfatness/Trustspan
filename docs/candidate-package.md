@@ -431,10 +431,10 @@ node test/control/https-trust-anchor.mjs --verify https-trust-anchor.json "$(cat
 
 ## Verify runtime coverage offline
 
-The installed-package runtime fixture contains signed telemetry before a collector outage and after the first heartbeat resumes. The offline reviewer recalculates missed intervals from collector-signed receipts, including heartbeats with zero events. The fixture retains partial coverage after a collector resumes and keeps signed source compromise reports distinct from statistical anomalies. [Runtime source enrollment and export](trust-operations.md#monitor-runtime-telemetry)
+The installed-package runtime fixture contains signed telemetry before a collector outage and after the first heartbeat resumes. The offline reviewer recalculates missed intervals from collector-signed receipts, including heartbeats with zero events. The fixture retains partial coverage after a collector resumes and keeps signed source compromise reports distinct from statistical anomalies. It also replays an outage already in progress when the reporting window opened, the exact resumption boundary, and a failure that is withheld from threshold calculations until its signed batch observation reaches the cutoff. [Runtime source enrollment and export](trust-operations.md#monitor-runtime-telemetry)
 
 ~~~sh
-node test/control/verify-runtime-compromise.mjs installed-runtime-compromise.json "$(cat SOURCE_COMMIT)" --require-window-replay --require-operation-correlation --require-heartbeat-replay
+node test/control/verify-runtime-compromise.mjs installed-runtime-compromise.json "$(cat SOURCE_COMMIT)" --require-window-replay --require-operation-correlation --require-heartbeat-replay --require-window-boundaries
 ~~~
 
 ## Verify advisory routing offline
