@@ -34,6 +34,15 @@ for credential in issuer coordinator; do
   "${kube[@]}" create secret tls "$credential-tls" --cert "$state/$credential.pem" --key "$state/$credential.key"
 done
 
+if [[ -n "${TRUSTSPAN_MANUAL_PIN_EVIDENCE:-}" ]]; then
+  for pin in previous-pin replacement-pin; do
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -subj '/CN=localhost' \
+      -keyout "$state/$pin.key" -out "$state/$pin.csr"
+    openssl x509 -req -in "$state/$pin.csr" -CA "$state/ca.pem" -CAkey "$state/ca.key" -CAcreateserial \
+      -days 2 -extfile "$state/coordinator.ext" -out "$state/$pin.pem"
+  done
+fi
+
 TRUSTSPAN_FIXTURE="$state" TRUSTSPAN_ISSUER="https://$issuer" node --input-type=module <<'JS'
 import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -54,6 +63,8 @@ const receiver = key();
 const adapter = key();
 const transitionObserver = process.env.TRUSTSPAN_TRANSITION_EVIDENCE ? key() : null;
 const federationVerifier = process.env.TRUSTSPAN_FEDERATION_EVIDENCE ? key() : null;
+const manualPinKeys = process.env.TRUSTSPAN_MANUAL_PIN_EVIDENCE ?
+  ['issuer', 'delivery', 'runtime'].map(role => ({ role, ...key() })) : [];
 const routing = JSON.parse(readFileSync('fixtures/staging-incident-routing.v1.json', 'utf8'));
 const manifest = { schemaVersion: 1, environment: 'staging', targetId: 'fixture', topology: 'operator-runner',
   profile: 'upload-rotation', policySha256: digest('package-fixture-policy') };
@@ -64,6 +75,7 @@ write('receiver-signing.key', receiver.privateKey);
 write('receiver-verification.pem', receiver.publicKey);
 write('graph-adapter-signing.key', adapter.privateKey);
 if (federationVerifier) write('federation-verifier.key', federationVerifier.privateKey);
+for (const { role, privateKey } of manualPinKeys) write('pin-' + role + '.key', privateKey);
 if (transitionObserver) {
   write('transition-observer.key', transitionObserver.privateKey);
   write('transition-approver.key', signer.privateKey);
@@ -87,7 +99,8 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
     verification: { manifest, trust: { schemaVersion: 1, environment: manifest.environment,
       targetSha256: target(manifest).targetSha256, maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
       evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey,
-        ...(transitionObserver ? [transitionObserver.publicKey] : []), ...(federationVerifier ? [federationVerifier.publicKey] : [])],
+        ...(transitionObserver ? [transitionObserver.publicKey] : []), ...(federationVerifier ? [federationVerifier.publicKey] : []),
+        ...manualPinKeys.map(pair => pair.publicKey)],
       approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
     deploymentBinding: null } }] };
 write('baseline-config.json', JSON.stringify(config));
@@ -231,6 +244,21 @@ if [[ -n "${TRUSTSPAN_FEDERATION_EVIDENCE:-}" ]]; then
     curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28794/health | jq -e '.status == "ready"'
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-federation-refresh.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_FEDERATION_EVIDENCE"
     chmod 644 "$TRUSTSPAN_FEDERATION_EVIDENCE"
+  )
+fi
+
+if [[ -n "${TRUSTSPAN_MANUAL_PIN_EVIDENCE:-}" ]]; then
+  (
+    helm install coordinator-manual-pin "$chart_path" --kube-context "$context" --namespace "$ns" "${base_chart[@]}"
+    wait_for_deployment coordinator-manual-pin
+    "${kube[@]}" exec -i deployment/coordinator-manual-pin -- env TRUSTSPAN_MANUAL_PIN_DRILL=1 node --input-type=module \
+      < test/control/seed-federation-workflow.mjs > "$state/manual-pin-workflow.json"
+    "${kube[@]}" port-forward --address 127.0.0.1 deployment/coordinator-manual-pin 28795:8788 > "$state/manual-pin-forward.log" 2>&1 &
+    manual_pin_forward=$!
+    trap 'kill "$manual_pin_forward" 2>/dev/null || true; wait "$manual_pin_forward" 2>/dev/null || true' EXIT
+    curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28795/health | jq -e '.status == "ready"'
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-manual-pin.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_MANUAL_PIN_EVIDENCE"
+    chmod 644 "$TRUSTSPAN_MANUAL_PIN_EVIDENCE"
   )
 fi
 

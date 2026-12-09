@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { checkStream, pathChecks } from './trust-vantages.mjs';
+import { checkStream, hasHttpsEndpointPin, pathChecks } from './trust-vantages.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 
 const stages = ['issued', 'distributed', 'loaded', 'exercised'];
@@ -75,6 +75,10 @@ export function consumerOutcome(row, health, context, scope) {
   const check = required && pathChecks(required).find(item => (item.vantage ?? null) === vantage);
   const { outcome } = check ?? {};
   if (check?.operationSha256 !== operationSha256) return unverified('The signed workflow check refers to a different operation');
+  if (check.observedAt < loaded.event.stateAt) return unverified('The signed workflow check predates the replacement load');
+  if (row.rule.store === 'certificate-pin' && hasHttpsEndpointPin(check.endpoint) && check.identitySha256 !== exercised.event.digest) {
+    return unverified('The signed HTTPS check served a different certificate from the exercised pin');
+  }
   if (!check.evidence || check.trust !== 'accepted' || !(check.expiresAt > context.at) || outcome?.provenance !== 'application' ||
       !outcome.evidence || !(outcome.expiresAt > context.at) || outcome.observedAt < loaded.event.stateAt ||
       !['passed', 'failed'].includes(outcome.status) || (outcome.status === 'passed' && check.status !== 'healthy')) {

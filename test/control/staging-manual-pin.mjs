@@ -1,0 +1,222 @@
+import assert from 'node:assert/strict';
+import { randomUUID, X509Certificate } from 'node:crypto';
+import { once } from 'node:events';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
+import { createServer as createHttpsServer, request } from 'node:https';
+import { join } from 'node:path';
+import { checkServerIdentity } from 'node:tls';
+import { setTimeout as delay } from 'node:timers/promises';
+import { digest, evidenceKeyId, openSignedEnvelope } from '../../src/operator-evidence.mjs';
+import { accessSessionKind } from '../../src/release-identity.mjs';
+import { verificationScope } from '../../src/release-journal.mjs';
+import { gitCommit, hash, requireShape, sha256 } from '../../src/release-state.mjs';
+import { collectRuntimeConsumer, processConsumerResponder } from '../../src/trust-consumer-collector.mjs';
+import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
+import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
+import { runTrustProbe } from '../../src/trust-probe.mjs';
+import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
+import { httpsProbeAuthority, pathChecks } from '../../src/trust-vantages.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
+
+const workflowId = 'manual-pin-checkout';
+const outcome = { assertion: 'order-recorded', source: 'checkout-ledger', provenance: 'application' };
+const responseBody = 'Checkout acknowledged';
+const stamp = () => new Date().toISOString();
+const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
+
+function verify(packet, revision) {
+  requireShape(packet, ['verification', 'session', 'plan', 'before', 'beforeImpact', 'waiting', 'earlyProbe', 'differentLeaf', 'recovered']);
+  const scope = verificationScope(packet.verification);
+  assert.equal(scope.selected.environment, 'staging');
+  const session = verifyTrustExport(packet.session, accessSessionKind, scope);
+  assert.equal(session.role, 'reviewer');
+  assert.equal(session.coordinatorBuild?.sourceRevision, revision);
+  assert.equal(packet.plan.workflow, workflowId);
+  assert.equal(packet.plan.requireCohortOutcomes, true);
+  const cases = ['waiting', 'earlyProbe', 'differentLeaf', 'recovered'].map(name => {
+    const { workflowHealth } = packet[name];
+    const { payload: health } = openSignedEnvelope(workflowHealth, 'workflow-health', [scope.coordinator]);
+    assert.equal(health.coordinatorBuild?.sourceRevision, revision);
+    const review = verifyReloadReview(packet.plan, { before: packet.before, beforeImpact: packet.beforeImpact, ...packet[name] }, scope);
+    assert.equal(review.consumerProgress.length, 1);
+    const [row] = review.consumerProgress;
+    assert.equal(row.refresh, 'manual');
+    assert.equal(row.store, 'certificate-pin');
+    assert.equal(row.supportGroup, 'checkout-support');
+    return { review, row, check: pathChecks(health.paths[0])[0] };
+  });
+  const [waiting, early, wrong, recovered] = cases;
+  assert.deepEqual(cases.map(item => item.review.consumerReadiness), ['held', 'held', 'held', 'verified']);
+  assert.equal(waiting.row.after.status, 'previous-material-observed');
+  assert.deepEqual(waiting.row.after.previousStages, ['loaded', 'exercised']);
+  assert.equal(waiting.row.after.replacementTiming.loadedAt, null);
+  assert.equal(early.row.after.status, 'replacement-verified');
+  assert.equal(early.check.outcome.status, 'passed');
+  assert.match(early.row.after.applicationOutcome.reason, /predates the replacement load/);
+  assert.equal(wrong.row.after.status, 'replacement-verified');
+  assert.equal(wrong.check.outcome.status, 'passed');
+  assert.equal(wrong.check.identitySha256, packet.plan.previousDigest);
+  assert.match(wrong.row.after.applicationOutcome.reason, /different certificate from the exercised pin/);
+  assert.equal(recovered.check.identitySha256, packet.plan.replacementDigest);
+  assert.equal(recovered.row.after.applicationOutcome.proof.operationSha256, recovered.check.operationSha256);
+  return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow: workflowId, consumer: recovered.row.id,
+    supportGroup: recovered.row.supportGroup, timing: recovered.row.after.replacementTiming,
+    heldBeforeManualLoad: true, rejectedEarlyProbe: true, rejectedDifferentLeaf: true, readiness: recovered.review.consumerReadiness };
+}
+
+async function capture(state) {
+  const read = file => readFileSync(join(state, file), 'utf8');
+  const { verification } = readJSON(join(state, 'config.json')).targets[0];
+  const { workflow, affected: path } = readJSON(join(state, 'manual-pin-workflow.json'));
+  assert.equal(workflow, workflowId);
+  const scope = verificationScope(verification);
+  const target = scope.selected.targetId;
+  const roleTokens = Object.fromEntries(['operator', 'reviewer', 'collector'].map(role => [role, read('fixture-' + role + '.token')]));
+  const stageKeys = Object.fromEntries(['issuer', 'delivery', 'runtime'].map(role => [role, read('pin-' + role + '.key')]));
+  const ledgerKey = read('application-signing.key');
+  const observerFile = join(state, 'observer-signing.key');
+  const material = prefix => {
+    const cert = read(prefix + '.pem');
+    const x509 = new X509Certificate(cert);
+    return { context: { cert, key: read(prefix + '.key') }, digest: digest(x509.raw), issuedAt: x509.validFromDate.toISOString(),
+      validUntil: x509.validToDate.toISOString() };
+  };
+  const previous = material('previous-pin');
+  const replacement = material('replacement-pin');
+  const ledger = new Set();
+  const service = createHttpsServer(previous.context, (req, res) => {
+    const operation = req.headers['x-trustspan-operation'];
+    if (req.url !== '/checkout' || typeof operation !== 'string' || !sha256.test(operation)) return res.writeHead(400).end();
+    ledger.add(operation);
+    res.end(responseBody);
+  });
+  service.listen(0, '127.0.0.1');
+  await once(service, 'listening');
+  const endpoint = new URL('https://localhost:' + service.address().port + '/checkout');
+  const ca = read('ca.pem');
+  const base = '/trust-workflows/' + target + '/' + workflow;
+  const vantage = 'checkout-client';
+  let socket;
+  async function api(role, route, body, expected = 200) {
+    const response = await fetch('https://localhost:28795/api/v1' + route, {
+      headers: { authorization: 'Bearer ' + roleTokens[role], ...(body && { 'content-type': 'application/json' }) },
+      ...(body && { method: 'POST', body: JSON.stringify(body) }), redirect: 'error', signal: AbortSignal.timeout(10_000),
+    });
+    const data = await response.json();
+    assert.equal(response.status, expected, data.error ?? route);
+    return data;
+  }
+  try {
+    const session = await api('reviewer', '/session/evidence?target=' + target);
+    const { snapshotHash } = await api('reviewer', '/trust-workflows/' + target);
+    const consumer = 'manual-checkout-pin';
+    const enrollment = await api('operator', base + '/confirm', { snapshot: snapshotHash, requiredPaths: [path],
+      successCriterion: responseBody, maxAgeSeconds: 60, outcomes: { [path]: { ...outcome, signer: evidenceKeyId(ledgerKey) } },
+      vantages: { [path]: [{ id: vantage, signer: evidenceKeyId(read('observer-signing.key')),
+        endpoint: { ...httpsProbeAuthority(endpoint), requestTargetSha256: digest(endpoint.pathname) } }] },
+      consumers: [{ id: consumer, path, vantage, store: 'certificate-pin', refresh: 'manual', declaredDigest: previous.digest,
+        issuer: evidenceKeyId(stageKeys.issuer), distribution: evidenceKeyId(stageKeys.delivery), runtime: evidenceKeyId(stageKeys.runtime) }],
+    });
+    const policy = hash('Installed manual pin policy');
+    await api('operator', base + '/monitor', { version: enrollment.version, policy });
+    const probeBinding = { targetSha256: scope.selected.targetSha256, workflow, version: enrollment.version, policy, path, lane: 'live', vantage };
+    const runtimeBinding = { ...probeBinding, consumer };
+    let loaded = { digest: previous.digest, stateAt: stamp() };
+    let exercised = null;
+    const socketPath = join(state, 'manual-pin.sock');
+    socket = createHttpServer(processConsumerResponder(runtimeBinding, () => ({ loaded, exercised })));
+    socket.listen(socketPath);
+    await once(socket, 'listening');
+    chmodSync(socketPath, 0o600);
+    const pinFile = join(state, 'delivered-pin');
+    writeFileSync(pinFile, replacement.digest);
+    for (const [stage, signer, stateAt, validUntil] of [
+      ['issued', stageKeys.issuer, replacement.issuedAt, replacement.validUntil], ['distributed', stageKeys.delivery, stamp(), null],
+    ]) {
+      await api('operator', base + '/consumer', signConsumerEvidence({ ...runtimeBinding, stage, digest: replacement.digest,
+        stateAt, observedAt: stamp(), validUntil }, signer));
+    }
+    const submitState = async () => {
+      const records = await collectRuntimeConsumer(runtimeBinding, socketPath);
+      await api('collector', base + '/consumer-runtime', records.map(event => signConsumerEvidence(event, stageKeys.runtime)));
+    };
+    async function pinnedOrder(operationSha256) {
+      const effective = loaded.digest;
+      const response = await new Promise((resolve, reject) => {
+        const client = request(endpoint, { ca, agent: false, signal: AbortSignal.timeout(4000),
+          headers: { 'x-trustspan-operation': operationSha256 },
+          checkServerIdentity(host, certificate) {
+            return checkServerIdentity(host, certificate) ?? (digest(certificate.raw) === effective ? undefined : new Error('The client rejected the different leaf'));
+          },
+        }, incoming => {
+          let body = '';
+          incoming.setEncoding('utf8');
+          incoming.on('error', reject);
+          incoming.on('data', chunk => { body += chunk; });
+          incoming.on('end', () => resolve({ status: incoming.statusCode, body }));
+        });
+        client.on('error', reject);
+        client.end();
+      });
+      assert.deepEqual(response, { status: 200, body: responseBody });
+      exercised = { digest: effective, stateAt: stamp(), operationSha256 };
+      await submitState();
+    }
+    const observe = async operationSha256 => {
+      const document = await runTrustProbe({ ...probeBinding, operationSha256, url: endpoint.href, caFile: join(state, 'ca.pem'),
+        bindEndpoint: true, expectedStatus: 200, expectedBodySha256: digest(responseBody), disallowedIdentities: [], signingKeyFile: observerFile });
+      await api('operator', base + '/check', document);
+    };
+    const acknowledge = operationSha256 => {
+      assert.ok(ledger.delete(operationSha256), 'The staging ledger must observe the actual checkout');
+      return api('operator', base + '/outcome', signWorkflowOutcome({ ...probeBinding, ...outcome, operationSha256,
+        eventSha256: hash({ operationSha256, source: outcome.source }), observedAt: stamp(), result: 'passed' }, ledgerKey));
+    };
+    const consumerReport = async () => (await api('reviewer', base + '/consumer-report')).evidence;
+    const impact = async () => (await api('reviewer', '/trust-settings/' + target + '/impact', { kind: 'certificate', id: previous.digest })).evidence;
+    const snapshot = async () => ({ after: await consumerReport(), afterImpact: await impact(), workflowHealth: await api('reviewer', base + '/health-export') });
+    const order = () => hash(randomUUID());
+    await pinnedOrder(order());
+    const before = await consumerReport();
+    const beforeImpact = await impact();
+    service.setSecureContext(replacement.context);
+    await assert.rejects(pinnedOrder(order()), /client rejected the different leaf/);
+    await submitState();
+    const waiting = await snapshot();
+
+    const early = order();
+    await observe(early);
+    await delay(5);
+    loaded = { digest: read('delivered-pin'), stateAt: stamp() };
+    await pinnedOrder(early);
+    await acknowledge(early);
+    const earlyProbe = await snapshot();
+
+    const different = order();
+    service.setSecureContext(previous.context);
+    await observe(different);
+    service.setSecureContext(replacement.context);
+    await pinnedOrder(different);
+    await acknowledge(different);
+    const differentLeaf = await snapshot();
+
+    const final = order();
+    await pinnedOrder(final);
+    await observe(final);
+    await acknowledge(final);
+    const recovered = await snapshot();
+    const plan = { schemaVersion: 2, workflow, version: enrollment.version, policy, consumer,
+      previousDigest: previous.digest, replacementDigest: replacement.digest, requireCohortOutcomes: true };
+    return { verification, session, plan, before, beforeImpact, waiting, earlyProbe, differentLeaf, recovered };
+  } finally {
+    service.closeAllConnections();
+    await Promise.all([service, socket].filter(Boolean).map(server => new Promise(resolve => server.close(resolve))));
+  }
+}
+
+const [mode, value, revision, ...extra] = process.argv.slice(2);
+assert.ok(['capture', 'verify'].includes(mode) && value && !extra.length,
+  'Usage: node test/control/staging-manual-pin.mjs capture|verify state-directory-or-packet source-commit');
+assert.match(revision, gitCommit);
+console.log(JSON.stringify(mode === 'capture' ? await capture(value) : verify(readJSON(value), revision)));

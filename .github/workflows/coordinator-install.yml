@@ -1,7 +1,7 @@
 name: Coordinator install and identity
 on:
   pull_request:
-    paths: ['deploy/**', 'fixtures/staging-incident-routing.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/graph-source-adapter.py', 'src/release-identity.mjs', 'src/release-config.mjs', 'src/release-server.mjs', 'src/release-backup.mjs', 'src/release-restore.mjs', 'src/trust-graph*.mjs', 'src/trust-federated-*.mjs', 'src/trust-notification-status.mjs', 'src/trust-risk*.mjs', 'src/trust-operations.mjs', 'src/trust-verify.mjs', 'src/trust-transition-coverage.mjs', 'test/release-identity.mjs', 'test/coordinator-install.sh', 'test/control/coordinator-upgrade.mjs', 'test/control/staging-incident*.mjs', 'test/control/staging-advisory-dispatch.mjs', 'test/control/staging-graph-source.mjs', 'test/control/staging-identity-rotation.mjs', 'test/control/staging-failed-upgrade.sh', 'test/control/staging-monitoring-restore.*', 'test/control/staging-transition-outcome.mjs', 'test/control/staging-federation-refresh.mjs', 'test/control/seed-federation-workflow.mjs', 'test/control/business-transition.mjs', 'test/control/seed-transition-workflow.mjs', 'test/control/seed-upgrade-workflow.mjs', 'test/control/workflow-upgrade.mjs', '.github/workflows/coordinator-install.yml', 'package-lock.json']
+    paths: ['deploy/**', 'fixtures/staging-incident-routing.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/graph-source-adapter.py', 'src/release-identity.mjs', 'src/release-config.mjs', 'src/release-server.mjs', 'src/release-backup.mjs', 'src/release-restore.mjs', 'src/trust-graph*.mjs', 'src/trust-federated-*.mjs', 'src/trust-notification-status.mjs', 'src/trust-risk*.mjs', 'src/trust-operations.mjs', 'src/trust-verify.mjs', 'src/trust-transition-coverage.mjs', 'test/release-identity.mjs', 'test/coordinator-install.sh', 'test/control/coordinator-upgrade.mjs', 'test/control/staging-incident*.mjs', 'test/control/staging-advisory-dispatch.mjs', 'test/control/staging-graph-source.mjs', 'test/control/staging-identity-rotation.mjs', 'test/control/staging-failed-upgrade.sh', 'test/control/staging-monitoring-restore.*', 'test/control/staging-transition-outcome.mjs', 'test/control/staging-federation-refresh.mjs', 'test/control/staging-manual-pin.mjs', 'src/trust-consumer*.mjs', 'src/trust-reload-review.mjs', 'test/control/seed-federation-workflow.mjs', 'test/control/business-transition.mjs', 'test/control/seed-transition-workflow.mjs', 'test/control/seed-upgrade-workflow.mjs', 'test/control/workflow-upgrade.mjs', '.github/workflows/coordinator-install.yml', 'package-lock.json']
   workflow_dispatch:
 permissions:
   contents: read
@@ -34,6 +34,7 @@ jobs:
           TRUSTSPAN_PVC_RESTORE_EVIDENCE: ${{ runner.temp }}/installed-pvc-restore
           TRUSTSPAN_TRANSITION_EVIDENCE: ${{ runner.temp }}/staging-transition-outcome.json
           TRUSTSPAN_FEDERATION_EVIDENCE: ${{ runner.temp }}/staging-federation-refresh.json
+          TRUSTSPAN_MANUAL_PIN_EVIDENCE: ${{ runner.temp }}/staging-manual-pin.json
         run: |
           go install sigs.k8s.io/kind@v0.33.0
           export PATH="$(go env GOPATH)/bin:$PATH"
@@ -45,6 +46,12 @@ jobs:
           node test/control/staging-monitoring-restore.mjs verify-footprint "$TRUSTSPAN_PVC_RESTORE_EVIDENCE" "$GITHUB_SHA"
           node test/control/staging-transition-outcome.mjs verify "$TRUSTSPAN_TRANSITION_EVIDENCE" "$GITHUB_SHA"
           node test/control/staging-federation-refresh.mjs verify "$TRUSTSPAN_FEDERATION_EVIDENCE" "$GITHUB_SHA"
+          node test/control/staging-manual-pin.mjs verify "$TRUSTSPAN_MANUAL_PIN_EVIDENCE" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-manual-pin
+          path: ${{ runner.temp }}/staging-manual-pin.json
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-staging-federation-refresh
