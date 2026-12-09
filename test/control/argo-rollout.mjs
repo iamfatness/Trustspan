@@ -45,7 +45,7 @@ export function verifyOwnedArgoRollout(packet, source) {
   assert.equal(manual.result.hold.target, appTarget[0]);
   assert.equal(manual.result.hold.destination, appTarget[1]);
   assert.ok(manual.result.hold.unresolvedConsumers.some(row => row.status === 'loaded-different-digest'));
-  assert.equal(manual.proof.waveLive[0].consumerProof[0].rule.refresh, 'manual');
+  assert.equal(manual.proof.waveEvidenceHold.proof.consumerProof[0].rule.refresh, 'manual');
   assert.equal(blocked.result.hold.criterion, 'consumer-outcome');
   assert.equal(blocked.result.hold.gate, 'dispatch');
   assert.equal(blocked.result.hold.target, appTarget[1]);
