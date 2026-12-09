@@ -190,6 +190,19 @@ node test/control/verify-delegated-action.mjs /path/to/delegated-agent-action.js
 
 Use `--require-delegated-cbom` for captures with the bound identity inventory. Earlier packets may support `--require-identity-impact` or `--require-delegated-scope` according to their included evidence.
 
+## Replay the public partner-order review fixture
+
+In the demo's **Trust coverage** view, **Load signed fixture** checks the installed-candidate review against the pinned fixture reviewer key and checks the digests of the bundle, verification configuration, and review. The fixture uses local probes and synthetic connector data. Replaying it offline additionally verifies the individual signatures, the same-order acknowledgment, and the recorded scope. Use the evidence class to distinguish this rehearsal from the owned-staging and live-customer phase exits. [Trust coverage demo](https://trustspan.app/demo/dashboard/#coverage) · [Phase exits](trust-observability-plan.md) · [P0 requirements](must-have-features.md#p0--first-partner-order-pilot)
+
+From the repository root, extract the four verification inputs from the downloaded demo fixture or use the checked-in copy. The verifier recomputes the review from those inputs.
+
+```sh
+node -e "const fs = require('node:fs'); const p = JSON.parse(fs.readFileSync('site/evidence/partner-order-review.json', 'utf8')); fs.mkdirSync('partner-review', { recursive: true }); for (const field of ['bundle', 'verification', 'receipt']) fs.writeFileSync('partner-review/' + field + '.json', JSON.stringify(p[field])); fs.writeFileSync('partner-review/reviewer-public.pem', p.reviewerPublicKey);"
+node src/trust-pilot-review-receipt.mjs verify partner-review/bundle.json partner-review/verification.json partner-review/receipt.json partner-review/reviewer-public.pem --require-notice-sequence --source-commit 0312b3316f0653b4a48f6f69be7c133bba63a07e
+```
+
+The checked-in demo pins reviewer fingerprint `16f7814cdbf369c7675900839160fff8e5fef9fbbcdab5e909aaa40b979c65c4`. Compare the verifier's `signer` to this fingerprint if you replay the downloaded packet. The pending checkpoint retains a missing order acknowledgment despite verified transport and verifier observations. The recovered result verifies acknowledgment and the assigned team's recovery delivery while the stale internal observation remains Unknown.
+
 ## Verify coordinator upgrade persistence
 
 The RC 25 install runner verifies the attested RC 24 chart and image before deploying the published coordinator in a disposable Kubernetes cluster. It writes a deliberately blocked release and records an incident, acknowledgment, and mitigation for a synthetic checkout workflow. The Helm upgrade replaces the pod while retaining the same persistent claim. The runner verifies that the original signed release and incident histories survived. It then writes a new release and closes the original incident only after the recovered checkout's signed application acknowledgment. This is **owned staging** evidence for coordinator persistence and recovery.

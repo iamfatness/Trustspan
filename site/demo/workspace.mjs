@@ -1,6 +1,7 @@
 import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=emergency-dispatch';
 
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=cloudflare-custom-edge';
+import { verifyPartnerFixture } from './partner-review.mjs';
 
 const byId = id => document.getElementById(id);
 const views = ['dashboard', 'incidents', 'inventory', 'coverage', 'transition', 'integrations', 'scenario'];
@@ -244,6 +245,41 @@ function renderCacheCheckpoint(fixture, checkpoint) {
     ['Incident', checkpoint === 'recovered' ? 'Recovery verified' : 'Open'],
   ]);
 }
+
+const partnerReviewLoad = byId('partner-review-load');
+partnerReviewLoad.addEventListener('click', async () => {
+  const status = byId('partner-review-status');
+  const facts = byId('partner-review-facts');
+  partnerReviewLoad.disabled = true;
+  status.textContent = 'Checking the fixture review signature and file digests…';
+  try {
+    const review = await verifyPartnerFixture(await fetchEvidence('partner-order-review.json'));
+    const { approvedRouting, cbomCoverage, controlCoverage, dependencyQueries, incidentMetrics, internalObserverGap,
+      noticeSequence, orderAcknowledgedAt, pendingOrder, pendingTraceCoverage, recoveryVerifiedAt } = review;
+    const openingGroup = incidentMetrics.openingNoticeOwners[0].group.name;
+    factList(facts, [
+      ['Evidence class', 'Fixture · synthetic partner and connector data'],
+      ['Opening route', openingGroup + ' · ' + approvedRouting.opening.primary.status],
+      ['Accountable team after handoff', approvedRouting.handoff.group.name + ' · accepted the handoff'],
+      ['While the order was open', 'HTTPS restored and verifier accepted the credential · order acknowledgment ' + pendingOrder.acknowledgment],
+      ['Pending trace coverage', pendingTraceCoverage.status + ' · ' + pendingTraceCoverage.reason + ' traces'],
+      ['Business outcome', 'Application acknowledged the same order at ' + orderAcknowledgedAt + ' · recovery verified at ' + recoveryVerifiedAt],
+      ['Recovery delivery', approvedRouting.handoff.group.name + ' · ' + approvedRouting.handoffRecovery.status],
+      ['Signed notice sequence', 'Opening ' + noticeSequence.opening + ' · handoff through ' + noticeSequence.pendingThrough + ' · recovery ' + noticeSequence.recovery],
+      ['Control partner', controlCoverage.applicationOutcomeVerified ? 'Application acknowledgment verified' : 'Unknown'],
+      ['Internal path after recovery', 'Unknown observation · ' + internalObserverGap.status + ' · ' + dependencyQueries.recovery.paths.internal.confidence + ' dependency'],
+      ['Workflow CBOM', cbomCoverage.observedPairs + ' observed path/observer pairs · ' + cbomCoverage.unknownPairs +
+        ' Unknown · ' + cbomCoverage.unknownTrustAnchorPairs + ' with Unknown trust anchor'],
+    ]);
+    facts.hidden = false;
+    status.textContent = 'Fixture review signature and file digests verified. Use the offline verifier to replay the underlying evidence.';
+    partnerReviewLoad.textContent = 'Fixture loaded';
+  } catch {
+    facts.hidden = true;
+    status.textContent = 'Unable to verify the signed fixture in this browser. Retry or download it for offline replay.';
+    partnerReviewLoad.disabled = false;
+  }
+});
 
 function showCoverage() {
   for (const [id, path, render] of [
