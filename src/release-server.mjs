@@ -132,6 +132,7 @@ const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map
 topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
 const certificateRenewals = new CertificateRenewals(trust, issuerLifecycle, issuerActions, setup, writable);
+trust.certificateRenewals = certificateRenewals;
 const adcsActions = new AdcsActions(trust, setup, issuerLifecycle, topology, writable);
 const windowsFleet = new WindowsFleet(trust, setup, topology);
 const estateWorkloads = new EstateWorkloads(store.db, targets);

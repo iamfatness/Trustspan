@@ -235,6 +235,8 @@ In **Scheduled certificate renewals**, the owner attaches the destination's CSR 
 
 The queue flags urgent or expired jobs while renewal is blocked and sends one alert per mapped workflow at each escalation stage through the configured support-group notification routes. Alerts include the lineage, expiry, blocking stage and next step. A job with no mapped support group remains visible in the queue. Review [workflow ownership and exit criteria](trust-observability-plan.md) when onboarding a critical workflow.
 
+When client verification passes inside the escalation window and the owner has yet to advance the schedule, the queue shows **Advance due**. It contacts the current workflow support group with the verified replacement and predecessor expiry. Before sending a queued notice, the coordinator checks current client evidence and recipients again. Advancing the schedule clears pending reminders for that job. Signed renewal progress reconstructs the escalation at its capture time. [Owned Vault rehearsal](candidate-package.md#verify-a-shorter-certificate-lifetime)
+
 After issuance, open the current lineage and select **Download signed renewal progress**. This captures the enrolled lifetime limit, the issued certificate, and the signed client checks available at the time. The offline verifier reports whether the lifetime limit held, whether each observer saw the replacement, and the application outcome on paths with an enrolled assertion. API clients use `GET /api/v1/trust-settings/{target}/issuer-renewal?operation=progress&id={jobId}`.
 
 ```sh

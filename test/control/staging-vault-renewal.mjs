@@ -13,9 +13,11 @@ import { hash } from '../../src/release-state.mjs';
 import { ReleaseStore } from '../../src/release-store.mjs';
 import { digest, evidenceKeyId, openSignedEnvelope, seal, target as selectTarget } from '../../src/operator-evidence.mjs';
 import { issuerApproval } from '../../src/trust-issuer-actions.mjs';
+import { renewalAdvanceReminder } from '../../src/trust-certificate-renewals.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyStagingVaultRenewal } from './verify-staging-vault-renewal.mjs';
 
 const vault = 'https://127.0.0.1:8200';
@@ -31,7 +33,7 @@ assert.ok(rootTokenFile && output);
 const state = mkdtempSync(join(tmpdir(), 'trustspan-vault-renewal-'));
 const keys = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { format: 'pem', type: 'pkcs8' },
   publicKeyEncoding: { format: 'pem', type: 'spki' } });
-const [coordinator, approver, eastObserver, westObserver, application, staging] = Array.from({ length: 6 }, keys);
+const [coordinator, approver, eastObserver, westObserver, application, staging, receiver] = Array.from({ length: 7 }, keys);
 const clients = [
   { id: 'east-client', address: '127.0.0.1', key: eastObserver, orders: new Set() },
   { id: 'west-client', address: '127.0.0.2', key: westObserver, orders: new Set() },
@@ -48,6 +50,9 @@ const file = name => readFileSync(join(state, name), 'utf8');
 const auth = {};
 let server;
 let stopped;
+let notificationServer;
+let integrationFile;
+let trustedCAs;
 
 async function vaultRequest(path, { token, body, status = 200 } = {}) {
   const reply = await fetch(vault + '/v1/' + path, { redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -97,7 +102,8 @@ async function enrollVault() {
 async function startCoordinator(configuration, database) {
   server = spawn(process.execPath, ['src/release-server.mjs', configuration, database], { stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, TRUSTSPAN_HOST: '127.0.0.1', TRUSTSPAN_PORT: '0', TRUSTSPAN_TLS_CERT: '', TRUSTSPAN_TLS_KEY: '',
-      TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS: vault, TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: integrationStorageKey } });
+      TRUSTSPAN_ALLOWED_INTEGRATION_ORIGINS: vault, TRUSTSPAN_INTEGRATIONS_STORAGE_KEY: integrationStorageKey,
+      TRUSTSPAN_INTEGRATIONS_CONFIG: integrationFile, NODE_EXTRA_CA_CERTS: trustedCAs } });
   stopped = once(server, 'close');
   let logs = '';
   for (const stream of [server.stdout, server.stderr]) stream.on('data', chunk => { logs = (logs + chunk).slice(-1500); });
@@ -118,6 +124,34 @@ async function stopCoordinator() {
 
 try {
   const enrolled = await enrollVault();
+  const received = [];
+  notificationServer = createServer({ key: file('prior.key'), cert: enrolled.predecessor }, async (request, response) => {
+    if (request.method !== 'POST' || request.url !== '/renewal-owner') return response.writeHead(404).end();
+    try {
+      let raw = '';
+      for await (const chunk of request) raw += chunk;
+      const event = JSON.parse(raw);
+      const deliveryId = request.headers['idempotency-key'];
+      assert.match(deliveryId, /^[a-f0-9]{64}$/);
+      if (event.kind === renewalAdvanceReminder) {
+        received.push(seal({ schemaVersion: 1, kind: 'staging-renewal-reminder-acceptance', event, deliveryId,
+          at: new Date().toISOString(), eventSha256: hash(event), status: 204 }, receiver.privateKey));
+      }
+      response.writeHead(204).end();
+    } catch {
+      response.writeHead(400).end();
+    }
+  });
+  notificationServer.listen(0, '127.0.0.1');
+  await once(notificationServer, 'listening');
+  const notificationUrl = 'https://localhost:' + notificationServer.address().port + '/renewal-owner';
+  integrationFile = save('notifications.json', JSON.stringify({ schemaVersion: 1, targets: {
+    [target]: { entries: [{ id: workflowId, name: 'Checkout' }],
+      dynatrace: { origin: vault, tokenEnv: 'TRUSTSPAN_STAGE_UNUSED_DYNATRACE_TOKEN' },
+      serviceNow: { origin: vault, tokenEnv: 'TRUSTSPAN_STAGE_UNUSED_SERVICENOW_TOKEN' },
+      notifications: { routes: [{ id: 'renewal-owner', type: 'webhook', group: 'payments', url: notificationUrl }] } },
+  } }));
+  trustedCAs = save('staging-trust.pem', readFileSync(process.env.NODE_EXTRA_CA_CERTS, 'utf8').trim() + '\n' + enrolled.issuer + '\n');
   let port = 0;
   for (const client of clients) {
     client.listener = createServer({ key: file('prior.key'), cert: enrolled.predecessor }, (request, response) => {
@@ -279,6 +313,11 @@ try {
     revision: narrower.revision })), /exceeds the enrolled replacement lifetime limit/);
   const reviewed = await settings(schedule, post('operator', { ...scheduleInput, revision: narrower.revision }));
   const readyProgress = await settings(progressRoute);
+  assert.equal(verifyTrustExport(readyProgress, 'certificate-renewal-progress', scope).escalation, 'advance-due');
+  const deadline = Date.now() + 45_000;
+  while (!received.length && Date.now() < deadline) await delay(100);
+  assert.equal(received.length, 1, 'The verified renewal must reach the enrolled support webhook once');
+  const reminder = { receiver: receiver.publicKey, acceptance: received[0] };
   await settings(schedule, post('operator', { ...advance, revision: reviewed.revision }));
   const completion = await settings('issuer-renewal?operation=evidence&id=' + job.id);
   const recoveredHealth = await api(workflowPath + 'health-export');
@@ -289,15 +328,22 @@ try {
     vaultInventory: { beforeIssuance, afterIssuance, afterRetry },
     sourceRevision, vaultVersion: enrolled.version, mount, actionRole, limitedSchedule: narrower, issuedSha256: hash(issued),
     pendingSha256: hash(pending), completionSha256: hash(completion), healthSha256: hash(recoveredHealth), progressSha256: hash(progress),
+    reminderSha256: hash(reminder),
     checkedAt: new Date().toISOString() }, staging.privateKey);
-  const evidence = { verification, issuer: enrolled.issuer, authority: staging.publicKey, attestation, issued, pending, completion, recoveredHealth, progress };
+  const evidence = { verification, issuer: enrolled.issuer, authority: staging.publicKey, attestation, issued, pending, completion,
+    recoveredHealth, progress, reminder };
   const verified = verifyStagingVaultRenewal(evidence, sourceRevision);
   assert.ok(verified.signedProgressVerified && verified.heldOnOlderLeaf && verified.heldOnMissingObserverOutcome);
   assert.equal(verified.restartReplayVerified, true);
+  assert.equal(verified.advanceReminderVerified, true);
   console.log(JSON.stringify(verified));
   writeFileSync(output, JSON.stringify(evidence) + '\n', { mode: 0o644 });
 } finally {
   await stopCoordinator();
+  if (notificationServer) {
+    notificationServer.closeAllConnections();
+    await new Promise(resolve => notificationServer.close(resolve));
+  }
   for (const { listener } of clients) {
     listener?.closeAllConnections();
     listener?.close();

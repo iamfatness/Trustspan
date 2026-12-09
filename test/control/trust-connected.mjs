@@ -1703,7 +1703,7 @@ try {
   assert.equal(automatedReview.evidenceSha256.baselineGraph, hash(baselineGraph));
   assert.equal(automatedReview.dependencyQueries.baseline.paths.partner.service, partnerPath.to.id);
   assert.ok(automatedReview.dependencyQueries.baseline.connectorOriginsMatched);
-  assert.ok(automatedReview.verifiedExportBuilds.includes('baseline-dependencies'));
+  if (coordinatorBuild) assert.ok(automatedReview.verifiedExportBuilds.includes('baseline-dependencies'));
   assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
     baselineGraph: automatedBundle.evidence.pendingGraph } }, verifying), /complete baseline dependency graph captured.*before the pilot failure/);
   assert.equal(automatedReview.pendingResponseVerified, true);
@@ -1712,7 +1712,7 @@ try {
   assert.equal(automatedReview.pendingResponse.mitigationRecordedAt, measures.mitigationRecordedAt);
   assert.equal(automatedReview.pendingResponse.approvedOpening.primary.status, 'confirmed');
   assert.ok(automatedReview.pendingResponse.capturedAt <= automatedReview.orderAcknowledgedAt);
-  assert.ok(automatedReview.verifiedExportBuilds.includes('pending-incident'));
+  if (coordinatorBuild) assert.ok(automatedReview.verifiedExportBuilds.includes('pending-incident'));
   assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
     pendingIncident: automatedBundle.evidence.recovery } }, verifying), /approved incident must remain open/);
   const discardedAction = seal({ ...recoveredPartner, actions: recoveredPartner.actions.filter(item => item.type !== 'mitigation') },

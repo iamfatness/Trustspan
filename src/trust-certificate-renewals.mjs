@@ -7,6 +7,7 @@ import { pathChecks } from './trust-vantages.mjs';
 const hour = 3_600_000;
 const terminalWithoutIssuance = ['cancelled', 'provider-rejected'];
 const iso = time => new Date(time).toISOString();
+export const renewalAdvanceReminder = 'certificate-renewal-advance-due';
 const nextSteps = {
   'awaiting-csr': 'Attach the destination CSR and request approval.',
   'issuer-review-required': 'Refresh the issuer inventory and check the enrolled permissions.',
@@ -18,7 +19,14 @@ const nextSteps = {
   'provider-rejected': 'Review the issuer rejection before resubmitting.',
   'issued-awaiting-client': 'Check deployment of the issued leaf and run the required client and business checks.',
   'replacement-lifetime-exceeded': 'The issued leaf exceeds the enrolled lifetime limit. Review the issuer policy and replacement.',
+  'client-verified': 'Advance the renewal schedule to the verified replacement.',
 };
+
+export function renewalEscalation(schedule, now, clientVerified) {
+  if (now < Date.parse(schedule.escalationAt)) return null;
+  if (clientVerified) return 'advance-due';
+  return now >= Date.parse(schedule.expiresAt) ? 'expired' : 'urgent';
+}
 
 export function validateRenewalLifetimeLimit(hours) {
   assert.ok(hours === undefined || Number.isSafeInteger(hours) && hours > 0 && Number.isSafeInteger(hours * hour),
@@ -140,6 +148,9 @@ export class CertificateRenewals {
           jobId: job.id, priorSchedule: previous, nextSchedule: policy, issuerEvidence }, this.trust.scope(target).privateKey);
         this.db.prepare('UPDATE trust_certificate_renewal_jobs SET document=? WHERE scope=? AND id=?')
           .run(JSON.stringify({ ...job, completion: { at, evidence } }), scope, job.id);
+        this.db.prepare("UPDATE trust_notifications SET document=json_set(document,'$.supersededBy',?) " +
+          "WHERE scope=? AND sent_at IS NULL AND json_extract(document,'$.renewalJob')=? AND json_extract(document,'$.kind')=?")
+          .run(hash(evidence), scope, job.id, renewalAdvanceReminder);
       }
       this.db.prepare('INSERT INTO trust_certificate_renewal_policies VALUES (?,?,?,?,?) ' +
         'ON CONFLICT(scope,lineage) DO UPDATE SET fingerprint=excluded.fingerprint,document=excluded.document')
@@ -191,8 +202,7 @@ export class CertificateRenewals {
       !replacementWithinLifetime(action.providerResult.certificate, policy.maximumReplacementLifetimeHours);
     const clientVerified = Boolean(job.completion) || (!lifetimeExceeded && action?.status === 'provider-applied' && (!current ||
       this.actions.report(target, action.proposal.id, now).client === 'verified'));
-    const escalation = !current || clientVerified ? null :
-      now >= Date.parse(job.expiresAt) ? 'expired' : now >= Date.parse(policy.escalationAt) ? 'urgent' : null;
+    const escalation = current && !job.completion ? renewalEscalation(policy, now, clientVerified) : null;
     let blocked = false;
     if (current && !action) {
       try {
@@ -219,7 +229,8 @@ export class CertificateRenewals {
 
   #queueEscalation(target, scope, job, { action, escalation, status }, paths, now) {
     const kind = 'certificate-renewal-' + escalation;
-    const detail = job.lineage + ' · Expires ' + job.expiresAt + ' · ' +
+    const advance = kind === renewalAdvanceReminder;
+    const detail = job.lineage + (advance ? ' · Predecessor expires ' : ' · Expires ') + job.expiresAt + ' · ' +
       (nextSteps[status] ?? 'Check issuer request status and reconcile the provider result.');
     const byWorkflow = new Map();
     for (const path of paths) {
@@ -229,13 +240,26 @@ export class CertificateRenewals {
     }
     const insert = this.db.prepare('INSERT OR IGNORE INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
     for (const [workflow, findings] of byWorkflow) {
-      const id = hash({ scope, job: job.id, workflow, kind });
       const recipients = [...new Set(findings.map(path => path.supportGroup.id))].sort();
+      const id = hash({ scope, job: job.id, workflow, kind, ...(advance && { recipients }) });
       const event = { id, kind, target, workflow, name: workflow, at: iso(now), recipients, findings,
         renewalJob: job.id, lineage: job.lineage, expiresAt: job.expiresAt, fingerprint: job.fingerprint,
-        issuer: job.provider, actionId: action?.proposal.id ?? null };
+        issuer: job.provider, actionId: action?.proposal.id ?? null,
+        ...(advance && { replacementFingerprint: action.providerResult.fingerprint }) };
       insert.run(id, scope, now, JSON.stringify(event));
     }
+  }
+
+  canSendAdvanceReminder(target, event, now) {
+    const scope = this.setup.scope(target);
+    const job = this.#job(scope, event.renewalJob);
+    if (!job || job.completion) return false;
+    const policy = this.#policy(scope, job.lineage);
+    const progress = this.#progress(target, job, policy, now);
+    if (progress.escalation !== 'advance-due' || progress.action.providerResult.fingerprint !== event.replacementFingerprint) return false;
+    const paths = this.#reviewedPaths(progress.action, this.trust.view(target, now).workflows);
+    const recipients = [...new Set(paths.filter(path => path.workflow === event.workflow && path.owner?.id).map(path => path.owner.id))].sort();
+    return hash(event.recipients) === hash(recipients);
   }
 
   view(target, now = Date.now()) {
