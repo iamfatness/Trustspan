@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
-import { requireShape, sha256 } from './release-state.mjs';
+import { hash, requireShape, sha256 } from './release-state.mjs';
 import { verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
 import { createPilotReviewBundle, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
   verifyPilotBaselineGraph, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
@@ -24,58 +24,12 @@ function captureOrigin(value) {
   return url;
 }
 
-export async function capturePilot(mode, { origin, token, enrollment: approval, authorization, preflights }, scope,
-  { prior, requireLive = false, fetcher = fetch } = {}) {
-  assert.ok(modes.includes(mode), 'Choose baseline, pending, or complete');
-  const site = captureOrigin(origin);
-  assert.ok(typeof token === 'string' && /^[\x21-\x7e]+$/.test(token), 'Use a scoped reviewer token');
-  assert.ok(authorization && preflights?.dynatrace && preflights.serviceNow, 'Supply the authorization and both connector preflights');
-  const reviewed = verifyPilotEnrollment(approval, authorization, preflights, scope, requireLive);
-  const { enrollment, approvedAt, approvedOrder, approvedDestinations, coordinatorBuild, enrollmentSha256 } = reviewed;
-  const target = scope.selected.targetId;
-  const workflow = '/api/v1/trust-workflows/' + target + '/' + enrollment.workflow;
-  const settings = '/api/v1/trust-settings/' + target;
-  const query = new URLSearchParams({ workflow: enrollment.workflow });
+function captureChecks(reviewed, scope) {
+  const { enrollment, approvedAt, approvedOrder, coordinatorBuild, enrollmentSha256 } = reviewed;
   const signed = (document, kind) => {
     verifyTrustExport(document, kind, scope);
-    const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
-    return payload;
+    return openSignedEnvelope(document, kind, [scope.coordinator]).payload;
   };
-
-  async function request(endpoint, label, body) {
-    const response = await fetcher(new URL(endpoint, site), { redirect: 'error', signal: AbortSignal.timeout(15_000),
-      headers: { authorization: 'Bearer ' + token, ...(body && { 'content-type': 'application/json' }) },
-      ...(body && { method: 'POST', body: JSON.stringify(body) }) });
-    if (!response.ok) {
-      const error = new Error('Could not capture ' + label + ' (HTTP ' + response.status + ')');
-      error.status = response.status;
-      throw error;
-    }
-    return response.json();
-  }
-
-  async function captureGraph(direction, selectSubject) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const view = await request(settings + '/graph?' + query, 'current graph revision');
-      const subject = selectSubject(view);
-      assert.match(subject, sha256, 'The approved subject is missing from the current trust graph');
-      try {
-        const report = await request(settings + '/graph-impact?' + query, 'signed ' + direction + ' query',
-          { revision: view.revision, subject, direction, action: 'rotate' });
-        const signedQuery = signed(report.evidence, 'trust-graph-impact');
-        const { graph, input, result, coordinatorBuild: build } = signedQuery;
-        assert.ok(graph.workflow === enrollment.workflow && graph.version === enrollment.version && graph.policy === enrollment.policy &&
-          graph.revision === view.revision && input.direction === direction && input.subject === subject && input.action === 'rotate' &&
-          !graph.truncated && !result.truncated,
-        'The signed graph query is incomplete or differs from the approved pilot scope');
-        if (coordinatorBuild) assert.deepEqual(build, coordinatorBuild, 'Graph differs from the approved coordinator build');
-        verifyPilotGraphEndpoints(graph, enrollment);
-        return { document: report.evidence, signedQuery };
-      } catch (error) {
-        if (error.status !== 409 || attempt !== 0) throw error;
-      }
-    }
-  }
 
   function checkpoint(document, name) {
     const health = signed(document, 'workflow-health');
@@ -115,6 +69,125 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     return health;
   }
 
+  function verifyPendingCaptureGraph(query, initial, health, baselineDependencies) {
+    if (coordinatorBuild) assert.deepEqual(query.coordinatorBuild, coordinatorBuild, 'Graph differs from the approved coordinator build');
+    const dependencies = verifyPilotPendingGraph(query, initial, health, reviewed, approvedOrder?.to);
+    if (enrollment.manualDependency && baselineDependencies) {
+      assert.equal(dependencies.declarationSha256, baselineDependencies.declarationSha256,
+        'The same signed partner declaration must cover the pending order and baseline');
+    }
+    return dependencies;
+  }
+
+  function verifyPendingResponse(document, initial, waiting, baselineDependencies, pendingDependencies) {
+    const verified = verifyPilotPendingIncident(document, { initial, waiting, ...reviewed }, scope);
+    const { incident } = verified;
+    if (baselineDependencies) {
+      const openingProbe = pilotPathCheck(incident.checks[0], enrollment.paths.partner);
+      const firstFailureAt = [incident.events[0].at, openingProbe.observedAt].filter(Boolean).sort()[0];
+      assert.ok(baselineDependencies.at <= firstFailureAt, 'The baseline dependency graph must precede the signed opening failure');
+    }
+    assert.ok(pendingDependencies.traceCoverage.graphAt <= incident.at,
+      'The pending dependency graph must be captured by the signed pending incident response');
+    return verified;
+  }
+
+  function verifySaved(prior, stage) {
+    assert.ok([1, 2, 3].includes(prior?.schemaVersion), 'Unsupported pilot capture version');
+    const hasBaselineGraph = prior.schemaVersion >= 2;
+    const hasPendingIncident = stage === 'pending' && (prior.schemaVersion >= 3 || Object.hasOwn(prior, 'pendingIncident'));
+    requireShape(prior, [...captureFields, ...(hasBaselineGraph ? ['baselineGraph'] : []),
+      ...(stage === 'pending' ? ['pending', 'pendingGraph'] : []), ...(hasPendingIncident ? ['pendingIncident'] : [])]);
+    assert.equal(prior.kind, captureKind);
+    assert.equal(prior.enrollmentSha256, enrollmentSha256, 'Capture belongs to another signed pilot approval');
+    if (reviewed.evidenceClass === 'live-customer') {
+      assert.ok(hasBaselineGraph && prior.baselineGraph, 'Live pilot capture requires the signed baseline dependency graph');
+      if (stage === 'pending') assert.ok(hasPendingIncident && prior.pendingIncident,
+        'Live pilot capture requires the signed pending incident response');
+    }
+    const initial = baselineHealth(prior.baseline);
+    const baselineDependencies = hasBaselineGraph &&
+      verifyPilotBaselineGraph(signed(prior.baselineGraph, 'trust-graph-impact'), initial, reviewed, approvedOrder?.to);
+    if (stage === 'baseline') return { initial, baselineDependencies, hasBaselineGraph };
+    const waiting = pendingHealth(prior.pending, initial);
+    const pendingDependencies = verifyPendingCaptureGraph(
+      signed(prior.pendingGraph, 'trust-graph-impact'), initial, waiting, baselineDependencies);
+    const pendingIncident = hasPendingIncident &&
+      verifyPendingResponse(prior.pendingIncident, initial, waiting, baselineDependencies, pendingDependencies);
+    return { initial, baselineDependencies, hasBaselineGraph, waiting, pendingDependencies, hasPendingIncident, pendingIncident };
+  }
+
+  return { signed, checkpoint, baselineHealth, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse, verifySaved };
+}
+
+function verifyCheckpoint(stage, prior, { enrollment, authorization, preflights }, scope, requireLive) {
+  const reviewed = verifyPilotEnrollment(enrollment, authorization, preflights, scope, requireLive);
+  const { initial, waiting, baselineDependencies, pendingDependencies, pendingIncident } =
+    captureChecks(reviewed, scope).verifySaved(prior, stage);
+  assert.ok(baselineDependencies, 'Checkpoint review requires the signed baseline dependency graph');
+  if (stage === 'pending') assert.ok(pendingIncident, 'Checkpoint review requires the signed pending incident response');
+  return {
+    schemaVersion: 1, kind: 'trust-pilot-checkpoint-review', stage, evidenceClass: reviewed.evidenceClass,
+    targetSha256: reviewed.enrollment.targetSha256, workflow: initial.workflow, workflowRevision: initial.version,
+    policy: initial.policy, monitoringSince: initial.since, enrollmentSha256: reviewed.enrollmentSha256,
+    checkpointSha256: hash(prior), baseline: { at: initial.at, dependencies: baselineDependencies },
+    ...(reviewed.coordinatorBuild && { coordinatorBuild: reviewed.coordinatorBuild }),
+    ...(waiting && { pending: { at: waiting.at, incident: waiting.incident.id, applicationOutcome: 'missing',
+      ...(reviewed.approvedOrder && { operationSha256: reviewed.approvedOrder.operationSha256 }),
+      response: pendingIncident.response, traceCoverage: pendingDependencies.traceCoverage } }),
+  };
+}
+
+export async function capturePilot(mode, { origin, token, enrollment: approval, authorization, preflights }, scope,
+  { prior, requireLive = false, fetcher = fetch } = {}) {
+  assert.ok(modes.includes(mode), 'Choose baseline, pending, or complete');
+  const site = captureOrigin(origin);
+  assert.ok(typeof token === 'string' && /^[\x21-\x7e]+$/.test(token), 'Use a scoped reviewer token');
+  assert.ok(authorization && preflights?.dynatrace && preflights.serviceNow, 'Supply the authorization and both connector preflights');
+  const reviewed = verifyPilotEnrollment(approval, authorization, preflights, scope, requireLive);
+  const { enrollment, approvedOrder, approvedDestinations, coordinatorBuild, enrollmentSha256 } = reviewed;
+  const target = scope.selected.targetId;
+  const workflow = '/api/v1/trust-workflows/' + target + '/' + enrollment.workflow;
+  const settings = '/api/v1/trust-settings/' + target;
+  const query = new URLSearchParams({ workflow: enrollment.workflow });
+  const { signed, checkpoint, baselineHealth, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse, verifySaved } =
+    captureChecks(reviewed, scope);
+
+  async function request(endpoint, label, body) {
+    const response = await fetcher(new URL(endpoint, site), { redirect: 'error', signal: AbortSignal.timeout(15_000),
+      headers: { authorization: 'Bearer ' + token, ...(body && { 'content-type': 'application/json' }) },
+      ...(body && { method: 'POST', body: JSON.stringify(body) }) });
+    if (!response.ok) {
+      const error = new Error('Could not capture ' + label + ' (HTTP ' + response.status + ')');
+      error.status = response.status;
+      throw error;
+    }
+    return response.json();
+  }
+
+  async function captureGraph(direction, selectSubject) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const view = await request(settings + '/graph?' + query, 'current graph revision');
+      const subject = selectSubject(view);
+      assert.match(subject, sha256, 'The approved subject is missing from the current trust graph');
+      try {
+        const report = await request(settings + '/graph-impact?' + query, 'signed ' + direction + ' query',
+          { revision: view.revision, subject, direction, action: 'rotate' });
+        const signedQuery = signed(report.evidence, 'trust-graph-impact');
+        const { graph, input, result, coordinatorBuild: build } = signedQuery;
+        assert.ok(graph.workflow === enrollment.workflow && graph.version === enrollment.version && graph.policy === enrollment.policy &&
+          graph.revision === view.revision && input.direction === direction && input.subject === subject && input.action === 'rotate' &&
+          !graph.truncated && !result.truncated,
+        'The signed graph query is incomplete or differs from the approved pilot scope');
+        if (coordinatorBuild) assert.deepEqual(build, coordinatorBuild, 'Graph differs from the approved coordinator build');
+        verifyPilotGraphEndpoints(graph, enrollment);
+        return { document: report.evidence, signedQuery };
+      } catch (error) {
+        if (error.status !== 409 || attempt !== 0) throw error;
+      }
+    }
+  }
+
   if (mode === 'baseline') {
     assert.equal(prior, undefined, 'Baseline capture starts a new evidence packet');
     const baseline = await request(workflow + '/health-export', 'signed baseline health');
@@ -123,44 +196,20 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     verifyPilotBaselineGraph(signedQuery, initial, reviewed, approvedOrder?.to);
     return { schemaVersion: 3, kind: captureKind, enrollmentSha256, baseline, baselineGraph };
   }
-  assert.ok([1, 2, 3].includes(prior?.schemaVersion), 'Unsupported pilot capture version');
-  const hasBaselineGraph = prior.schemaVersion >= 2;
-  const hasPendingIncident = mode === 'complete' && (prior.schemaVersion >= 3 || Object.hasOwn(prior, 'pendingIncident'));
-  requireShape(prior, [...captureFields, ...(hasBaselineGraph ? ['baselineGraph'] : []),
-    ...(mode === 'complete' ? ['pending', 'pendingGraph'] : []), ...(hasPendingIncident ? ['pendingIncident'] : [])]);
-  assert.equal(prior.kind, captureKind);
-  assert.equal(prior.enrollmentSha256, enrollmentSha256, 'Capture belongs to another signed pilot approval');
-  if (reviewed.evidenceClass === 'live-customer') {
-    assert.ok(hasBaselineGraph && prior.baselineGraph, 'Live pilot capture requires the signed baseline dependency graph');
-    if (mode === 'complete') assert.ok(hasPendingIncident && prior.pendingIncident,
-      'Live pilot capture requires the signed pending incident response');
-  }
-  const initial = baselineHealth(prior.baseline);
-  const baselineDependencies = hasBaselineGraph &&
-    verifyPilotBaselineGraph(signed(prior.baselineGraph, 'trust-graph-impact'), initial, reviewed, approvedOrder?.to);
-  function verifyPendingCaptureGraph(query, health) {
-    if (coordinatorBuild) assert.deepEqual(query.coordinatorBuild, coordinatorBuild, 'Graph differs from the approved coordinator build');
-    const dependencies = verifyPilotPendingGraph(query, initial, health, reviewed, approvedOrder?.to);
-    if (enrollment.manualDependency && baselineDependencies) {
-      assert.equal(dependencies.declarationSha256, baselineDependencies.declarationSha256,
-        'The same signed partner declaration must cover the pending order and baseline');
-    }
-  }
+  const { initial, baselineDependencies, hasBaselineGraph, waiting, hasPendingIncident } =
+    verifySaved(prior, mode === 'complete' ? 'pending' : 'baseline');
   const incidentExport = (id, label) => request(workflow + '/incident-export?' + new URLSearchParams({ id }), label);
 
   if (mode === 'pending') {
     const pending = await request(workflow + '/health-export', 'signed pending health');
     const health = pendingHealth(pending, initial);
     const { signedQuery, document: pendingGraph } = await captureGraph('dependencies', view => view.root);
-    verifyPendingCaptureGraph(signedQuery, health);
+    const pendingDependencies = verifyPendingCaptureGraph(signedQuery, initial, health, baselineDependencies);
     const pendingIncident = await incidentExport(health.incident.id, 'signed pending incident response');
-    verifyPilotPendingIncident(pendingIncident, { initial, waiting: health, ...reviewed }, scope);
+    verifyPendingResponse(pendingIncident, initial, health, baselineDependencies, pendingDependencies);
     return { ...prior, pending, pendingGraph, pendingIncident };
   }
 
-  const waiting = pendingHealth(prior.pending, initial);
-  verifyPendingCaptureGraph(signed(prior.pendingGraph, 'trust-graph-impact'), waiting);
-  if (hasPendingIncident) verifyPilotPendingIncident(prior.pendingIncident, { initial, waiting, ...reviewed }, scope);
   const recovery = await incidentExport(waiting.incident.id, 'signed recovered incident');
   const recovered = verifyTrustExport(recovery, 'trust-incident', scope);
   assert.ok(recovered.recoveryVerified && recovered.incident === waiting.incident.id && recovered.workflow === enrollment.workflow,
@@ -206,23 +255,30 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   try {
     const { positionals: [mode, filename, checkpoint, ...extra], values } = parseArgs({ allowPositionals: true,
       options: { 'require-live-evidence': { type: 'boolean' }, output: { type: 'string' } } });
-    assert.ok(modes.includes(mode) && filename && Boolean(checkpoint) === (mode !== 'baseline') && !extra.length,
+    const offlineStage = ['verify-baseline', 'verify-pending'].includes(mode) ? mode.slice(7) : undefined;
+    assert.ok((modes.includes(mode) || offlineStage) && filename && Boolean(checkpoint) === (mode !== 'baseline') && !extra.length,
       'Usage: node src/trust-pilot-capture.mjs baseline|pending|complete capture-config.json [prior-capture.json] ' +
-      '[--require-live-evidence] [--output new-capture.json]');
+      '[--require-live-evidence] [--output new-capture.json]\n' +
+      '       node src/trust-pilot-capture.mjs verify-baseline|verify-pending review-config.json saved-capture.json ' +
+      '[--require-live-evidence] [--output review.json]');
     const destination = values.output === undefined ? undefined : resolve(values.output);
     if (destination !== undefined) assert.ok(!lstatSync(destination, { throwIfNoEntry: false }), 'Pilot capture output already exists');
     const configPath = resolve(filename);
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     const config = read(configPath);
-    requireShape(config, ['schemaVersion', 'origin', 'tokenEnv', 'verification', 'enrollment', 'authorization', 'dynatrace', 'serviceNow']);
+    const connectionFields = ['origin', 'tokenEnv'];
+    requireShape(config, ['schemaVersion', 'verification', 'enrollment', 'authorization', 'dynatrace', 'serviceNow',
+      ...connectionFields.filter(field => !offlineStage || Object.hasOwn(config, field))]);
     assert.equal(config.schemaVersion, 1, 'Unsupported pilot capture configuration version');
-    assert.match(config.tokenEnv, /^[A-Z_][A-Z0-9_]*$/, 'Use an environment variable for the scoped reviewer token');
+    if (!offlineStage) assert.match(config.tokenEnv, /^[A-Z_][A-Z0-9_]*$/, 'Use an environment variable for the scoped reviewer token');
     const local = file => resolve(dirname(configPath), file);
     const scope = verificationScope(read(local(config.verification)));
-    const artifact = await capturePilot(mode, { origin: config.origin, token: process.env[config.tokenEnv],
-      enrollment: read(local(config.enrollment)), authorization: readFileSync(local(config.authorization)),
-      preflights: { dynatrace: read(local(config.dynatrace)), serviceNow: read(local(config.serviceNow)) },
-    }, scope, { prior: checkpoint && read(checkpoint), requireLive: values['require-live-evidence'] });
+    const input = { enrollment: read(local(config.enrollment)), authorization: readFileSync(local(config.authorization)),
+      preflights: { dynatrace: read(local(config.dynatrace)), serviceNow: read(local(config.serviceNow)) } };
+    const prior = checkpoint && read(checkpoint);
+    const requireLive = values['require-live-evidence'];
+    const artifact = offlineStage ? verifyCheckpoint(offlineStage, prior, input, scope, requireLive) :
+      await capturePilot(mode, { origin: config.origin, token: process.env[config.tokenEnv], ...input }, scope, { prior, requireLive });
     const content = JSON.stringify(artifact) + '\n';
     if (destination === undefined) process.stdout.write(content);
     else publishCapture(destination, content);
