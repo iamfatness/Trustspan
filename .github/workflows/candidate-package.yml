@@ -155,12 +155,12 @@ jobs:
             | jq -e '.evidenceClass == "fixture" and .changes[0].previousCoverage == "absent" and .changes[0].replacementRole == null'
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review.mjs" verify-bundle \
             rehearsal/pilot-capture/bundle.json rehearsal/pilot-capture/verification.json \
-            --require-baseline-graph --require-pending-response --require-reviewed-paths --source-commit "$GITHUB_SHA" \
-            | jq -e '.evidenceClass == "fixture" and .sourceCommitVerified and (.verifiedExportBuilds | length == 8)'
+            --require-baseline-graph --require-pending-response --require-reviewed-paths --require-notice-sequence --source-commit "$GITHUB_SHA" \
+            | jq -e '.evidenceClass == "fixture" and .sourceCommitVerified and .noticeSequenceVerified and (.verifiedExportBuilds | length == 8)'
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review.mjs" verify-bundle \
             rehearsal/pilot-capture/approved-handoff-bundle.json rehearsal/pilot-capture/verification.json \
-            --require-baseline-graph --require-pending-response --source-commit "$GITHUB_SHA" \
-            | jq -e '.evidenceClass == "fixture" and .approvedRouting.handoffRecovery.status == "confirmed"'
+            --require-baseline-graph --require-pending-response --require-notice-sequence --source-commit "$GITHUB_SHA" \
+            | jq -e '.evidenceClass == "fixture" and .noticeSequenceVerified and .approvedRouting.handoffRecovery.status == "confirmed"'
           (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json pinned-cohort-reload.json unknown-predecessor-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json graph-alternative.json https-trust-anchor.json graph-source-qualification graph-source-lifecycle discovery-health workflow-portfolio advisory-routing \
             ssh-workflow.json ssh-host-ca.json ldaps-workflow.json target-ca-coverage.json pilot-capture)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
@@ -382,7 +382,7 @@ jobs:
                   *) echo "$reason"; exit 1 ;;
                 esac
                 node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/bundle.json" "/proof/$capture/verification.json" \
-                  --require-baseline-graph --require-pending-response --require-reviewed-paths --source-commit "$1"
+                  --require-baseline-graph --require-pending-response --require-reviewed-paths --require-notice-sequence --source-commit "$1"
                 if reason=$(node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/late-path-bundle.json" \
                   "/proof/$capture/verification.json" --require-reviewed-paths --source-commit "$1" 2>&1); then
                   echo "Unreviewed dependency unexpectedly passed strict pilot verification"
@@ -393,7 +393,7 @@ jobs:
                   *) echo "$reason"; exit 1 ;;
                 esac
                 node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/approved-handoff-bundle.json" "/proof/$capture/verification.json" \
-                  --require-baseline-graph --require-pending-response --source-commit "$1"
+                  --require-baseline-graph --require-pending-response --require-notice-sequence --source-commit "$1"
               done
               node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints --require-probe-receipt-timing --require-transport-confirmation --require-cbom-probe-receipts
               node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-pilot-export-builds --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints --require-probe-receipt-timing --require-transport-confirmation --require-cbom-probe-receipts

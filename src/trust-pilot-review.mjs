@@ -314,12 +314,14 @@ function openPilotEnrollment(document, scope) {
     ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
     ...(Object.hasOwn(payload, 'requireCurrentOwnership') ? ['requireCurrentOwnership'] : []),
     ...(Object.hasOwn(payload, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
+    ...(Object.hasOwn(payload, 'requireNoticeSequence') ? ['requireNoticeSequence'] : []),
     ...(Object.hasOwn(payload, 'replacesBaselineSha256') ? ['replacesBaselineSha256'] : [])]);
   if (Object.hasOwn(payload, 'replacesBaselineSha256')) {
     assert.match(payload.replacesBaselineSha256, sha256, 'Supply the digest of the previously approved baseline checkpoint');
   }
   if (Object.hasOwn(payload, 'requireCurrentOwnership')) assert.equal(payload.requireCurrentOwnership, true, 'Current ownership must be required when specified');
   if (Object.hasOwn(payload, 'requireReviewedPaths')) assert.equal(payload.requireReviewedPaths, true, 'Path review must be required when specified');
+  if (Object.hasOwn(payload, 'requireNoticeSequence')) assert.equal(payload.requireNoticeSequence, true, 'Notice sequencing must be required when specified');
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   if (Object.hasOwn(payload, 'partnerRelationship')) {
     const { partnerRelationship } = payload;
@@ -409,6 +411,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
     ...(Object.hasOwn(plan, 'requireCurrentOwnership') ? ['requireCurrentOwnership'] : []),
     ...(Object.hasOwn(plan, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
+    ...(Object.hasOwn(plan, 'requireNoticeSequence') ? ['requireNoticeSequence'] : []),
     ...(Object.hasOwn(plan, 'replacesBaselineSha256') ? ['replacesBaselineSha256'] : [])]);
   if (Object.hasOwn(plan, 'requireCurrentOwnership')) assert.equal(plan.requireCurrentOwnership, true, 'Current ownership must be required when specified');
   if (Object.hasOwn(plan, 'requireReviewedPaths')) assert.equal(plan.requireReviewedPaths, true, 'Path review must be required when specified');
@@ -482,12 +485,13 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
   if (approval.evidenceClass === 'live-customer') assertLivePilotInputs(approval, authorization, connectorReview);
   assertConnectorReadiness(connectorReview);
   const { approver, approvedAt, approvedOrder, authorizationSha256, coordinatorBuild, destinations, evidenceClass, enrollment,
-    responseOperators, workflowOwner, requireCurrentOwnership, requireReviewedPaths, replacesBaselineSha256 } = approval;
+    responseOperators, workflowOwner, requireCurrentOwnership, requireReviewedPaths, requireNoticeSequence, replacesBaselineSha256 } = approval;
   return { enrollmentVerified: true, evidenceClass, environment: scope.selected.environment, enrollment, workflowOwner,
     approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview,
     ...(destinations && { approvedDestinations: destinations }), ...(approvedOrder && { approvedOrder }),
     ...(responseOperators && { approvedResponseOperators: responseOperators }),
     ...(requireCurrentOwnership && { requireCurrentOwnership }), ...(requireReviewedPaths && { requireReviewedPaths }),
+    ...(requireNoticeSequence && { requireNoticeSequence }),
     ...(coordinatorBuild && { coordinatorBuild }), ...(replacesBaselineSha256 && { replacesBaselineSha256 }) };
 }
 
@@ -540,9 +544,11 @@ function verifyResponseOperators({ acknowledgedBy, mitigationRecordedBy }, appro
 
 export function verifyPilotPendingIncident(document,
   { initial, waiting, enrollment, approvedOrder, approvedDestinations, approvedResponseOperators, coordinatorBuild,
-    connectorReview, evidenceClass, requireCurrentOwnership }, scope,
+    connectorReview, evidenceClass, requireCurrentOwnership, requireNoticeSequence }, scope,
   now = Date.now()) {
   const metrics = verifyIncidentMetrics(document, scope, now);
+  if (requireNoticeSequence) assert.equal(metrics.noticeSequence?.firstRecorded, 1,
+    'Pending pilot evidence requires a complete signed incident notice sequence');
   const { payload: incident } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
   const opening = incident.events[0];
   if (coordinatorBuild) assert.deepEqual(incident.coordinatorBuild, coordinatorBuild,
@@ -585,7 +591,8 @@ export function verifyPilotPendingIncident(document,
     mitigationRecordedAt: metrics.mitigationRecordedAt, mitigationRecordedBy: metrics.mitigationRecordedBy,
     ...(approvedResponseOperators && { responseOperatorsVerified }),
     ...(openingReceipts && { approvedOpening: measureApprovedNotice(opening, openingReceipts) }),
-    ...(handoff && { handoff }), evidenceSha256: metrics.evidenceSha256,
+    ...(handoff && { handoff }), ...(metrics.noticeSequence && { noticeSequence: metrics.noticeSequence }),
+    evidenceSha256: metrics.evidenceSha256,
   } };
 }
 
@@ -900,7 +907,7 @@ export function verifyPilotReview(plan, {
     const { incident: stillOpen, openingReceipts, response } = verifyPilotPendingIncident(pendingIncident,
       { initial, waiting, enrollment, approvedOrder, approvedDestinations: approval?.destinations,
         approvedResponseOperators: approval?.responseOperators, coordinatorBuild: approval?.coordinatorBuild, connectorReview,
-        evidenceClass, requireCurrentOwnership }, scope, now);
+        evidenceClass, requireCurrentOwnership, requireNoticeSequence: approval?.requireNoticeSequence }, scope, now);
     assert.ok(stillOpen.at <= recovered.outcome.observedAt && stillOpen.at <= closure.at,
       'Capture the pending incident response before the order acknowledgment and recovery');
     verifyRetainedIncidentResponse(stillOpen, incident);
@@ -912,6 +919,13 @@ export function verifyPilotReview(plan, {
     verifyExportBuild('pending-incident', stillOpen);
     pendingResponse = response;
   }
+  const pendingNoticeSequence = pendingResponse?.noticeSequence;
+  const recoveredNoticeSequence = incidentMetrics.noticeSequence;
+  const verifiedNoticeSequence = pendingNoticeSequence?.firstRecorded === 1 && recoveredNoticeSequence?.firstRecorded === 1 &&
+    recoveredNoticeSequence.lastRecorded === closure.noticeSequence &&
+    pendingNoticeSequence.lastRecorded < recoveredNoticeSequence.lastRecorded;
+  if (approval?.requireNoticeSequence) assert.ok(verifiedNoticeSequence,
+    'Pilot evidence requires complete signed notice sequences through pending response and recovery');
   const pathStages = {
     baseline: dependencyQueries.baseline?.pathReview, pending: dependencyQueries.pending?.pathReview,
     recovery: dependencyQueries.recovery.pathReview, ...(consumerImpact && { certificateImpact: impactPathReview }),
@@ -948,6 +962,9 @@ export function verifyPilotReview(plan, {
       (!baselineGraph || dependencyQueries.baseline.connectorOriginsMatched) && { connectorOriginsVerified: true }),
     ...(baselineGraph && { baselineGraphVerified: true }),
     ...(pendingResponse && { pendingResponseVerified: true, pendingResponse }),
+    ...(verifiedNoticeSequence && { noticeSequenceVerified: true, noticeSequence: {
+      opening: 1, pendingThrough: pendingNoticeSequence.lastRecorded, recovery: recoveredNoticeSequence.lastRecorded,
+    } }),
     ...(pathOwnership && { pathOwnership }),
     ...(requireCurrentOwnership && { currentOwnershipVerified: true }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
@@ -1029,6 +1046,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       'require-live-evidence': { type: 'boolean' }, 'require-reviewed-paths': { type: 'boolean' }, cbom: { type: 'string' }, 'cbom-health': { type: 'string' },
       'cbom-evidence': { type: 'string' }, 'baseline-graph': { type: 'string' }, 'require-baseline-graph': { type: 'boolean' },
       'pending-incident': { type: 'string' }, 'require-pending-response': { type: 'boolean' }, 'source-commit': { type: 'string' },
+      'require-notice-sequence': { type: 'boolean' },
       'consumer-impact': { type: 'string' }, 'incident-window': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
@@ -1039,11 +1057,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const requireReviewedPaths = values['require-reviewed-paths'];
     const requireBaselineGraph = values['require-baseline-graph'];
     const requirePendingResponse = values['require-pending-response'];
+    const requireNoticeSequence = values['require-notice-sequence'];
     const sourceCommit = values['source-commit'];
     const baselineGraphFile = values['baseline-graph'];
     const pendingIncidentFile = values['pending-incident'];
-    assert.ok(!(requireBaselineGraph || requirePendingResponse || requireReviewedPaths) || args[0] === 'verify-bundle',
-      'Use --require-baseline-graph, --require-pending-response, or --require-reviewed-paths when verifying a pilot bundle');
+    assert.ok(!(requireBaselineGraph || requirePendingResponse || requireReviewedPaths || requireNoticeSequence) || args[0] === 'verify-bundle',
+      'Use --require-baseline-graph, --require-pending-response, --require-reviewed-paths, or --require-notice-sequence when verifying a pilot bundle');
     if (sourceCommit !== undefined) {
       assert.equal(args[0], 'verify-bundle', 'Use --source-commit when verifying a pilot bundle');
       assert.match(sourceCommit, /^[a-f0-9]{40}$/, 'Supply a full lowercase Git source commit');
@@ -1113,13 +1132,16 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     } else if (args[0] === 'verify-bundle') {
       const [, bundle, verification, ...extra] = args;
       assert.ok(bundle && verification && !extra.length &&
-        Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph', 'require-pending-response', 'require-reviewed-paths', 'source-commit'].includes(key)),
+        Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph', 'require-pending-response', 'require-reviewed-paths', 'require-notice-sequence', 'source-commit'].includes(key)),
         'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json ' +
-        '[--require-live-evidence] [--require-baseline-graph] [--require-pending-response] [--require-reviewed-paths] [--source-commit COMMIT]');
+        '[--require-live-evidence] [--require-baseline-graph] [--require-pending-response] [--require-reviewed-paths] ' +
+        '[--require-notice-sequence] [--source-commit COMMIT]');
       const review = verifyPilotReviewBundle(read(bundle), verificationScope(read(verification)), requireLive);
       if (requireReviewedPaths) assertReviewedPilotPaths(review.pathReview);
       if (requireBaselineGraph) assert.equal(review.baselineGraphVerified, true, 'The pilot bundle is missing the signed baseline dependency graph');
       if (requirePendingResponse) assert.equal(review.pendingResponseVerified, true, 'The pilot bundle is missing the signed pending incident response');
+      if (requireNoticeSequence) assert.equal(review.noticeSequenceVerified, true,
+        'The pilot bundle is missing complete signed notice sequences through pending response and recovery');
       if (sourceCommit !== undefined) {
         assert.equal(review.coordinatorBuildVerified, true, 'The pilot bundle is missing a verified coordinator build');
         assert.equal(review.coordinatorBuild.sourceRevision, sourceCommit, 'The pilot bundle belongs to another coordinator source commit');
