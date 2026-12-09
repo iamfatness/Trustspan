@@ -32,7 +32,10 @@ done
 test "$ready" = true
 docker cp "$vault:/tmp/vault-ca.pem" "$(bind_path "$state")/vault-ca.pem"
 
-docker run --rm --pull never --network "container:$vault" --user "$(id -u):$(id -g)" \
+identity="$(id -u):$(id -g)"
+if [[ "${TRUSTSPAN_NATIVE_RENEWAL:-0}" == 1 ]]; then identity=0:0; fi
+docker run --rm --pull never --network "container:$vault" --user "$identity" \
+  --env TRUSTSPAN_NATIVE_RENEWAL \
   --mount "type=bind,source=$(bind_path test/control),target=/app/test/control,readonly" \
   --mount "type=bind,source=$(bind_path "$state"),target=/state" \
   --env NODE_EXTRA_CA_CERTS=/state/vault-ca.pem --entrypoint node "$image" \
