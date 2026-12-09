@@ -22,6 +22,7 @@ let selectedIntegration;
 const transitionObserver = byId('transition-observer');
 let transitionRequest;
 let readinessRequest;
+let manualReloadRequest;
 const coverageRequests = new Map();
 
 function add(parent, tag, text, className) {
@@ -282,7 +283,42 @@ partnerReviewLoad.addEventListener('click', async () => {
   }
 });
 
+function showManualReload() {
+  if (manualReloadRequest) return;
+  const status = byId('manual-reload-status');
+  const checkpoint = byId('manual-reload-checkpoint');
+  status.textContent = 'Loading the verified staging checkpoints…';
+  manualReloadRequest = fetch('/demo/manual-reload.json').then(response => {
+    if (!response.ok) throw new Error('Unable to load manual reload evidence');
+    return response.json();
+  }).then(rehearsal => {
+    const durations = ms => ms === null ? 'Unknown' : ms.toLocaleString() + ' ms';
+    const render = () => {
+      const review = rehearsal.checkpoints[checkpoint.value];
+      factList(byId('manual-reload-facts'), [
+        ['Evidence class', 'Trustspan-owned staging · synthetic orders'],
+        ['Support group', review.supportGroup ?? 'Unknown'],
+        ['Consumer state', review.stageStatus === 'ready' ? 'Replacement loaded and exercised' : 'Predecessor still loaded'],
+        ['Distribution', durations(review.timing.distributionMs)],
+        ['Reload', durations(review.timing.reloadMs)],
+        ['First observed use', durations(review.timing.firstUseMs)],
+        ['Same-operation outcome', review.outcome === 'passed' ? 'Verified' : 'Unknown'],
+        ...(review.reason ? [['What is missing', review.reason]] : []),
+        ['Evidence cutoff', review.at],
+      ]);
+    };
+    checkpoint.addEventListener('change', render);
+    render();
+    byId('manual-reload-results').hidden = false;
+    status.textContent = '';
+  }).catch(() => {
+    manualReloadRequest = undefined;
+    status.textContent = 'The staging checkpoints could not load. Reopen this view to retry.';
+  });
+}
+
 function showCoverage() {
+  showManualReload();
   for (const [id, path, render] of [
     ['graph', 'graph-source-refresh.json', renderGraphCheckpoint], ['reload', 'process-reload-drill.json', renderReloadCheckpoint],
     ['cbom', 'emergency-rotation.json', renderCbomCheckpoint],

@@ -215,6 +215,25 @@ const reloadReview = verifyReloadReview({
 }, { before: reload.states.awaitingLoad, after: reload.states.ready, beforeImpact: reload.impact.before, afterImpact: reload.impact.after }, reloadScope);
 assert.deepEqual(reloadReview.remainingImpact.map(item => item.supportGroup), ['partner-support']);
 assert.equal(verifyTrustExport(reload.states.lostCollector, 'trust-consumer-report', reloadScope).ready, 0);
+assert.match(html, /href="\/evidence\/staging-manual-pin\.json" download/);
+const manualDemo = await get('/demo/manual-reload.json').json();
+assert.equal(manualDemo.evidenceClass, 'owned-staging');
+assert.equal(manualDemo.workflow, 'manual-pin-checkout');
+const { waiting: manualWaiting, earlyProbe: manualEarly, differentLeaf: manualPrevious, recovered: manualRecovery } = manualDemo.checkpoints;
+assert.equal(manualWaiting.stageStatus, 'loaded-different-digest');
+assert.equal(manualWaiting.outcome, 'unverified');
+assert.equal(manualWaiting.timing.reloadMs, null);
+assert.equal(manualWaiting.timing.firstUseMs, null);
+assert.match(manualEarly.reason, /predates the replacement load/);
+assert.match(manualPrevious.reason, /different certificate from the exercised pin/);
+for (const checkpoint of [manualEarly, manualPrevious]) {
+  assert.equal(checkpoint.stageStatus, 'ready');
+  assert.equal(checkpoint.outcome, 'unverified');
+  assert.equal(checkpoint.timing.firstUseMs, manualRecovery.timing.firstUseMs);
+}
+assert.equal(manualRecovery.outcome, 'passed');
+assert.equal(manualRecovery.supportGroup, 'checkout-support');
+assert.ok(Number.isInteger(manualRecovery.timing.firstUseMs));
 const upgradePath = '/evidence/coordinator-upgrade.json';
 assert.ok(html.includes('href="' + upgradePath + '"'));
 const upgradeEvidence = await get(upgradePath).json();
@@ -312,6 +331,8 @@ assert.match(dashboardHtml, /href="#transition">TLS transition<\/a>/);
 assert.match(dashboardHtml, /href="#coverage">Trust coverage<\/a>/);
 assert.match(dashboardHtml, /href="\/evidence\/negotiated-transition\.json"/);
 assert.match(dashboardHtml, /id="transition-readiness-checkpoint"/);
+assert.match(dashboardHtml, /id="manual-reload-checkpoint"/);
+assert.match(dashboardHtml, /href="\/evidence\/staging-manual-pin\.json" download/);
 assert.match(dashboardHtml, /href="\/evidence\/tls-transition-order-readiness\.json" download/);
 const partnerScenario = scenarios.find(scenario => scenario.id === 'partner');
 const nginxScenario = scenarios.find(scenario => scenario.id === 'nginx-certificate');

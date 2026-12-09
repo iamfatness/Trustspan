@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { transitionReadinessFixture } from './transition-readiness.mjs';
+import { manualReloadRehearsal } from './manual-reload-rehearsal.mjs';
 
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -45,6 +46,7 @@ const files = {
   '/evidence/monitoring-archive-restore.json': ['evidence/monitoring-archive-restore.json', 'application/json; charset=utf-8'],
   '/evidence/graph-source-refresh.json': ['evidence/graph-source-refresh.json', 'application/json; charset=utf-8'],
   '/evidence/process-reload-drill.json': ['evidence/process-reload-drill.json', 'application/json; charset=utf-8'],
+  '/evidence/staging-manual-pin.json': ['evidence/staging-manual-pin.json', 'application/json; charset=utf-8'],
   '/evidence/coordinator-upgrade.json': ['evidence/coordinator-upgrade.json', 'application/json; charset=utf-8'],
   '/evidence/federated-verifier-refresh.json': ['evidence/federated-verifier-refresh.json', 'application/json; charset=utf-8'],
   '/evidence/digicert-lifecycle.json': ['evidence/digicert-lifecycle.json', 'application/json; charset=utf-8'],
@@ -100,11 +102,16 @@ const assets = Object.fromEntries(Object.entries(files).map(([route, [name, mime
   }
   return [route, { mime, encoding: binary ? 'base64' : 'utf8', content: source.toString(binary ? 'base64' : 'utf8') }];
 }));
-const readinessEvidence = readFileSync(new URL(files['/evidence/tls-transition-order-readiness.json'][0], import.meta.url), 'utf8');
-const readiness = transitionReadinessFixture(JSON.parse(readinessEvidence));
-assets['/demo/transition-readiness.json'] = {
-  mime: 'application/json; charset=utf-8', encoding: 'gzip', content: gzipSync(JSON.stringify(readiness)).toString('base64'),
-};
+for (const [route, evidenceRoute, replay] of [
+  ['/demo/transition-readiness.json', '/evidence/tls-transition-order-readiness.json', transitionReadinessFixture],
+  ['/demo/manual-reload.json', '/evidence/staging-manual-pin.json', manualReloadRehearsal],
+]) {
+  const evidence = readFileSync(new URL(files[evidenceRoute][0], import.meta.url), 'utf8');
+  const summary = replay(JSON.parse(evidence));
+  assets[route] = {
+    mime: 'application/json; charset=utf-8', encoding: 'gzip', content: gzipSync(JSON.stringify(summary)).toString('base64'),
+  };
+}
 const template = readFileSync(new URL('worker.template.js', import.meta.url), 'utf8');
 if (!process.argv[2]) throw new Error('Usage: node site/build-worker.mjs <output.mjs>');
 const siteCheck = readFileSync(new URL('site-check.worker.js', import.meta.url), 'utf8');
