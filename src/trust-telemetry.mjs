@@ -340,21 +340,26 @@ export class TrustTelemetry {
   correlate(rule, event, workflow, scope, policy, lane, decisions, outcomes, now, since, exported) {
     if (!event.operationSha256) return null;
     const keys = [scope.selected.targetSha256, workflow.id, workflow.version, rule.path, checkStream(policy, lane, rule.vantage), event.operationSha256];
-    const row = this.db.prepare('SELECT c.document FROM trust_operation_checks o JOIN trust_checks c ON c.scope=o.scope AND c.workflow=o.workflow' +
+    const at = date(now);
+    const row = this.db.prepare('SELECT c.document,c.received_at FROM trust_operation_checks o JOIN trust_checks c ON c.scope=o.scope AND c.workflow=o.workflow' +
       ' AND c.version=o.version AND c.path=o.path AND c.policy=o.stream AND c.observed_at=o.observed_at' +
-      ' WHERE o.scope=? AND o.workflow=? AND o.version=? AND o.path=? AND o.stream=? AND o.operation=? AND o.observed_at BETWEEN ? AND ?')
-      .get(...keys, since, date(now));
+      ' WHERE o.scope=? AND o.workflow=? AND o.version=? AND o.path=? AND o.stream=? AND o.operation=? AND o.observed_at BETWEEN ? AND ?' +
+      ' AND (c.received_at IS NULL OR c.received_at<=?)')
+      .get(...keys, since, at, at);
     if (!row) return null;
     const probe = JSON.parse(row.document);
     const { payload: check } = openSignedEnvelope(probe, 'workflow-check', scope.trust.evidenceKeys);
     const verifier = workflow.decisions?.[rule.path];
     const application = workflow.outcomes?.[rule.path];
-    const receipt = verifier ? decisions.operationInWindow(check, verifier, scope.trust.evidenceKeys, since, date(now)) : null;
-    const outcome = application ? outcomes.assess(check, application, scope.trust.evidenceKeys, now, since, workflow.maxAgeSeconds) : null;
+    const probeTimingKnown = row.received_at !== null;
+    const receipt = probeTimingKnown && verifier ? decisions.operationInWindow(check, verifier, scope.trust.evidenceKeys, since, at) : null;
+    const outcome = probeTimingKnown && application ?
+      outcomes.assess(check, application, scope.trust.evidenceKeys, now, since, workflow.maxAgeSeconds) : null;
+    const receivedAt = { probe: row.received_at, verifier: receipt?.receivedAt ?? null, outcome: outcome?.receivedAt ?? null };
     if (exported) {
       const reference = runtimeOperationRef(rule, event);
       if (!Object.hasOwn(exported.receipts, reference)) {
-        const receipts = { probe, verifier: receipt?.evidence ?? null, outcome: outcome?.evidence ?? null };
+        const receipts = { probe, verifier: receipt?.evidence ?? null, outcome: outcome?.evidence ?? null, receivedAt };
         const bytes = Buffer.byteLength(JSON.stringify(reference)) + Buffer.byteLength(JSON.stringify(receipts)) + 2;
         if (bytes <= exported.remaining) {
           exported.receipts[reference] = receipts;
@@ -362,7 +367,7 @@ export class TrustTelemetry {
         } else exported.truncated = true;
       }
     }
-    return summarizeRuntimeCorrelation(check, receipt?.payload, outcome, verifier, now, workflow.maxAgeSeconds);
+    return summarizeRuntimeCorrelation(check, receipt?.payload, outcome, verifier, now, workflow.maxAgeSeconds, receivedAt);
   }
 
   remember(scope, workflow, policy, row) {

@@ -1913,6 +1913,19 @@ try {
   const runtimeReport = JSON.parse(readFileSync(await runtimeFile.path(), 'utf8'));
   const runtimeReview = verifyTrustExport(runtimeReport, 'trust-runtime-report', verificationScope(verification));
   assert.ok(runtimeReview.heartbeatCoverage.some(row => row.source === 'edge-listener' && row.status === 'receipt-verified'));
+  const runtimeEventsRoute = '**/checkout/runtime-report';
+  await page.route(runtimeEventsRoute, async route => {
+    const response = await route.fetch();
+    const report = await response.json();
+    const event = report.sources.find(row => row.rule.source === 'edge-listener').recent[0];
+    event.event.operationSha256 = hash('console migrated runtime probe');
+    event.correlated = { probeAt: event.event.at, probeResult: 'unverified', receivedAt: { probe: null, verifier: null, outcome: null },
+      verifier: null, outcome: null };
+    await route.fulfill({ response, json: report });
+  });
+  await runtimeDetails.getByRole('button', { name: 'View recent runtime events' }).click();
+  await runtimeDetails.getByText('Probe receipt time Unknown', { exact: true }).waitFor();
+  await page.unroute(runtimeEventsRoute);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
