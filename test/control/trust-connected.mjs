@@ -3208,7 +3208,7 @@ try {
   assert.deepEqual(reapproval.changes, [{ path: latePath.path, previousRole: null, replacementRole: 'optional',
     from: latePath.from, to: latePath.to }]);
   const unrelatedApproval = approvePilotEnrollment({ ...replacementPlan, replacesBaselineSha256: hash('unrelated-baseline') },
-    approver.privateKey, verifying);
+    approver.privateKey, verifying, Date.parse(reapproval.replacement.approval.at));
   const unrelatedConfig = files('unrelated-replacement-config.json', { ...replacementConfig, enrollment: files('unrelated.json', unrelatedApproval) });
   const unrelatedCapture = files('unrelated-baseline.json', { ...replacementCapture, enrollmentSha256: hash(unrelatedApproval) });
   for (const [args, message] of [
