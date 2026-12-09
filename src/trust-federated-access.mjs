@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { calculateJwkThumbprint, createRemoteJWKSet, exportJWK, jwtVerify } from 'jose';
-import { oidcConfig } from './release-identity.mjs';
+import { oidcConfig, oidcKeyCacheOptions } from './release-identity.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { signDecision } from './trust-decisions.mjs';
 import { signFederatedCache } from './trust-federated-cache.mjs';
@@ -44,7 +44,7 @@ export function createFederatedAccessVerifier(config, signingKey, { keySet, now 
   assert.ok(Number.isSafeInteger(maxLifetimeSeconds) && maxLifetimeSeconds > 0 && maxLifetimeSeconds <= 86400,
     'Set a finite maximum access token lifetime in seconds');
   if (retiredCredentialSha256 !== null) assert.match(retiredCredentialSha256, sha256);
-  const resolveKey = keySet ?? createRemoteJWKSet(new URL(oidc.jwksURL), { timeoutDuration: 4000, cooldownDuration: 15000 });
+  const resolveKey = keySet ?? createRemoteJWKSet(new URL(oidc.jwksURL), oidcKeyCacheOptions(oidc));
   const authorize = async (authorization, operationSha256, purpose = 'operation') => {
     assert.match(operationSha256, sha256, 'Use the workflow operation reference');
     assert.ok(['operation', 'retirement'].includes(purpose), 'Choose an operation or retirement observation');

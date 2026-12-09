@@ -26,6 +26,11 @@ export function oidcConfig(config) {
   return config;
 }
 
+export function oidcKeyCacheOptions({ jwksCacheSeconds = defaultCacheSeconds }) {
+  const cacheMaxAge = jwksCacheSeconds * 1000;
+  return { timeoutDuration: 4000, cooldownDuration: Math.min(cacheMaxAge, 15000), cacheMaxAge };
+}
+
 export async function identityVerifier(principals, oidc, keys) {
   if (!oidc) {
     return authorization => {
@@ -37,10 +42,7 @@ export async function identityVerifier(principals, oidc, keys) {
   }
   const { createRemoteJWKSet, jwtVerify } = await import('jose');
   const jwksCacheSeconds = oidc.jwksCacheSeconds ?? defaultCacheSeconds;
-  const cacheMaxAge = jwksCacheSeconds * 1000;
-  const keySet = keys ?? createRemoteJWKSet(new URL(oidc.jwksURL), {
-    timeoutDuration: 4000, cooldownDuration: Math.min(cacheMaxAge, 15000), cacheMaxAge,
-  });
+  const keySet = keys ?? createRemoteJWKSet(new URL(oidc.jwksURL), oidcKeyCacheOptions(oidc));
   const bySubject = new Map(principals.map(item => [item.subject, item]));
   return async (authorization, includeEvidence = false) => {
     const token = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/.exec(authorization ?? '')?.[1];

@@ -53,6 +53,7 @@ const signer = key();
 const receiver = key();
 const adapter = key();
 const transitionObserver = process.env.TRUSTSPAN_TRANSITION_EVIDENCE ? key() : null;
+const federationVerifier = process.env.TRUSTSPAN_FEDERATION_EVIDENCE ? key() : null;
 const routing = JSON.parse(readFileSync('fixtures/staging-incident-routing.v1.json', 'utf8'));
 const manifest = { schemaVersion: 1, environment: 'staging', targetId: 'fixture', topology: 'operator-runner',
   profile: 'upload-rotation', policySha256: digest('package-fixture-policy') };
@@ -62,6 +63,7 @@ write('application-signing.key', application.privateKey);
 write('receiver-signing.key', receiver.privateKey);
 write('receiver-verification.pem', receiver.publicKey);
 write('graph-adapter-signing.key', adapter.privateKey);
+if (federationVerifier) write('federation-verifier.key', federationVerifier.privateKey);
 if (transitionObserver) {
   write('transition-observer.key', transitionObserver.privateKey);
   write('transition-approver.key', signer.privateKey);
@@ -84,7 +86,8 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
   targets: [{ coordinatorKeyPath: '/etc/trustspan/config/coordinator-signing.key', argo: null,
     verification: { manifest, trust: { schemaVersion: 1, environment: manifest.environment,
       targetSha256: target(manifest).targetSha256, maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
-      evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey, ...(transitionObserver ? [transitionObserver.publicKey] : [])],
+      evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey,
+        ...(transitionObserver ? [transitionObserver.publicKey] : []), ...(federationVerifier ? [federationVerifier.publicKey] : [])],
       approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
     deploymentBinding: null } }] };
 write('baseline-config.json', JSON.stringify(config));
@@ -213,6 +216,21 @@ if [[ -n "${TRUSTSPAN_TRANSITION_EVIDENCE:-}" ]]; then
     curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28790/health | jq -e '.status == "ready"'
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-transition-outcome.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_TRANSITION_EVIDENCE"
     chmod 644 "$TRUSTSPAN_TRANSITION_EVIDENCE"
+  )
+fi
+
+if [[ -n "${TRUSTSPAN_FEDERATION_EVIDENCE:-}" ]]; then
+  (
+    helm install coordinator-federation "$chart_path" --kube-context "$context" --namespace "$ns" "${base_chart[@]}"
+    wait_for_deployment coordinator-federation
+    "${kube[@]}" exec -i deployment/coordinator-federation -- node --input-type=module \
+      < test/control/seed-federation-workflow.mjs > "$state/federation-workflow.json"
+    "${kube[@]}" port-forward --address 127.0.0.1 deployment/coordinator-federation 28794:8788 > "$state/federation-forward.log" 2>&1 &
+    federation_forward=$!
+    trap 'kill "$federation_forward" 2>/dev/null || true; wait "$federation_forward" 2>/dev/null || true' EXIT
+    curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28794/health | jq -e '.status == "ready"'
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-federation-refresh.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_FEDERATION_EVIDENCE"
+    chmod 644 "$TRUSTSPAN_FEDERATION_EVIDENCE"
   )
 fi
 
