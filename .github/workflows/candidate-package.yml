@@ -206,7 +206,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends nginx apache2-bin
-      - name: Independently verify and install the exact release assets
+      - name: Independently verify the exact release archives
         run: |
           set -euo pipefail
           (cd dist && sha256sum --strict -c SHA256SUMS)
@@ -219,14 +219,36 @@ jobs:
           npm ci --ignore-scripts --prefix "$RUNNER_TEMP/cli"
           node --check "$RUNNER_TEMP/cli/src/release-cli.mjs"
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/test/control/verify-trust-impact-fixtures.mjs" "$RUNNER_TEMP/evidence" "$GITHUB_SHA"
+      - name: Capture the partner rehearsal in the packaged coordinator
+        run: |
+          set -euo pipefail
+          image="trustspan-coordinator:$RELEASE_VERSION"
+          docker load --input "dist/trustspan-coordinator-$RELEASE_VERSION-linux-amd64.tar.gz"
+          capture="$RUNNER_TEMP/image-pilot"
+          sudo install -d -m 0755 -o 1000 -g 1000 "$capture"
+          docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,mode=1777 \
+            --mount "type=bind,src=$RUNNER_TEMP/cli/test,dst=/app/test,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/cli/fixtures,dst=/app/fixtures,readonly" \
+            --mount "type=bind,src=$capture,dst=/proof" \
+            -e "GITHUB_SHA=$GITHUB_SHA" \
+            -e TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE=/proof/installed-partner-outage.json \
+            -e TRUSTSPAN_PILOT_CAPTURE_EVIDENCE=/proof/installed-pilot-capture \
+            -e TRUSTSPAN_CONNECTED_PORTFOLIO_EVIDENCE=/proof/connected-portfolio \
+            -e TRUSTSPAN_GRAPH_QUALIFICATION_EVIDENCE=/proof/installed-graph-source-qualification \
+            -e TRUSTSPAN_DISCOVERY_HEALTH_EVIDENCE=/proof/installed-discovery-health \
+            -e TRUSTSPAN_DELEGATED_ACTION_EVIDENCE=/proof/installed-delegated-agent-action.json \
+            --workdir /app --entrypoint sh "$image" -ec '
+              test "$(cat /app/SOURCE_COMMIT)" = "$1"
+              exec node test/control/trust-connected.mjs
+            ' verify-revision "$GITHUB_SHA"
+          cp -- "$capture/installed-partner-outage.json" "$capture/installed-delegated-agent-action.json" "$RUNNER_TEMP/"
+          cp -R -- "$capture/installed-pilot-capture" "$capture/connected-portfolio" "$capture/installed-graph-source-qualification" \
+            "$capture/installed-discovery-health" "$RUNNER_TEMP/evidence/"
+      - name: Reproduce release scenarios and install the package
+        run: |
+          set -euo pipefail
           (
             cd "$RUNNER_TEMP/cli"
-            TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE="$RUNNER_TEMP/installed-partner-outage.json" \
-              TRUSTSPAN_PILOT_CAPTURE_EVIDENCE="$RUNNER_TEMP/evidence/installed-pilot-capture" \
-              TRUSTSPAN_CONNECTED_PORTFOLIO_EVIDENCE="$RUNNER_TEMP/evidence/connected-portfolio" \
-              TRUSTSPAN_GRAPH_QUALIFICATION_EVIDENCE="$RUNNER_TEMP/evidence/installed-graph-source-qualification" \
-              TRUSTSPAN_DISCOVERY_HEALTH_EVIDENCE="$RUNNER_TEMP/evidence/installed-discovery-health" \
-              TRUSTSPAN_DELEGATED_ACTION_EVIDENCE="$RUNNER_TEMP/installed-delegated-agent-action.json" node test/control/trust-connected.mjs
             node fixtures/enterprise-operator-demo.mjs --verify
             node test/control/enterprise-trial.mjs
             TRUSTSPAN_RISK_FIXTURE_DIR="$RUNNER_TEMP/evidence/installed-advisory-routing" node fixtures/enterprise-risk-recommendation.mjs
@@ -383,6 +405,11 @@ jobs:
               node fixtures/verify-risk-routing.mjs /proof/advisory-routing "$1" --require-dispatch-evidence
               node fixtures/verify-risk-routing.mjs /proof/installed-advisory-routing "$1" --require-dispatch-evidence
             ' offline-verification "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-pilot-capture
+          path: ${{ runner.temp }}/evidence/installed-pilot-capture/
+          if-no-files-found: error
       - name: Verify and store the signed coordinator upgrade evidence
         run: |
           docker run --rm -i --pull never --network none --read-only \
