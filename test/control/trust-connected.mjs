@@ -1866,7 +1866,12 @@ try {
   });
   assert.equal(verifyTrustExport(partnerRecovery, 'trust-incident', verifying).recoveryVerified, true);
   const { payload: awaitingRecoveryNotice } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
-  awaitingRecoveryNotice.deliveries = awaitingRecoveryNotice.deliveries.filter(delivery => delivery.kind !== 'trust-incident-recovered');
+  const queuedRecovery = awaitingRecoveryNotice.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered');
+  queuedRecovery.attempts = 0;
+  queuedRecovery.deliveredAt = null;
+  delete queuedRecovery.confirmedAt;
+  delete queuedRecovery.acceptedDestinations;
+  delete queuedRecovery.routeStates;
   await assert.rejects(capturePilot('complete', { origin: base, token: reviewerAccess, enrollment: pilotEnrollment, authorization,
     preflights: pilotPreflights }, verifying, { prior: pendingCapture, fetcher: async url => {
     assert.equal(url.pathname, runtimePath + '/incident-export', 'Wait for delivery before collecting recovery evidence');
