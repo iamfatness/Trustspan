@@ -1893,7 +1893,7 @@ try {
   const missingHandoffRecovery = structuredClone(recoveredPartner);
   const editedRecoveryNotice = missingHandoffRecovery.deliveries.find(item => item.kind === 'trust-incident-recovered');
   editedRecoveryNotice.acceptedDestinations = editedRecoveryNotice.acceptedDestinations.filter(item => item.group !== handoffGroup);
-  editedRecoveryNotice.routeStates = editedRecoveryNotice.routeStates.filter(item => item.group !== handoffGroup);
+  editedRecoveryNotice.routeStates = editedRecoveryNotice.routeStates.filter(item => item.name !== handoffApproval.destination.route);
   assert.throws(() => verifyPilotReviewBundle({ ...handoffBundle, evidence: { ...handoffBundle.evidence,
     recovery: seal(missingHandoffRecovery, coordinator.privateKey) } }, verifying), /assigned team must accept the recovery notice/);
   assert.ok(automatedReview.pendingResponse.capturedAt <= automatedReview.orderAcknowledgedAt);
@@ -2479,11 +2479,12 @@ try {
     destinations: { ...destinations, backup: backupDestination } }, approver.privateKey, verifying, Date.parse(enrollmentReview.approvedAt));
   const { payload: backupOnlyRecovery } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
   const backupNotice = backupOnlyRecovery.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered');
-  const [{ receiverReceipt: unusedReceipt, receiptSigner: unusedSigner, ...primaryReceipt }] = backupNotice.acceptedDestinations;
+  const { receiverReceipt: unusedReceipt, receiptSigner: unusedSigner, ...primaryReceipt } =
+    backupNotice.acceptedDestinations.find(receipt => receipt.group === partnerOwner);
   const backupDeliveryId = hash({ event: backupNotice.id, destination: incidentBackupRouteId(backupDestination.type, backupDestination.route) });
   backupNotice.acceptedDestinations = [{ ...primaryReceipt, ...backupDestination, deliveryId: backupDeliveryId, group: null, backup: true }];
-  backupNotice.routeStates = backupNotice.routeStates.map(route => route.deliveryId === primaryReceipt.deliveryId ?
-    { ...route, deliveryId: backupDeliveryId, kind: backupDestination.type, name: backupDestination.route } : route);
+  const primaryState = backupNotice.routeStates.find(route => route.deliveryId === primaryReceipt.deliveryId);
+  backupNotice.routeStates = [{ ...primaryState, deliveryId: backupDeliveryId, kind: backupDestination.type, name: backupDestination.route }];
   backupNotice.backup = { route: backupDestination.route, type: backupDestination.type, deliveryId: backupDeliveryId, reason: 'primary-unavailable' };
   const backupBundle = { ...bundle, enrollment: withBackup,
     evidence: { ...bundle.evidence, recovery: seal(backupOnlyRecovery, coordinator.privateKey) } };
@@ -2501,14 +2502,16 @@ try {
   assert.throws(() => verifyPilotReviewBundle({ ...bundle, enrollment: wrongDestination }, verifying),
     /approved destination must accept the opening notice/);
   const { payload: genericDelivery } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
-  genericDelivery.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered').acceptedDestinations[0].group = null;
+  genericDelivery.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered').acceptedDestinations
+    .find(receipt => receipt.group === partnerOwner).group = null;
   assert.throws(() => verifyPilotReviewBundle({ ...bundle,
     evidence: { ...bundle.evidence, recovery: seal(genericDelivery, coordinator.privateKey) } }, verifying),
   /approved destination must accept the recovery notice/);
   const { payload: borrowedDestination } = openSignedEnvelope(partnerRecovery, 'trust-incident', [verifying.coordinator]);
   const [openingDelivery, recoveryDelivery] = ['trust-incident-opened', 'trust-incident-recovered']
     .map(kind => borrowedDestination.deliveries.find(delivery => delivery.kind === kind));
-  recoveryDelivery.acceptedDestinations[0].receiverReceipt = openingDelivery.acceptedDestinations[0].receiverReceipt;
+  recoveryDelivery.acceptedDestinations.find(receipt => receipt.group === partnerOwner).receiverReceipt =
+    openingDelivery.acceptedDestinations.find(receipt => receipt.group === partnerOwner).receiverReceipt;
   assert.throws(() => verifyTrustExport(seal(borrowedDestination, coordinator.privateKey), 'trust-incident', verifying),
     /Webhook receipt belongs to a different target, notification, or destination/);
   recoveryDelivery.acceptedDestinations = openingDelivery.acceptedDestinations;
