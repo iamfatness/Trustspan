@@ -215,7 +215,9 @@ export function rolloutTransitionBlocker(proof, scope, planner) {
   requireShape(transition, ['approval', ...(closed ? ['report', 'health'] : [])]);
   if (!window) return prefix + 'transition approval does not match the current live monitoring session';
   if (!closed) return prefix + 'approved transition observation window is still open';
-  const { readiness, freshnessSeconds } = verifyApprovedTransitionCoverage(transition.report, transition.health, approval.document, scope, Date.parse(proof.at));
+  const { readiness, freshnessSeconds, at } = verifyApprovedTransitionCoverage(transition.report, transition.health, approval.document, scope,
+    Date.parse(proof.at));
+  assert.equal(at, proof.at, 'Transition report is outside this rollout decision');
   const { payload: signedHealth } = openSignedEnvelope(transition.health, 'workflow-health', [scope.coordinator]);
   assert.deepEqual(signedHealth.paths.map(item => item.path.id).sort(), proof.evidence.paths.map(item => item.path.id).sort(),
     'Transition health omits required rollout paths');

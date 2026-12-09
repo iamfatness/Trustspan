@@ -245,6 +245,12 @@ function exerciseLatestTransitionRollout() {
   assert.equal(done.waveDispatchesVerified, 2);
   const { payload: changed } = openSignedEnvelope(completed, 'trust-rollout', [east.scope.coordinator]);
   const { payload: dispatch } = openSignedEnvelope(changed.waveDispatches[1], 'trust-wave-dispatch', [east.scope.coordinator]);
+  const { payload: laterReport } = openSignedEnvelope(dispatch.preceding[0].transition.report, 'trust-transition', [east.scope.coordinator]);
+  laterReport.at = new Date(Date.parse(dispatch.at) + 1).toISOString();
+  dispatch.preceding[0].transition.report = seal(laterReport, east.scope.privateKey);
+  changed.waveDispatches[1] = seal(dispatch, east.scope.privateKey);
+  assert.throws(() => verifyTrustExport(seal(changed, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /Transition report is outside this rollout decision/);
   delete dispatch.preceding[0].transition;
   changed.waveDispatches[1] = seal(dispatch, east.scope.privateKey);
   assert.throws(() => verifyTrustExport(seal(changed, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
