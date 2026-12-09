@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { checkStream, hasHttpsEndpointPin, validateHttpsEndpointPin, verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment } from './trust-vantages.mjs';
@@ -159,7 +160,8 @@ export function transitionReport(trust, target, input, now = Date.now()) {
     totals: counts(cohorts.flatMap(item => item.samples), choices) };
   const decisionRules = profile && Object.fromEntries(Object.entries(workflow.decisions).filter(([, rule]) => rule.profile === profile));
   return { ...report, evidence: seal({ schemaVersion: 1, kind: 'trust-transition', targetSha256: scope.selected.targetSha256,
-    at: date(now), ...report, ...(includeReceipts && { probeReceipts }), ...(includeReceipts && profile && { decisionRules, verifierReceipts }) },
+    at: date(now), ...report, ...(trust.coordinatorBuild && { coordinatorBuild: trust.coordinatorBuild }),
+    ...(includeReceipts && { probeReceipts }), ...(includeReceipts && profile && { decisionRules, verifierReceipts }) },
   scope.privateKey) };
 }
 
@@ -221,6 +223,7 @@ function validateSshPathList(paths) {
 }
 
 export function verifyTransition(report, scope) {
+  if (Object.hasOwn(report, 'coordinatorBuild')) validateCoordinatorBuild(report.coordinatorBuild);
   assert.equal(report.targetSha256, scope.selected.targetSha256);
   assert.equal(report.environment, scope.selected.environment);
   assert.equal(report.audience, 'signed-probe-attempts');
@@ -322,6 +325,7 @@ export function verifyTransition(report, scope) {
     truncated: report.cohorts.some(item => item.coverage === 'truncated'), at: report.at,
     ...(excludedSshPaths !== undefined && { excludedSshPaths }),
     ...(sshOnly && { sshPaths }),
+    ...(report.coordinatorBuild && { coordinatorBuild: report.coordinatorBuild }),
     ...(includesReceipts && { probeReceiptsVerified: distinctSamples.size }),
     ...(includesDecisions && { verifierReceiptsVerified: receipts.decisions.size }) };
 }

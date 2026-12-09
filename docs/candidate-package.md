@@ -325,10 +325,10 @@ node test/control/negotiated-transition.mjs --verify /path/to/negotiated-transit
 
 The fixture also approves version 2 criteria for a separate checkout workflow. Both cohorts negotiate hybrid TLS and meet the adoption target. Settlement's signed application failure holds readiness, and a later order stays held while its acknowledgment is pending. The late acknowledgment verifies the same order in a fresh review. The original cutoff stays held. A newer acknowledgment for a different operation cannot satisfy the approved window. [Planned-change requirements](must-have-features.md#p1--planned-cryptographic-change)
 
-The `trustspan-staging-transition-outcome` artifact repeats those checks through a separate Helm-installed coordinator in Trustspan-owned staging. The checkout listener negotiates real hybrid TLS for synthetic orders, and its application signer acknowledges only orders received by the listener. The verifier checks the scoped reviewer session and workflow exports against the installed source revision.
+The `trustspan-staging-transition-outcome` artifact repeats those checks through a separate Helm-installed coordinator in Trustspan-owned staging. The checkout listener negotiates real hybrid TLS for synthetic orders, and its application signer acknowledges only orders received by the listener. The installed drill also negotiates X25519, ML-KEM-768, and hybrid TLS on the same checkout listener. With 75% aggregate adoption against a signed 60% target, a cohort returns to X25519 and holds readiness even though its application outcome passes. The restored hybrid selection stays held until the application signs the same order. The earlier cutoff still shows the regression. The verifier checks the scoped reviewer session, transition reports, and workflow exports against the installed source revision.
 
 ```sh
-node test/control/staging-transition-outcome.mjs verify staging-transition-outcome.json "$(cat SOURCE_COMMIT)"
+node test/control/staging-transition-outcome.mjs verify staging-transition-outcome.json "$(cat SOURCE_COMMIT)" --require-latest-selection
 ```
 
 Use `--require-cohort-readiness` alone for archived packets with the stale cohort checkpoint.

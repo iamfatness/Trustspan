@@ -8,22 +8,28 @@ import { accessSessionKind } from '../../src/release-identity.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { gitCommit, requireShape, sha256 } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
-import { captureBusinessTransition, hybridGroup, transitionResponse, verifyBusinessTransition } from './business-transition.mjs';
+import { captureBusinessTransition, captureLatestTransition, hybridGroup, transitionResponse, verifyBusinessTransition,
+  verifyLatestTransition } from './business-transition.mjs';
 
 const [mode, input, revision, ...extra] = process.argv.slice(2);
-assert.ok(['capture', 'verify'].includes(mode) && input && !extra.length);
+const requireLatest = mode === 'verify' && extra.length === 1 && extra[0] === '--require-latest-selection';
+assert.ok(['capture', 'verify'].includes(mode) && input && (!extra.length || requireLatest));
 assert.match(revision, gitCommit);
 const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
 
 function verify(packet) {
-  requireShape(packet, ['verification', 'transition', 'session']);
+  const hasLatest = Object.hasOwn(packet, 'latestSelection');
+  requireShape(packet, ['verification', 'transition', 'session', ...(hasLatest ? ['latestSelection'] : [])]);
+  assert.ok(!requireLatest || hasLatest, 'Supply the staged latest selection rehearsal');
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const session = verifyTrustExport(packet.session, accessSessionKind, scope);
   assert.equal(session.role, 'reviewer');
   assert.equal(session.coordinatorBuild?.sourceRevision, revision);
-  const result = verifyBusinessTransition(packet.transition, scope, { evidenceClass: 'owned-staging', sourceRevision: revision });
-  return { evidenceClass: 'owned-staging', sourceRevision: revision, target: scope.selected.targetId, ...result };
+  const options = { evidenceClass: 'owned-staging', sourceRevision: revision };
+  const result = verifyBusinessTransition(packet.transition, scope, options);
+  const latestSelection = hasLatest && verifyLatestTransition(packet.latestSelection, scope, options);
+  return { ...options, target: scope.selected.targetId, ...result, ...(latestSelection && { latestSelection }) };
 }
 
 async function capture(state) {
@@ -33,7 +39,7 @@ async function capture(state) {
   const scope = verificationScope(verification);
   const tokens = Object.fromEntries(['operator', 'reviewer'].map(role => [role, read('fixture-' + role + '.token')]));
   const accepted = new Set();
-  const checkout = createServer({ cert: read('coordinator.pem'), key: read('coordinator.key'), ecdhCurve: hybridGroup,
+  const checkout = createServer({ cert: read('coordinator.pem'), key: read('coordinator.key'), ecdhCurve: [hybridGroup, 'MLKEM768', 'X25519'].join(':'),
     minVersion: 'TLSv1.3', maxVersion: 'TLSv1.3' }, (req, res) => {
     const operation = req.headers['x-trustspan-operation'];
     if (req.url !== '/checkout' || typeof operation !== 'string' || !sha256.test(operation)) return res.writeHead(400).end();
@@ -65,11 +71,13 @@ async function capture(state) {
       transition: async criteria => (await request('reviewer', '/trust-settings/' + target + '/transitions', criteria)).evidence,
       health: () => request('reviewer', workflow + '/health-export'),
     };
-    const transition = await captureBusinessTransition({ scope, binding, monitoringSince, approver: read('transition-approver.key'),
+    const context = { scope, binding, monitoringSince, approver: read('transition-approver.key'),
       application: read('application-signing.key'), observerFiles: { storefront: join(state, 'observer-signing.key'),
         settlement: join(state, 'transition-observer.key') }, endpoint: 'https://localhost:' + checkout.address().port + '/checkout',
-      caFile: join(state, 'ca.pem'), io, evidenceClass: 'owned-staging', windowMs: 10_000 });
-    const packet = { verification, transition, session };
+      caFile: join(state, 'ca.pem'), io, evidenceClass: 'owned-staging', windowMs: 10_000 };
+    const transition = await captureBusinessTransition(context);
+    const latestSelection = await captureLatestTransition(context);
+    const packet = { verification, transition, latestSelection, session };
     verify(packet);
     return packet;
   } finally {
