@@ -11,6 +11,7 @@ import { assertPilotDiscoveryContinuity, createPilotReviewBundle, pilotDestinati
   verifyPilotBaselineGraph, verifyPilotCheckpointOwnership, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
   verifyPilotGraphEndpoints, verifyPilotPendingGraph, verifyPilotPendingIncident } from './trust-pilot-review.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
+import { assertPilotRoutingReady, verifyPilotRoutingPreflight } from './trust-pilot-routing.mjs';
 
 const captureKind = 'trust-pilot-capture';
 const captureFields = ['schemaVersion', 'kind', 'enrollmentSha256', 'baseline'];
@@ -52,6 +53,14 @@ function captureChecks(reviewed, scope) {
     return health;
   }
 
+  function verifyBaselineRouting(document, initial) {
+    if (reviewed.requireRoutingPreflight) assert.ok(document, 'Supply the signed pilot routing preflight');
+    if (!document) return null;
+    const review = verifyPilotRoutingPreflight(document, reviewed, enrollmentSha256, scope, initial);
+    assertPilotRoutingReady(review);
+    return review;
+  }
+
   function pendingHealth(document, initial) {
     const health = checkpoint(document, 'order-pending');
     assert.ok(health.at >= initial.at && health.since === initial.since && health.incident?.open,
@@ -81,9 +90,10 @@ function captureChecks(reviewed, scope) {
     return dependencies;
   }
 
-  function verifyPendingResponse(document, initial, waiting, baselineDependencies, pendingDependencies) {
+  function verifyPendingResponse(document, initial, waiting, baselineDependencies, pendingDependencies, routingPreflight) {
     const verified = verifyPilotPendingIncident(document, { initial, waiting, ...reviewed }, scope);
     const { incident } = verified;
+    if (routingPreflight) assert.ok(routingPreflight.at <= verified.firstFailureAt, 'Pilot routing preflight must precede the opening failure');
     if (baselineDependencies) {
       const openingProbe = pilotPathCheck(incident.checks[0], enrollment.paths.partner);
       const firstFailureAt = [incident.events[0].at, openingProbe.observedAt].filter(Boolean).sort()[0];
@@ -99,6 +109,7 @@ function captureChecks(reviewed, scope) {
     const hasBaselineGraph = prior.schemaVersion >= 2;
     const hasPendingIncident = stage === 'pending' && (prior.schemaVersion >= 3 || Object.hasOwn(prior, 'pendingIncident'));
     requireShape(prior, [...captureFields, ...(hasBaselineGraph ? ['baselineGraph'] : []),
+      ...(Object.hasOwn(prior, 'baselineRouting') ? ['baselineRouting'] : []),
       ...(stage === 'pending' ? ['pending', 'pendingGraph'] : []), ...(hasPendingIncident ? ['pendingIncident'] : [])]);
     assert.equal(prior.kind, captureKind);
     assert.equal(prior.enrollmentSha256, enrollmentSha256, 'Capture belongs to another signed pilot approval');
@@ -110,21 +121,22 @@ function captureChecks(reviewed, scope) {
     const initial = baselineHealth(prior.baseline);
     const baselineDependencies = hasBaselineGraph &&
       verifyPilotBaselineGraph(signed(prior.baselineGraph, 'trust-graph-impact'), initial, reviewed, approvedOrder?.to);
-    if (stage === 'baseline') return { initial, baselineDependencies, hasBaselineGraph };
+    const routingPreflight = verifyBaselineRouting(prior.baselineRouting, initial);
+    if (stage === 'baseline') return { initial, baselineDependencies, hasBaselineGraph, routingPreflight };
     const waiting = pendingHealth(prior.pending, initial);
     const pendingDependencies = verifyPendingCaptureGraph(
       signed(prior.pendingGraph, 'trust-graph-impact'), initial, waiting, baselineDependencies);
     const pendingIncident = hasPendingIncident &&
-      verifyPendingResponse(prior.pendingIncident, initial, waiting, baselineDependencies, pendingDependencies);
-    return { initial, baselineDependencies, hasBaselineGraph, waiting, pendingDependencies, hasPendingIncident, pendingIncident };
+      verifyPendingResponse(prior.pendingIncident, initial, waiting, baselineDependencies, pendingDependencies, routingPreflight);
+    return { initial, baselineDependencies, hasBaselineGraph, waiting, pendingDependencies, hasPendingIncident, pendingIncident, routingPreflight };
   }
 
-  return { signed, checkpoint, baselineHealth, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse, verifySaved };
+  return { signed, checkpoint, baselineHealth, verifyBaselineRouting, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse, verifySaved };
 }
 
 function verifyCheckpoint(stage, prior, { enrollment, authorization, preflights }, scope, requireLive) {
   const reviewed = verifyPilotEnrollment(enrollment, authorization, preflights, scope, requireLive);
-  const { initial, waiting, baselineDependencies, pendingDependencies, pendingIncident } =
+  const { initial, waiting, baselineDependencies, pendingDependencies, pendingIncident, routingPreflight } =
     captureChecks(reviewed, scope).verifySaved(prior, stage);
   assert.ok(baselineDependencies, 'Checkpoint review requires the signed baseline dependency graph');
   if (stage === 'pending') assert.ok(pendingIncident, 'Checkpoint review requires the signed pending incident response');
@@ -132,7 +144,7 @@ function verifyCheckpoint(stage, prior, { enrollment, authorization, preflights 
     schemaVersion: 1, kind: 'trust-pilot-checkpoint-review', stage, evidenceClass: reviewed.evidenceClass,
     targetSha256: reviewed.enrollment.targetSha256, workflow: initial.workflow, workflowRevision: initial.version,
     policy: initial.policy, monitoringSince: initial.since, enrollmentSha256: reviewed.enrollmentSha256,
-    checkpointSha256: hash(prior), baseline: { at: initial.at, dependencies: baselineDependencies },
+    checkpointSha256: hash(prior), baseline: { at: initial.at, dependencies: baselineDependencies, ...(routingPreflight && { routingPreflight }) },
     approval: { at: reviewed.approvedAt, signer: reviewed.approver, workflowOwner: reviewed.workflowOwner,
       authorizationSha256: reviewed.authorizationSha256,
       ...(reviewed.replacesBaselineSha256 && { replacesBaselineSha256: reviewed.replacesBaselineSha256 }) },
@@ -211,7 +223,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
   const workflow = '/api/v1/trust-workflows/' + target + '/' + enrollment.workflow;
   const settings = '/api/v1/trust-settings/' + target;
   const query = new URLSearchParams({ workflow: enrollment.workflow });
-  const { signed, checkpoint, baselineHealth, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse, verifySaved } =
+  const { signed, checkpoint, baselineHealth, verifyBaselineRouting, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse, verifySaved } =
     captureChecks(reviewed, scope);
 
   async function request(endpoint, label, body) {
@@ -255,9 +267,12 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     const initial = baselineHealth(baseline);
     const { document: baselineGraph, signedQuery } = await captureGraph('dependencies', view => view.root);
     verifyPilotBaselineGraph(signedQuery, initial, reviewed, approvedOrder?.to);
-    return { schemaVersion: 3, kind: captureKind, enrollmentSha256, baseline, baselineGraph };
+    const baselineRouting = reviewed.requireRoutingPreflight ?
+      await request(workflow + '/pilot-routing-preflight', 'signed pilot routing preflight', approval) : null;
+    verifyBaselineRouting(baselineRouting, initial);
+    return { schemaVersion: 3, kind: captureKind, enrollmentSha256, baseline, baselineGraph, ...(baselineRouting && { baselineRouting }) };
   }
-  const { initial, baselineDependencies, hasBaselineGraph, waiting, hasPendingIncident } =
+  const { initial, baselineDependencies, hasBaselineGraph, waiting, hasPendingIncident, routingPreflight } =
     verifySaved(prior, mode === 'complete' ? 'pending' : 'baseline');
   const incidentExport = (id, label) => request(workflow + '/incident-export?' + new URLSearchParams({ id }), label);
 
@@ -267,7 +282,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     const { signedQuery, document: pendingGraph } = await captureGraph('dependencies', view => view.root);
     const pendingDependencies = verifyPendingCaptureGraph(signedQuery, initial, health, baselineDependencies);
     const pendingIncident = await incidentExport(health.incident.id, 'signed pending incident response');
-    verifyPendingResponse(pendingIncident, initial, health, baselineDependencies, pendingDependencies);
+    verifyPendingResponse(pendingIncident, initial, health, baselineDependencies, pendingDependencies, routingPreflight);
     return { ...prior, pending, pendingGraph, pendingIncident };
   }
 
@@ -303,6 +318,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     'signed incident window');
   return createPilotReviewBundle(approval, { baseline: prior.baseline, pending: prior.pending, pendingGraph: prior.pendingGraph,
     ...(hasBaselineGraph && { baselineGraph: prior.baselineGraph }),
+    ...(prior.baselineRouting && { baselineRouting: prior.baselineRouting }),
     ...(hasPendingIncident && { pendingIncident: prior.pendingIncident }),
     recovery, graph, cbomEvidence, consumerImpact, incidentWindow, authorization, preflights }, scope, requireLive);
 }
