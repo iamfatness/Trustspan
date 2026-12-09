@@ -909,11 +909,8 @@ try {
   const verified = verifyTrustExport(evidence, 'workflow-rehearsal', verificationScope(verification));
   assert.equal(verified.status, 'healthy');
 
-  async function setup(action, role, value) {
-    const headers = { authorization: 'Bearer ' + (role === 'admin' ? adminAccess : access) };
-    if (value !== undefined) headers['content-type'] = 'application/json';
-    return fetch(base + '/api/v1/trust-settings/' + manifest.targetId + '/' + action, { headers,
-      ...(value !== undefined && { method: 'POST', body: JSON.stringify(value) }) });
+  function setup(action, role, value) {
+    return request(role === 'admin' ? adminAccess : access, '/api/v1/trust-settings/' + manifest.targetId + '/' + action, value);
   }
   assert.equal((await setup('integrations', 'operator')).status, 403);
   const unknownRenewal = await setup('issuer-renewal?operation=evidence&id=' + hash('missing renewal'), 'operator');
