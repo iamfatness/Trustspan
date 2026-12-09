@@ -1238,6 +1238,13 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (job?.replacementFingerprint) node(row, 'p', 'Issued leaf SHA-256 · ' + job.replacementFingerprint, 'meta trust-fingerprint');
         if (job?.actionId) node(row, 'p', 'Issuer request · ' + job.actionId.slice(0, 12), 'meta');
         if (job?.status === 'issuer-review-required') node(row, 'p', 'Refresh the issuer inventory and check the enrolled permissions.', 'meta');
+        if (job && ['issued-awaiting-client', 'replacement-lifetime-exceeded', 'client-verified'].includes(job.status)) {
+          const form = node(row, 'form', '', 'trust-form');
+          perform(form, 'Download signed renewal progress', async () => {
+            const evidence = await api('issuer-renewal?operation=progress&id=' + job.id);
+            downloadTrustRecord('renewal-progress-' + job.id.slice(0, 12), evidence);
+          }, { pending: 'Reading evidence…', success: 'Downloaded.' });
+        }
         for (const completed of jobs.filter(item => item.lineage === policy.lineage && item.completedAt)) {
           const form = node(row, 'form', '', 'trust-form');
           const label = 'Completed ' + new Date(completed.completedAt).toLocaleString();

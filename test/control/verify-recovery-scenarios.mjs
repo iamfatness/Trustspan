@@ -438,11 +438,31 @@ export function verifyShortCertificateRenewal(report, expectedSource) {
   }
   assert.equal(failed.observation.operation, 'failed');
   assert.equal(recovered.observation.operation, 'passed');
+  if (report.progress) {
+    const checkpoints = ['application', 'lifetime', 'ready'].map(name => {
+      const progress = verifyTrustExport(report.progress[name], 'certificate-renewal-progress', scope);
+      assert.equal(progress.jobId, verified.jobId);
+      assert.equal(progress.issuerActionId, verified.issuerActionId);
+      assert.equal(progress.replacementFingerprint, verified.replacementFingerprint);
+      assert.equal(progress.replacementValiditySeconds, verified.replacementValiditySeconds);
+      return progress;
+    });
+    const [application, lifetime, ready] = checkpoints;
+    assert.ok(failed.at <= application.at && application.at < lifetime.at && lifetime.at <= ready.at && ready.at <= verified.completedAt);
+    assert.equal(application.client, 'unverified');
+    assert.equal(application.clientChecks[0].replacementObserved, true);
+    assert.equal(application.clientChecks[0].pathStatus, 'broken');
+    assert.equal(lifetime.client, 'verified');
+    assert.equal(lifetime.replacementLifetimeLimitMet, false);
+    assert.equal(ready.replacementLifetimeLimitMet, true);
+    assert.deepEqual(checkpoints.map(item => item.status), ['issued-awaiting-client', 'replacement-lifetime-exceeded', 'client-verified']);
+  }
   return { scenario: report.scenario, evidenceClass: report.evidenceClass, workflow: manifest.workflow,
     predecessorValiditySeconds: verified.predecessorValiditySeconds, replacementValiditySeconds: verified.replacementValiditySeconds,
     ...(verified.replacementLifetimeLimitMet && { maximumReplacementLifetimeHours: verified.maximumReplacementLifetimeHours,
       replacementLifetimeLimitMet: true }),
-    shorterLifetimeVerified: true, heldOnFailedOperation: true, deadlineMet: true, completionVerified: true, timing: verified.timing };
+    shorterLifetimeVerified: true, heldOnFailedOperation: true, deadlineMet: true, completionVerified: true, timing: verified.timing,
+    ...(report.progress && { signedProgressVerified: true }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

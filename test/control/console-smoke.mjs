@@ -2073,14 +2073,20 @@ try {
   await page.unroute(tlsResults);
   const issuerFingerprint = hash('browser issuer leaf');
   const renewalLineage = 'checkout-gateway-production-certificate';
+  const currentJobId = hash('browser current renewal job');
   const completedJobId = hash('browser completed renewal job');
   const completedAt = '2026-01-09T19:00:00.000Z';
   const renewalExpiry = '2030-01-10T19:00:00.000Z';
   const completion = seal({ kind: 'certificate-renewal-completion', jobId: completedJobId, at: completedAt }, coordinator.privateKey);
+  const renewalProgress = seal({ kind: 'certificate-renewal-progress', jobId: currentJobId, at: completedAt }, coordinator.privateKey);
   let renewalEvidenceAttempts = 0;
   await page.route('**/api/v1/trust-settings/*/issuer-renewal?*', async route => {
     const url = new URL(route.request().url());
     assert.equal(route.request().method(), 'GET');
+    if (url.searchParams.get('operation') === 'progress') {
+      assert.equal(url.searchParams.get('id'), currentJobId);
+      return route.fulfill({ json: renewalProgress });
+    }
     assert.equal(url.searchParams.get('operation'), 'evidence');
     assert.equal(url.searchParams.get('id'), completedJobId);
     if (++renewalEvidenceAttempts === 1) {
@@ -2105,7 +2111,7 @@ try {
       policies: [{ lineage: renewalLineage, owner: 'operator-console', dueAt: '2029-12-11T19:00:00.000Z',
         expiresAt: renewalExpiry, fingerprint: issuerFingerprint }],
       jobs: [
-        { id: hash('browser current renewal job'), lineage: renewalLineage, current: true, status: 'issued-awaiting-client',
+        { id: currentJobId, lineage: renewalLineage, current: true, status: 'issued-awaiting-client',
           escalation: 'urgent', replacementFingerprint: hash('browser replacement identity') },
         { id: completedJobId, lineage: renewalLineage, current: false, status: 'client-verified', completedAt },
         { id: hash('older renewal without signed completion'), lineage: renewalLineage, current: false, status: 'client-verified' },
@@ -2145,6 +2151,13 @@ try {
   const renewalSummary = page.getByText(renewalLineage + ' · urgent · issued awaiting client', { exact: true });
   await renewalSummary.click();
   const renewalRow = renewalSummary.locator('..');
+  const downloadProgress = renewalRow.getByRole('button', { name: 'Download signed renewal progress' });
+  const progressDownload = page.waitForEvent('download');
+  await downloadProgress.press('Enter');
+  const progressFile = await progressDownload;
+  assert.equal(progressFile.suggestedFilename(), 'renewal-progress-' + currentJobId.slice(0, 12) + '.json');
+  assert.deepEqual(JSON.parse(readFileSync(await progressFile.path(), 'utf8')), renewalProgress);
+  await renewalRow.getByRole('status').filter({ hasText: 'Downloaded.' }).waitFor();
   const downloadRenewal = renewalRow.getByRole('button', { name: /^Download signed completion/ });
   assert.equal(await downloadRenewal.count(), 1);
   await downloadRenewal.click();

@@ -10,14 +10,16 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 export function verifyStagingVaultRenewal(packet, revision) {
   assert.match(revision, gitCommit);
-  requireShape(packet, ['verification', 'issuer', 'authority', 'attestation', 'issued', 'pending', 'completion', 'recoveredHealth']);
+  const hasProgress = Object.hasOwn(packet, 'progress');
+  requireShape(packet, ['verification', 'issuer', 'authority', 'attestation', 'issued', 'pending', 'completion', 'recoveredHealth',
+    ...(hasProgress ? ['progress'] : [])]);
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'owned-staging');
   const authority = createPublicKey(packet.authority);
   assert.ok(![scope.coordinator, ...scope.trust.evidenceKeys, ...scope.trust.approvalKeys].map(evidenceKeyId).includes(evidenceKeyId(authority)));
   const { payload: stage } = openSignedEnvelope(packet.attestation, 'staging-vault-renewal', [authority]);
   requireShape(stage, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'vaultVersion', 'mount', 'actionRole', 'limitedSchedule',
-    'issuedSha256', 'pendingSha256', 'completionSha256', 'healthSha256', 'checkedAt']);
+    'issuedSha256', 'pendingSha256', 'completionSha256', 'healthSha256', 'checkedAt', ...(hasProgress ? ['progressSha256'] : [])]);
   assert.equal(stage.evidenceClass, 'owned-staging');
   assert.equal(stage.sourceRevision, revision);
   assert.match(stage.vaultVersion, /^\d+\.\d+\.\d+$/);
@@ -69,6 +71,29 @@ export function verifyStagingVaultRenewal(packet, revision) {
   assert.equal(issued.check.evidence, null);
   assert.equal(pending.check.outcome?.status, 'missing');
   assert.equal(recovered.check.outcome?.status, 'passed');
+  if (hasProgress) {
+    assert.equal(stage.progressSha256, hash(packet.progress));
+    requireShape(packet.progress, ['pending', 'lifetime', 'ready']);
+    const progress = ['pending', 'lifetime', 'ready'].map(name => {
+      const checked = verifyTrustExport(packet.progress[name], 'certificate-renewal-progress', scope);
+      assert.equal(checked.jobId, verified.jobId);
+      assert.equal(checked.issuerActionId, verified.issuerActionId);
+      assert.equal(checked.replacementFingerprint, verified.replacementFingerprint);
+      assert.equal(checked.replacementValiditySeconds, verified.replacementValiditySeconds);
+      assert.equal(checked.clientChecks[0].replacementObserved, true);
+      return checked;
+    });
+    const [awaitingOutcome, overLimit, ready] = progress;
+    assert.ok(pending.at <= awaitingOutcome.at && awaitingOutcome.at < overLimit.at && overLimit.at <= ready.at && ready.at <= recovered.at);
+    assert.deepEqual(progress.map(item => item.status), ['issued-awaiting-client', 'replacement-lifetime-exceeded', 'client-verified']);
+    assert.equal(awaitingOutcome.clientChecks[0].applicationOutcome, 'missing');
+    assert.equal(awaitingOutcome.clientChecks[0].probeSha256, hash(pending.check.evidence));
+    assert.equal(overLimit.clientChecks[0].applicationOutcome, 'passed');
+    assert.equal(overLimit.client, 'verified');
+    assert.equal(overLimit.replacementLifetimeLimitMet, false);
+    assert.equal(overLimit.scheduleRevision, stage.limitedSchedule.revision);
+    assert.equal(ready.scheduleRevision, priorSchedule.revision);
+  }
   assert.deepEqual(pending.check.evidence, recovered.check.evidence, 'The acknowledgment must belong to the pending checkout order');
   const { payload: probe, signer } = openSignedEnvelope(pending.check.evidence, 'workflow-check', scope.trust.evidenceKeys);
   const { payload: outcome, signer: outcomeSigner } = openSignedEnvelope(recovered.check.outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
@@ -99,7 +124,8 @@ export function verifyStagingVaultRenewal(packet, revision) {
   return { evidenceClass: stage.evidenceClass, sourceRevision: revision, vaultVersion: stage.vaultVersion, workflow: health.workflow,
     predecessorValiditySeconds: verified.predecessorValiditySeconds, replacementValiditySeconds: verified.replacementValiditySeconds,
     maximumReplacementLifetimeHours: verified.maximumReplacementLifetimeHours, rejectedLifetimeLimitHours: limit,
-    replacementFingerprint: verified.replacementFingerprint, sameOrderAcknowledged: true, deadlineMet: true, timing };
+    replacementFingerprint: verified.replacementFingerprint, sameOrderAcknowledged: true, deadlineMet: true, timing,
+    ...(hasProgress && { signedProgressVerified: true }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

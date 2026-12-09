@@ -220,6 +220,8 @@ try {
   const pendingOrder = random();
   assert.equal((await probe(pendingOrder)).identitySha256, replacement);
   const pending = (await settings(action())).evidence;
+  const progressRoute = 'issuer-renewal?operation=progress&id=' + job.id;
+  const pendingProgress = await settings(progressRoute);
   const advance = { ...scheduleInput, fingerprint: replacement, revision: priorSchedule.revision };
   await assert.rejects(settings(schedule, post('operator', advance)), /Verify the renewed leaf/);
   await delay(10);
@@ -227,18 +229,23 @@ try {
   const narrower = await settings(schedule, post('operator', { ...scheduleInput, maximumReplacementLifetimeHours: 12,
     revision: priorSchedule.revision }));
   assert.equal((await issuerState()).renewals.jobs.find(item => item.current).status, 'replacement-lifetime-exceeded');
+  const lifetimeProgress = await settings(progressRoute);
   await assert.rejects(settings(schedule, post('operator', { ...advance, maximumReplacementLifetimeHours: 12,
     revision: narrower.revision })), /exceeds the enrolled replacement lifetime limit/);
   const reviewed = await settings(schedule, post('operator', { ...scheduleInput, revision: narrower.revision }));
+  const readyProgress = await settings(progressRoute);
   await settings(schedule, post('operator', { ...advance, revision: reviewed.revision }));
   const completion = await settings('issuer-renewal?operation=evidence&id=' + job.id);
   const recoveredHealth = await api(workflowPath + 'health-export');
+  const progress = { pending: pendingProgress, lifetime: lifetimeProgress, ready: readyProgress };
   const attestation = seal({ schemaVersion: 1, kind: 'staging-vault-renewal', evidenceClass: 'owned-staging',
     sourceRevision, vaultVersion: enrolled.version, mount, actionRole, limitedSchedule: narrower, issuedSha256: hash(issued),
-    pendingSha256: hash(pending), completionSha256: hash(completion), healthSha256: hash(recoveredHealth),
+    pendingSha256: hash(pending), completionSha256: hash(completion), healthSha256: hash(recoveredHealth), progressSha256: hash(progress),
     checkedAt: new Date().toISOString() }, staging.privateKey);
-  const evidence = { verification, issuer: enrolled.issuer, authority: staging.publicKey, attestation, issued, pending, completion, recoveredHealth };
-  console.log(JSON.stringify(verifyStagingVaultRenewal(evidence, sourceRevision)));
+  const evidence = { verification, issuer: enrolled.issuer, authority: staging.publicKey, attestation, issued, pending, completion, recoveredHealth, progress };
+  const verified = verifyStagingVaultRenewal(evidence, sourceRevision);
+  assert.equal(verified.signedProgressVerified, true);
+  console.log(JSON.stringify(verified));
   writeFileSync(output, JSON.stringify(evidence) + '\n', { mode: 0o644 });
 } finally {
   if (server) {
