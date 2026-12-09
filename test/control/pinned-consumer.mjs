@@ -17,6 +17,7 @@ import { impactReport } from '../../src/trust-impact.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
+import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const unknownPredecessor = process.argv.includes('--unknown-predecessor');
 const cohortOutcomes = unknownPredecessor || process.argv.includes('--cohort-outcomes');
@@ -110,7 +111,7 @@ function savePacket(kind, value) {
   writeFileSync(process.env.TRUSTSPAN_PINNED_RELOAD_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
 }
 
-async function exerciseCohort({ clients, bindings, replacement, previous, before, beforeImpact, topology, subject }) {
+async function exerciseCohort({ clients, bindings, replacement, previous, before, beforeImpact, topology, subject, externalPath }) {
   const checkedOrder = async (index, order, submitRuntime = true) => {
     const { targetSha256, workflow, version, path, policy, lane } = bindings[index];
     const operationSha256 = hash({ order, workflow, path, clock });
@@ -142,6 +143,14 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   acknowledge(first, 'failed');
   const failed = snapshot();
   const order = await checkedOrder(1, 'pending-settlement-order');
+  if (unknownPredecessor) {
+    const unavailableRuntime = { targetSha256, workflow: workflowId, version: bindings[0].version, path: externalPath,
+      policy, lane: 'live', operationSha256: hash('synthetic external checkout') };
+    trust.observe(target, workflowId, seal({ ...unavailableRuntime, schemaVersion: 1, kind: 'workflow-check', observedAt: time(),
+      identitySha256: replacement.fingerprint, trust: 'accepted', operation: 'passed', detail: 'External checkout accepted' },
+    storefrontProbe.privateKey), clock);
+    acknowledge(unavailableRuntime, 'passed');
+  }
   const pending = snapshot();
   acknowledge(order, 'passed');
   const completed = health();
@@ -159,14 +168,30 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
     ['failed', 'unverified', 'passed', 'unverified']);
   assert.equal(states[2].consumerProgress.find(row => row.id === 'settlement-pin').after.applicationOutcome.proof.operationSha256,
     order.operationSha256);
+  let unknownOnlyImpact;
   if (unknownPredecessor) {
     const unresolved = states[2].consumerProgress.find(row => row.id === 'external-pin');
     assert.equal(unresolved.previousImpact, 'unknown');
     assert.equal(unresolved.after.status, 'runtime-unknown');
     assert.equal(unresolved.supportGroup, 'external');
+    const impact = openSignedEnvelope(pending.afterImpact, 'trust-impact', [scope.coordinator]).payload;
+    assert.equal(verifyTrustExport(pending.afterImpact, 'trust-impact', scope).unknownConsumerCoverage, 1);
+    const external = impact.gaps.filter(gap => gap.path.id === externalPath);
+    assert.equal(external.length, 1, 'A healthy external checkout still needs a runtime consumer coverage gap');
+    assert.equal(external[0].consumer.id, 'external-pin');
+    assert.equal(external[0].supportGroup, 'external');
+    const mislabeled = structuredClone(impact);
+    mislabeled.gaps.find(gap => gap.consumer).consumer.load = 'observed';
+    assert.throws(() => verifyTrustExport(seal(mislabeled, scope.privateKey), 'trust-impact', scope), /disagrees with signed stage receipts/);
+    const omitted = { ...impact, gaps: impact.gaps.filter(gap => !gap.consumer) };
+    assert.throws(() => verifyTrustExport(seal(omitted, scope.privateKey), 'trust-impact', scope), /Missing unknown consumer scope/);
+    unknownOnlyImpact = impactReport(trust, topology, target, { ...subject, id: hash('unobserved certificate') }, clock).evidence;
+    const alone = verifyTrustExport(unknownOnlyImpact, 'trust-impact', scope);
+    assert.equal(alone.workflows, 0);
+    assert.equal(alone.unknownConsumerCoverage, 1);
   }
   savePacket('pinned-consumer-cohort-reload', { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth,
-    ...(unknownPredecessor && { unknownConsumer: 'external-pin' }) });
+    ...(unknownPredecessor && { unknownConsumer: 'external-pin', unknownOnlyImpact }) });
   console.log(unknownPredecessor ? 'Held with Unknown exposure for an enrolled consumer after its peers verified replacement.' :
     'Verified signed checkout outcomes for both replacement consumers and held on another order.');
 }
@@ -224,7 +249,8 @@ try {
   const before = trust.consumerReport(target, workflowId, clock).evidence;
   const beforeImpact = impactReport(trust, topology, target, subject, clock).evidence;
   if (cohortOutcomes) {
-    await exerciseCohort({ clients: [application, partner], bindings, replacement, previous, before, beforeImpact, topology, subject });
+    await exerciseCohort({ clients: [application, partner], bindings, replacement, previous, before, beforeImpact, topology, subject,
+      externalPath: paths[2]?.id });
   } else {
     application.reload(replacement.fingerprint);
     await assert.rejects(application.checkout(replacement, '/unavailable'), /acknowledgment failed/);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { seal } from './operator-evidence.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { hasHttpsEndpointPin, pathChecks } from './trust-vantages.mjs';
-import { consumerAssociation } from './trust-consumers.mjs';
+import { consumerAssociation, unknownConsumerImpact } from './trust-consumers.mjs';
 import { ldapsOperation } from './trust-ldaps.mjs';
 
 const types = ['certificate', 'credential', 'consumer-digest', 'dns', 'service'];
@@ -123,9 +123,11 @@ export function assessImpact(map, confirmed, input, now = Date.now(), runtime = 
         const vantage = check?.vantage ? { vantage: check.vantage } : {};
         const runtimeAssociations = (runtime.get(id) ?? []).filter(item =>
           item.rule.path === edge.id && item.rule.vantage === (check?.vantage ?? null));
-        const consumerAssociations = ['certificate', 'consumer-digest'].includes(input.kind) ? (workflow?.consumerState ?? [])
-          .filter(({ rule }) => rule.path === edge.id && rule.vantage === (check?.vantage ?? null))
-          .map(item => consumerAssociation(item, input.id, consumerContext, input.kind)).filter(Boolean) : [];
+        const consumerRows = ['certificate', 'consumer-digest'].includes(input.kind) ? (workflow?.consumerState ?? [])
+          .filter(({ rule }) => rule.path === edge.id && rule.vantage === (check?.vantage ?? null)) : [];
+        const consumerAssociations = consumerRows.map(item => consumerAssociation(item, input.id, consumerContext, input.kind)).filter(Boolean);
+        const unknownConsumers = consumerRows.map(item => unknownConsumerImpact(item, consumerContext, input)).filter(Boolean);
+        const owner = observation?.owner ?? edge.to.ci?.support ?? null;
         const pathLink = links.get(hash({ workflow: id, path: edge.id, vantage: check?.vantage ?? null }));
         const verifierRule = workflow?.decisions?.[edge.id];
         const credentialChecks = input.kind === 'credential' ? (check?.decisions ?? []).filter(item => item.decision?.credentialSha256 === input.id) : [];
@@ -148,7 +150,8 @@ export function assessImpact(map, confirmed, input, now = Date.now(), runtime = 
         }
         const associations = [...new Set(basis)];
         graph.push({ workflow: id, edge: edgeRecord(edge), required: Boolean(check), ...vantage,
-          health: check?.status ?? null, observedAt: check?.observedAt ?? null, associations });
+          health: check?.status ?? null, observedAt: check?.observedAt ?? null, associations,
+          ...(unknownConsumers.length && { unknownConsumers }) });
         if (!check || check.status === 'unverified') gaps.push({ workflow: id, name, path: edgeRecord(edge), ...vantage,
           reason: check ? 'Required path lacks current evidence' : 'Discovered path is outside confirmed monitoring' });
         for (const link of consumerAssociations) {
@@ -156,6 +159,12 @@ export function assessImpact(map, confirmed, input, now = Date.now(), runtime = 
             gaps.push({ workflow: id, name, path: edgeRecord(edge), ...vantage,
               reason: 'Consumer ' + link.id + ' has incomplete load or use evidence' });
           }
+        }
+        for (const consumer of unknownConsumers) {
+          const support = owner?.id ? ' · Support group ' + owner.id : '';
+          gaps.push({ workflow: id, version: workflow.version, name, path: edgeRecord(edge), ...vantage,
+            consumer, supportGroup: owner?.id ?? null,
+            reason: 'Consumer ' + consumer.id + ' has unknown trust material' + support });
         }
         if (!associations.length) continue;
         const chain = route(edge.from.id);
@@ -173,7 +182,7 @@ export function assessImpact(map, confirmed, input, now = Date.now(), runtime = 
         const httpsLocation = hasHttpsEndpointPin(location?.endpoint) ? location : null;
         const ldapsLocation = trustAnchor && location?.endpoint?.operation === ldapsOperation ? location : null;
         matches.push({ path: edgeRecord(edge), chain, basis: associations, ...vantage, confidence,
-          status: check?.status ?? 'unmonitored', owner: observation?.owner ?? edge.to.ci?.support ?? null,
+          status: check?.status ?? 'unmonitored', owner,
           observedAt: check?.observedAt ?? null, evidence: observed ? evidence : null,
           ...(httpsLocation && { httpsLocation }),
           ...(ldapsLocation && { ldapsLocation }),
@@ -201,8 +210,12 @@ export function impactReport(trust, topology, target, input, now = Date.now()) {
       row.consumerEvidence = trust.consumerReport(target, row.workflow, now).evidence;
     }
   }
+  const gapWorkflows = new Set(report.gaps.filter(gap => gap.consumer).map(gap => gap.workflow));
+  const linkedReports = new Set(report.workflows.filter(item => item.consumerEvidence).map(item => item.workflow));
+  const consumerCoverage = [...gapWorkflows].filter(workflow => !linkedReports.has(workflow))
+    .map(workflow => trust.consumerReport(target, workflow, now).evidence);
   const evidence = seal({ schemaVersion: 1, kind: 'trust-impact', targetSha256: scope.selected.targetSha256,
-    at: new Date(now).toISOString(), ...report }, scope.privateKey);
+    at: new Date(now).toISOString(), ...report, ...(gapWorkflows.size && { consumerCoverage }) }, scope.privateKey);
   return { ...report, evidence };
 }
 

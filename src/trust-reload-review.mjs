@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { consumerAssociation, consumerOutcome, currentConsumerStage } from './trust-consumers.mjs';
+import { consumerAssociation, consumerOutcome, currentConsumerStage, hasComparableConsumerRuntime } from './trust-consumers.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 function replacementTiming(row, context, replacementDigest, loaded, exercised) {
@@ -41,15 +41,6 @@ function runtimeCheckpoint(row, context, kind, previousDigest, replacementDigest
     loaded: loaded?.digest ? { digest: loaded.digest, at: loaded.stateAt } : null,
     exercised: exercised?.digest ? { digest: exercised.digest, at: exercised.stateAt } : null,
     ...(previous && { declaredPrevious: previous.declared }) };
-}
-
-function comparableRuntime(row, context, kind) {
-  const direct = kind === 'consumer-digest' || row.rule.store === 'certificate-pin';
-  return ['loaded', 'exercised'].every(stage => {
-    const { event } = row.stages[stage];
-    return currentConsumerStage(row, stage, context) && event.digest &&
-      (direct || event.bundleMembers || event.digest === row.rule.declaredBundle?.digest);
-  });
 }
 
 export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
@@ -174,8 +165,8 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
     const currentRow = afterById.get(id);
     const linked = consumerAssociation(row, plan.previousDigest, beforeContext, kind) ||
       consumerAssociation(currentRow, plan.previousDigest, afterContext, kind);
-    if (!linked && (kind === 'consumer-digest' && store === 'certificate-pin' ||
-        comparableRuntime(row, beforeContext, kind) && comparableRuntime(currentRow, assessmentContext, kind))) return [];
+    if (!linked && hasComparableConsumerRuntime(row, beforeContext, kind) &&
+        hasComparableConsumerRuntime(currentRow, assessmentContext, kind)) return [];
     const checkpoint = runtimeCheckpoint(currentRow, assessmentContext, kind, plan.previousDigest, plan.replacementDigest);
     if (cohortOutcomes) {
       checkpoint.applicationOutcome = checkpoint.status !== 'replacement-verified' ?
