@@ -1542,8 +1542,8 @@ try {
   const captureConfig = files('pilot-capture-config.json', { schemaVersion: 1, origin: base, tokenEnv: 'TRUSTSPAN_TEST_CAPTURE_TOKEN',
     verification: pilotVerification, enrollment: enrollmentFile, authorization: authorizationFile,
     dynatrace: dynatraceArgs[1], serviceNow: preflightArgs.at(-1) });
-  const runCapture = async (mode, ...args) => {
-    const { stdout } = await promisify(execFile)(process.execPath, ['src/trust-pilot-capture.mjs', mode, captureConfig, ...args], {
+  const captureWith = config => async (mode, ...args) => {
+    const { stdout } = await promisify(execFile)(process.execPath, ['src/trust-pilot-capture.mjs', mode, config, ...args], {
       env: { ...process.env, TRUSTSPAN_TEST_CAPTURE_TOKEN: reviewerAccess }, encoding: 'utf8',
     });
     const outputFlag = args.indexOf('--output');
@@ -1551,6 +1551,12 @@ try {
     assert.equal(stdout, '', 'File capture keeps the evidence out of stdout');
     return JSON.parse(readFileSync(args[outputFlag + 1], 'utf8'));
   };
+  const runCapture = captureWith(captureConfig);
+  const webhookPlan = { ...pilotPlan, webhookRuntimeSource: 'partner-events', requireOrderReceiptWindow: true };
+  const webhookEnrollment = approvePilotEnrollment(webhookPlan, approver.privateKey, verifying);
+  const webhookConfig = files('webhook-pilot-capture-config.json', { ...JSON.parse(readFileSync(captureConfig, 'utf8')),
+    enrollment: files('webhook-pilot-enrollment.json', webhookEnrollment) });
+  const runWebhookCapture = captureWith(webhookConfig);
   const reviewConfig = files('pilot-checkpoint-review.json', { schemaVersion: 1, verification: pilotVerification,
     enrollment: enrollmentFile, authorization: authorizationFile, dynatrace: dynatraceArgs[1], serviceNow: preflightArgs.at(-1) });
   const runPilotCheckpointReview = (stage, capture, ...args) => JSON.parse(execFileSync(process.execPath,
@@ -1686,6 +1692,8 @@ try {
   assert.deepEqual(JSON.parse(readFileSync(baselineCaptureFile, 'utf8')), baselineCapture);
   if (process.platform !== 'win32') assert.equal(statSync(baselineCaptureFile).mode & 0o777, 0o600);
   const { baseline: baselineHealth, baselineGraph } = baselineCapture;
+  const webhookBaselineFile = join(dir, 'webhook-pilot-baseline.json');
+  await runWebhookCapture('baseline', '--output', webhookBaselineFile);
 
   const routingDestinations = { ...destinations, backup: {
     route: 'pilot-backup', type: 'webhook', endpointSha256: incidentDestinationFingerprint(pilotBackupUrl),
@@ -2005,6 +2013,12 @@ try {
     assert.equal(link.verifierPolicyStatus, 'accepted');
     return { link, document: runtimeReport.evidence };
   };
+  const webhookPendingFile = join(dir, 'webhook-pilot-pending.json');
+  const webhookPending = await runWebhookCapture('pending', webhookBaselineFile, '--output', webhookPendingFile);
+  const webhookPendingReview = JSON.parse(execFileSync(process.execPath,
+    ['src/trust-pilot-capture.mjs', 'verify-pending', webhookConfig, webhookPendingFile], { encoding: 'utf8' }));
+  assert.equal(webhookPendingReview.pending.webhookRuntime.operationSha256, approvedOrder.operationSha256);
+  assert.equal(webhookPendingReview.pending.webhookRuntime.outcome, 'missing');
   const { link: pendingRuntimeOperation, document: pendingRuntime } = await reviewRuntimeOperation();
   assert.equal(pendingRuntimeOperation.outcomeResult, 'missing');
   assert.equal(pendingRuntimeOperation.outcomeReceiptSha256, null);
@@ -2036,6 +2050,10 @@ try {
   } }), /Wait for an approved destination to accept the recovery notice/);
   const { link: recoveredRuntimeOperation, document: recoveredRuntime } = await reviewRuntimeOperation();
   const pilotWebhookRuntime = { pending: pendingRuntime, recovered: recoveredRuntime };
+  const webhookRecoveryFile = join(dir, 'webhook-pilot-recovery.json');
+  const webhookRecovered = await runWebhookCapture('recovery', webhookPendingFile, '--output', webhookRecoveryFile);
+  assert.deepEqual(webhookRecovered.pendingWebhookRuntime, webhookPending.pendingWebhookRuntime);
+  await assert.rejects(runWebhookCapture('recovery', webhookRecoveryFile), /already contains signed webhook runtime/);
   assert.equal(recoveredRuntimeOperation.eventSha256, pendingRuntimeOperation.eventSha256);
   assert.equal(recoveredRuntimeOperation.probeReceiptSha256, pendingRuntimeOperation.probeReceiptSha256);
   assert.equal(recoveredRuntimeOperation.verifierReceiptSha256, pendingRuntimeOperation.verifierReceiptSha256);
@@ -2081,6 +2099,17 @@ try {
   const { inventory: signedCbom, health: missingObserver } = inventoryPacket;
   const automatedBundle = await runCapture('complete', pendingCaptureFile, '--output', completedCaptureFile);
   const automatedReview = verifyPilotReviewBundle(automatedBundle, verifying);
+  const webhookBundle = await runWebhookCapture('complete', webhookRecoveryFile, '--output', join(dir, 'webhook-pilot-bundle.json'));
+  const webhookReview = verifyPilotReviewBundle(webhookBundle, verifying);
+  assert.deepEqual(webhookBundle.evidence.recoveredWebhookRuntime, webhookRecovered.recoveredWebhookRuntime);
+  assert.equal(webhookReview.webhookRuntime.pending.receipt.eventSha256, pendingRuntimeOperation.eventSha256);
+  assert.deepEqual(webhookReview.webhookRuntime.pending.receipt, webhookReview.webhookRuntime.recovered.receipt);
+  assert.equal(webhookReview.webhookRuntime.recovered.outcome, 'passed');
+  const { pendingWebhookRuntime: omittedWebhookReport, ...omittedWebhookInputs } = webhookBundle.evidence;
+  assert.throws(() => verifyPilotReviewBundle({ ...webhookBundle, evidence: omittedWebhookInputs }, verifying),
+    /Supply the signed pending pilot webhook runtime report/);
+  assert.throws(() => verifyPilotReviewBundle({ ...webhookBundle, evidence: { ...webhookBundle.evidence,
+    recoveredWebhookRuntime: omittedWebhookReport } }, verifying), /outside the checkpoint monitoring session or order window/);
   assert.equal(automatedReview.completeBundleVerified, true);
   const routingBundle = await capturePilot('complete', routingInput, verifying, { prior: routingPending });
   const completedRoutingReview = verifyPilotReviewBundle(routingBundle, verifying);
@@ -2213,6 +2242,12 @@ try {
   const receiptRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null,
     requireReviewedPaths: true, requireDiscoveryCheckpoints: true };
   const reviewReceipt = signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
+  const webhookReceiptRequirements = { ...receiptRequirements, requireWebhookRuntime: true };
+  const webhookReviewReceipt = signPilotReviewReceipt(webhookBundle, verifying, pilotReviewer.privateKey, webhookReceiptRequirements);
+  assert.deepEqual(verifyPilotReviewReceipt(webhookReviewReceipt, webhookBundle, verifying, pilotReviewer.publicKey,
+    webhookReceiptRequirements).review.webhookRuntime, webhookReview.webhookRuntime);
+  assert.throws(() => signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, webhookReceiptRequirements),
+    /Pilot review requires verified webhook runtime/);
   const handoffReviewReceipt = signPilotReviewReceipt(handoffBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
   const routingReviewReceipt = signPilotReviewReceipt(routingBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
   const verifyReceipt = (document, bundle, scope = verifying, reviewerKey = pilotReviewer.publicKey, requirements = receiptRequirements) =>
@@ -2262,6 +2297,8 @@ try {
     packageFile('routing-pending.json', JSON.stringify(routingPending) + '\n');
     packageFile('held-review-receipt.json', JSON.stringify(heldReviewReceipt) + '\n');
     packageFile('reviewer-public.pem', pilotReviewer.publicKey);
+    packageFile('webhook-bundle.json', JSON.stringify(webhookBundle) + '\n');
+    packageFile('webhook-review-receipt.json', JSON.stringify(webhookReviewReceipt) + '\n');
     packageFile('verification.json', JSON.stringify(verification) + '\n');
     packageFile('checkpoints.json', JSON.stringify({ schemaVersion: 1, verification: 'verification.json',
       enrollment: 'enrollment.json', authorization: 'authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' }) + '\n');
