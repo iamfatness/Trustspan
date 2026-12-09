@@ -5,10 +5,18 @@ mode="${2:-standard}"
 [[ "$mode" == standard || "$mode" == rsa ]]
 mkdir -p "$work"
 chmod 700 "$work"
-export TRUSTSPAN_CONTEXT=kind-trustspan-release
+name="${TRUSTSPAN_RELEASE_CLUSTER:-trustspan-release}"
+export TRUSTSPAN_CONTEXT="kind-$name"
 kube=(kubectl --context "$TRUSTSPAN_CONTEXT")
-name=trustspan-release
-kind create cluster --name "$name" --wait 100s
+if [[ "${TRUSTSPAN_KIND_INTERNAL:-}" == 1 ]]; then
+  kind create cluster --name "$name" --wait 0s
+  export KUBECONFIG="$work/cluster-kubeconfig"
+  kind get kubeconfig --name "$name" --internal > "$KUBECONFIG"
+  chmod 600 "$KUBECONFIG"
+  "${kube[@]}" wait node --all --for=condition=Ready --timeout=100s
+else
+  kind create cluster --name "$name" --wait 100s
+fi
 source test/control/argo-fixture.sh
 argo_fixture_install "$work"
 
