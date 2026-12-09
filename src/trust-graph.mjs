@@ -43,6 +43,12 @@ const connectorSources = new Set(['trace', 'cmdb', 'topology', 'synthetic']);
 const discoveryIsUnverified = health => Boolean(health?.snapshotAt &&
   ['stale', 'unknown', 'unconfigured'].includes(health.coverage.status));
 const discoveryGap = root => ({ node: root, source: 'discovery', reason: 'The retained connector topology is unverified' });
+const ownershipGapReasons = {
+  'ambiguous-ci': 'Multiple ServiceNow CIs match this service. Routing uses the workflow support group.',
+  'missing-owner-or-support': 'ServiceNow ownership is incomplete. Routing uses the workflow support group.',
+  'unmatched-ci': 'No ServiceNow CI matches this service. Routing uses the workflow support group.',
+};
+const ownershipGap = node => ({ node: node.id, source: 'ServiceNow ownership', reason: ownershipGapReasons[node.ownershipIssue] });
 const targetLimits = { scanned: 25, included: 10, edges: 2500 };
 const artifactSignatureAlgorithm = 'artifact-signature:Ed25519';
 
@@ -430,10 +436,13 @@ export class TrustGraph {
     const clientObservations = new Map();
     const delegatedEnrollments = {};
     const gaps = [];
+    const unresolvedOwners = new Map(workflow.health.paths.filter(item => item.ownerSource === 'workflow-fallback' &&
+      Object.hasOwn(ownershipGapReasons, item.ownershipIssue)).map(item => [item.path.to.id, item.ownershipIssue]));
     function node(value, owner = null) {
       const id = nodeId(value);
       if (nodes.has(id) && !owner) return id;
-      nodes.set(id, { ...value, id, owner });
+      const ownershipIssue = value.kind === 'service' && unresolvedOwners.get(value.ref);
+      nodes.set(id, { ...value, id, owner: ownershipIssue ? null : owner, ...(ownershipIssue && { ownershipIssue }) });
       return id;
     }
     function attach(edge, source, owners = [], document = null) {
@@ -677,6 +686,7 @@ export class TrustGraph {
     }
     const selected = [...edges.values()].sort((a, b) => a.id.localeCompare(b.id)).slice(0, limits.collected);
     const nodeIds = new Set([rootId, ...selected.flatMap(edge => [edge.from, edge.to])]);
+    const graphNodes = [...nodes.values()].filter(node => nodeIds.has(node.id)).sort((a, b) => a.id.localeCompare(b.id));
     const httpsLocations = Object.fromEntries(Object.entries(workflow.vantages ?? {})
       .filter(([, locations]) => hasHttpsEndpointPin(locations[0]?.endpoint)));
     const ldapsLocations = Object.fromEntries(Object.entries(workflow.vantages ?? {})
@@ -694,10 +704,10 @@ export class TrustGraph {
       ...(traceCoverage && { traceCoverage }),
       ...(staleDiscovery && { discoveryHealth }),
       owner: draft?.entry.ci?.support ?? workflow.entry.ci.support,
-      nodes: [...nodes.values()].filter(node => nodeIds.has(node.id)).sort((a, b) => a.id.localeCompare(b.id)),
-      edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state),
+      nodes: graphNodes, edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state),
       gaps: [...gaps.filter(gap => !gap.node || nodeIds.has(gap.node)), ...algorithms, ...anchors,
-        ...delegatedIdentityGaps(delegatedEnrollments, selected)], tlsAlgorithmGaps: algorithms, tlsTrustAnchorGaps: anchors,
+        ...delegatedIdentityGaps(delegatedEnrollments, selected), ...graphNodes.filter(node => node.ownershipIssue).map(ownershipGap)],
+      tlsAlgorithmGaps: algorithms, tlsTrustAnchorGaps: anchors,
       truncated: selected.length !== edges.size || peers.some(source => source.truncated) };
     const revision = hash(published);
     const retained = new Set([...sources.flatMap(source => [source.receipt, source.completeReceipt]),
@@ -797,6 +807,7 @@ export function verifyTargetGraphImpact(payload, scope) {
   const workflowDependencies = [];
   const observedAlternatives = [];
   const tlsGaps = [];
+  const ownershipGaps = [];
   const coverageWorkflows = [];
   const subject = Object.hasOwn(payload, 'coverageRecords') ? targetCoverageSubject(payload.records[0].result.subject, payload.records[0].graph) : null;
   if (Object.hasOwn(payload, 'coverageRecords')) assert.ok(subject, 'Coverage-only records require a TLS algorithm, CA, or SSH key exchange query');
@@ -805,6 +816,7 @@ export function verifyTargetGraphImpact(payload, scope) {
     workflows.add(item.graph.workflow);
     const valid = verifyGraphImpact({ ...item, kind: 'trust-graph-impact', at: payload.at }, scope);
     if (valid.truncated) assert.ok(payload.truncated);
+    for (const gap of valid.ownershipGaps ?? []) ownershipGaps.push({ workflow: valid.workflow, ...gap });
     return valid;
   }
   function recordCoverage(graph) {
@@ -831,6 +843,7 @@ export function verifyTargetGraphImpact(payload, scope) {
   }
   verifyQueryMeasurement(payload.queryMeasurement, included.map(record => record.graph), payload.scanned);
   return { kind: payload.kind, scanned: payload.scanned, matched: payload.records.length, affectedWorkflows: workflowDependencies.length,
+    ...(ownershipGaps.length && { ownershipGaps }),
     workflowDependencies, observedAlternatives,
     ...(tlsGaps.length && { tlsAlgorithmGaps: tlsGaps }),
     ...(subject && { coverageWorkflows }),
@@ -922,6 +935,12 @@ export function verifyGraphImpact(payload, scope) {
     return [node.id, node];
   }));
   assert.ok(nodes.size === graph.nodes.length && nodes.has(graph.root));
+  const ownershipGaps = graph.nodes.filter(node => Object.hasOwn(node, 'ownershipIssue')).map(node => {
+    assert.ok(node.kind === 'service' && node.owner === null && Object.hasOwn(ownershipGapReasons, node.ownershipIssue),
+      'Unresolved service ownership must use the workflow support group');
+    return ownershipGap(node);
+  });
+  assert.deepEqual(graph.gaps.filter(gap => gap.source === 'ServiceNow ownership'), ownershipGaps, 'ServiceNow ownership gaps differ from graph nodes');
   assert.equal(new Set(graph.edges.map(edge => edge.id)).size, graph.edges.length);
   const opened = new Map();
   function readDeployment(id) {
@@ -1332,6 +1351,7 @@ export function verifyGraphImpact(payload, scope) {
     rootAffected: result.rootAffected, matchesByConfidence, workflowDependency, observedAlternatives, truncated: result.truncated, at,
     ...(graph.tlsAlgorithmGaps && { tlsAlgorithmGaps: graph.tlsAlgorithmGaps }),
     ...(graph.tlsTrustAnchorGaps && { tlsTrustAnchorGaps: graph.tlsTrustAnchorGaps }),
+    ...(ownershipGaps.length && { ownershipGaps }),
     ...(staleDiscovery && { discoveryCoverage: graph.discoveryHealth.coverage }),
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }
