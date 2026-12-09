@@ -2428,7 +2428,7 @@ try {
         if (linked.probe === previous) linked.probe = reference;
       }
     }
-    for (const gap of [...graph.gaps, ...graph.tlsAlgorithmGaps]) {
+    for (const gap of [...graph.gaps, ...graph.tlsAlgorithmGaps, ...graph.tlsTrustAnchorGaps]) {
       if (gap.evidenceSha256 === previous) gap.evidenceSha256 = reference;
     }
   });
