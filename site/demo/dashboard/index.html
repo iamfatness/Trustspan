@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
   <link rel="stylesheet" href="/demo/workspace.css?v=certificate-lifecycle">
-  <script type="module" src="/demo/workspace.mjs?v=staging-vault-renewal"></script>
+  <script type="module" src="/demo/workspace.mjs?v=planned-rollout-review"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -359,6 +359,23 @@
                 <dl id="vault-renewal-facts" class="incident-facts" aria-live="polite"></dl>
               </div>
               <p><a href="/evidence/staging-vault-renewal.json" download>Download the signed Vault rehearsal</a></p>
+            </details>
+            <details id="planned-rollout-rehearsal" class="workspace-history" hidden>
+              <summary>Review signed planned rollout evidence</summary>
+              <p>A separate checkout fixture rotates trust in two targets. Follow the signed hold from dispatch through final retirement.</p>
+              <p id="planned-rollout-status" class="notice" role="status"></p>
+              <div id="planned-rollout-results" hidden>
+                <div class="trust-field">
+                  <label for="planned-rollout-checkpoint">Rollout evidence checkpoint</label>
+                  <select id="planned-rollout-checkpoint">
+                    <option value="queued">Wrong order holds dispatch</option>
+                    <option value="wrongOrder">Wrong order holds completion</option>
+                    <option value="completed">Signed retirement completed</option>
+                  </select>
+                </div>
+                <dl id="planned-rollout-facts" class="incident-facts" aria-live="polite"></dl>
+              </div>
+              <p><a href="/evidence/planned-rollout-review.json" download>Download the signed rollout checkpoints</a></p>
             </details>
             <section class="workspace-history" id="case-history" aria-labelledby="case-history-title" hidden>
               <h3 id="case-history-title">Response history</h3>

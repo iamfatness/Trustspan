@@ -404,6 +404,25 @@ assert.ok(renewalReady.checks.every(check => check.applicationOutcome === 'passe
 assert.equal(stagedRenewal.ownerReminderVerified, true);
 assert.equal(stagedRenewal.deadlineMet, true);
 assert.ok(renewalReady.at < stagedRenewal.advancedAt);
+
+assert.match(html, /href="\/evidence\/planned-rollout-review\.json" download/);
+assert.match(dashboardHtml, /id="planned-rollout-checkpoint"/);
+const rolloutDemo = await get('/demo/planned-rollout.json').json();
+assert.equal(rolloutDemo.evidenceClass, 'fixture');
+const { queued: rolloutQueued, wrongOrder: rolloutWrongOrder, completed: rolloutComplete } = rolloutDemo.checkpoints;
+for (const [review, gate, lane] of [[rolloutQueued, 'dispatch', 'rehearsal'], [rolloutWrongOrder, 'completion', 'live']]) {
+  assert.equal(review.status, 'held');
+  assert.equal(review.retired, false);
+  assert.equal(review.hold.gate, gate);
+  assert.equal(review.hold.lane, lane);
+  assert.equal(review.hold.destination, 'rotation-west');
+  assert.match(review.hold.reason, /different operation/);
+  assert.equal(review.hold.unresolvedConsumers[0].consumer, 'west-runtime');
+  assert.equal(review.hold.unresolvedConsumers[0].applicationOutcome, 'unverified');
+}
+assert.equal(rolloutComplete.retired, true);
+assert.equal(rolloutComplete.waveTargetsVerified, 2);
+assert.deepEqual(rolloutComplete.dispatchHoldHistory[0], rolloutQueued.dispatchHoldHistory[0]);
 const vaultScenario = scenarios.find(scenario => scenario.id === 'vault-initial');
 assert.match(dashboardHtml, /href="#vault-initial">Request a certificate from Vault/);
 assert.equal(scenarioStatus(vaultScenario, { 'vault-initial': 3 }).status, 'Signed · serial read-back pending');

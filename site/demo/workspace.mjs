@@ -24,6 +24,7 @@ let transitionRequest;
 let readinessRequest;
 let manualReloadRequest;
 let vaultRenewalRequest;
+let plannedRolloutRequest;
 const coverageRequests = new Map();
 
 function add(parent, tag, text, className) {
@@ -537,7 +538,49 @@ vaultRenewal.addEventListener('toggle', () => {
   });
 });
 
+const plannedRollout = byId('planned-rollout-rehearsal');
+plannedRollout.addEventListener('toggle', () => {
+  if (!plannedRollout.open || plannedRolloutRequest) return;
+  const status = byId('planned-rollout-status');
+  const checkpoint = byId('planned-rollout-checkpoint');
+  status.textContent = 'Loading the verified rollout checkpoints…';
+  plannedRolloutRequest = fetch('/demo/planned-rollout.json').then(response => {
+    if (!response.ok) throw new Error('Unable to load signed rollout checkpoints');
+    return response.json();
+  }).then(rehearsal => {
+    const render = () => {
+      const review = rehearsal.checkpoints[checkpoint.value];
+      const { hold } = review;
+      const facts = [['Evidence class', 'Fixture · synthetic checkout']];
+      if (hold) {
+        facts.push(['Rollout status', hold.gate === 'dispatch' ? 'Dispatch held' : 'Completion held'],
+          ['Waiting destination', hold.destination],
+          ['Evidence target', hold.target + ' · ' + hold.lane],
+          ['Reason', hold.reason]);
+        for (const consumer of hold.unresolvedConsumers) {
+          facts.push(['Consumer', consumer.consumer], ['Support group', consumer.supportGroup?.name ?? 'Unknown'],
+            ['Application outcome', consumer.applicationOutcome === 'failed' ? 'Failed' : 'Unknown']);
+        }
+      } else {
+        facts.push(['Rollout status', 'Retirement verified'],
+          ['Verified targets', review.waveTargetsVerified], ['Signed dispatch records', review.waveDispatchesVerified]);
+      }
+      facts.push(['Recorded dispatch holds', review.dispatchHoldHistory?.length ?? 0], ['Evidence cutoff', review.at]);
+      factList(byId('planned-rollout-facts'), facts);
+    };
+    checkpoint.addEventListener('change', render);
+    render();
+    byId('planned-rollout-results').hidden = false;
+    status.textContent = '';
+  }).catch(() => {
+    plannedRolloutRequest = undefined;
+    status.textContent = 'The signed rollout checkpoints could not load. Reopen this panel to retry.';
+  });
+});
+
 function showCase(feedback = '') {
+  plannedRollout.hidden = currentCase.id !== 'emergency-rotation';
+  if (plannedRollout.hidden) plannedRollout.open = false;
   vaultRenewal.hidden = currentCase.id !== 'scheduled-renewal';
   if (vaultRenewal.hidden) vaultRenewal.open = false;
   const step = caseProgress();
