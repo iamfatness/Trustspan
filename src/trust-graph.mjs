@@ -158,7 +158,7 @@ function added(kind, ref, name) {
   return { kind, ref, name };
 }
 
-function probeAlgorithms(transport) {
+export function probeAlgorithms(transport) {
   if (!transport) return [];
   const { keyExchange, signatureOid, publicKeyAlgorithm, rsaBits, curve, cipher } = transport;
   const key = [publicKeyAlgorithm, rsaBits ?? curve].filter(Boolean).join(':');

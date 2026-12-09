@@ -80,7 +80,7 @@ jobs:
             test/control/managed-keys.mjs test/control/aws-kms.mjs test/control/aws-acm.mjs test/control/azure-key-vault.mjs test/control/dns-providers.mjs test/control/route53.mjs \
             test/control/azure-dns.mjs test/control/azure-dnssec.mjs test/control/dnssec-proof.mjs test/control/windows-dns.mjs test/trust-dns.mjs \
             test/trust-federated-access.mjs test/control/verify-federated-refresh.mjs test/control/certificate-transparency.mjs test/control/acme-protocol.mjs test/control/acme-retirement.mjs \
-            test/trust-graph.mjs test/control/verify-graph-source-refresh.mjs \
+            test/trust-graph.mjs test/control/verify-graph-source-refresh.mjs test/control/graph-alternative.mjs test/control/verify-graph-alternative.mjs \
             test/control/google-ca.mjs \
             test/trust-telemetry.mjs test/control/verify-runtime-compromise.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
             test/control/pinned-consumer.mjs test/control/verify-pinned-consumer.mjs test/control/verify-cohort-reload.mjs test/control/staging-incident-routing.mjs \
@@ -106,6 +106,7 @@ jobs:
           node test/control/verify-cohort-reload.mjs rehearsal/pinned-cohort-reload.json "$GITHUB_SHA"
           node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness --require-approved-criteria --require-business-outcome
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
+          node "$RUNNER_TEMP/cli/test/control/verify-graph-alternative.mjs" rehearsal/graph-alternative.json "$GITHUB_SHA"
           node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-qualification rehearsal/graph-source-qualification/verification.json rehearsal/graph-source-qualification/qualification.json
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-lifecycle rehearsal/graph-source-lifecycle/verification.json rehearsal/graph-source-lifecycle/lifecycle.json
@@ -114,7 +115,7 @@ jobs:
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-open.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-recovered.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/fixtures/verify-risk-routing.mjs" rehearsal/advisory-routing "$GITHUB_SHA"
-          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json pinned-cohort-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json graph-source-qualification graph-source-lifecycle discovery-health workflow-portfolio advisory-routing)
+          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json pinned-cohort-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json graph-alternative.json graph-source-qualification graph-source-lifecycle discovery-health workflow-portfolio advisory-routing)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -246,6 +247,7 @@ jobs:
             node test/trust-dns.mjs
             TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE="$RUNNER_TEMP/evidence/installed-federated-verifier-refresh.json" node test/trust-federated-access.mjs
             TRUSTSPAN_GRAPH_SOURCE_EVIDENCE="$RUNNER_TEMP/evidence/installed-graph-source-refresh.json" node test/trust-graph.mjs
+            TRUSTSPAN_ALTERNATIVE_EVIDENCE="$RUNNER_TEMP/evidence/installed-graph-alternative.json" node test/control/graph-alternative.mjs
             TRUSTSPAN_COMPROMISE_EVIDENCE="$RUNNER_TEMP/evidence/installed-runtime-compromise.json" node test/trust-telemetry.mjs
             node test/trust-integrations.mjs
             TRUSTSPAN_RELOAD_DRILL_EVIDENCE="$RUNNER_TEMP/evidence/installed-process-reload-drill.json" node test/control/process-consumer.mjs
@@ -311,6 +313,8 @@ jobs:
               node test/control/staging-transition-outcome.mjs verify /proof/staging-transition-outcome.json "$1"
               node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
               node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
+              node test/control/verify-graph-alternative.mjs /proof/graph-alternative.json "$1"
+              node test/control/verify-graph-alternative.mjs /proof/installed-graph-alternative.json "$1"
               node test/control/verify-graph-source-refresh.mjs /proof/graph-source-refresh.json "$1" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
               node test/control/verify-graph-source-refresh.mjs /proof/installed-graph-source-refresh.json "$1" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
               for source in graph-source-qualification installed-graph-source-qualification; do
