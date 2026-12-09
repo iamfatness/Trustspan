@@ -159,8 +159,11 @@ As soon as the workflow reports verified recovery, save the recovered runtime re
 
 ```sh
 node src/trust-pilot-capture.mjs recovery capture-config.json pilot-pending.json --require-live-evidence --output pilot-recovery.json
+node src/trust-pilot-capture.mjs verify-recovery review-config.json pilot-recovery.json --require-live-evidence
 node src/trust-pilot-capture.mjs complete capture-config.json pilot-recovery.json --require-live-evidence --output pilot-bundle.json
 ```
+
+The offline recovery check uses the pending and recovered incident exports to verify the application acknowledgment and the shared webhook batch receipt. Run it with the credential-free review config as soon as the recovery file is available. Completion later checks the incident again and verifies delivery and post-recovery coverage.
 
 For manual collection, supply both signed runtime reports with `--pending-webhook-runtime` and `--recovered-webhook-runtime` when building the bundle. Use `--require-webhook-runtime` when signing or independently verifying the review receipt to require this proof explicitly. Offline replay checks the same retained batch, scope, observer receipts, and signed application result. [Receiver setup](trust-operations.md#verify-incoming-signed-webhooks) · [Packaged scenario](candidate-package.md#verify-the-partner-outage-in-a-candidate-package)
 
