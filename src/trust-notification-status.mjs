@@ -169,13 +169,15 @@ export class TrustNotificationStatus {
     this.db.prepare('UPDATE trust_notification_routes SET state=? WHERE event_id=? AND delivery_id=?').run(state, event, deliveryId);
   }
 
-  accepted(destination, attemptedAt, acceptedAt, url, kind) {
+  accepted(destination, attemptedAt, acceptedAt, url, kind, dispatchSha256) {
     const { deliveryId, name, kind: type, group = null, backup = false } = destination;
     const binding = isIncidentReceiptNotice(kind) && typeof name === 'string' && configuredRouteName.test(name) ? JSON.stringify({
       route: name, type, endpointSha256: incidentDestinationFingerprint(url), group, backup, acceptedAt,
+    }) : dispatchSha256 ? JSON.stringify({
+      endpointSha256: incidentDestinationFingerprint(url), group, acceptedAt, dispatchSha256,
     }) : null;
-    this.db.prepare('INSERT OR IGNORE INTO trust_notification_deliveries (id,sent_at,binding) VALUES (?,?,?)')
-      .run(deliveryId, attemptedAt, binding);
+    return this.db.prepare('INSERT OR IGNORE INTO trust_notification_deliveries (id,sent_at,binding) VALUES (?,?,?)')
+      .run(deliveryId, attemptedAt, binding).changes;
   }
 
   acceptedForEvent(event) {

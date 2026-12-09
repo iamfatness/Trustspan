@@ -3,13 +3,61 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
-import { hash, requireShape } from './release-state.mjs';
+import { hash, requireShape, sha256 } from './release-state.mjs';
 import { advisoryChecks, riskNotificationId, validateAdvisory } from './trust-risk.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 const iso = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 const holdReasons = new Set(['workflow-changed', 'fresh-match-required', 'routing-changed']);
 const routeStates = new Set(['delivered', 'route-removed', 'sending', 'route-unavailable', 'destination-rejected', 'confirmation-missing']);
+
+function reviewDispatches(delivery, { advisory, decision, health, recipients, exportedAt, inDecisionWindow }, scope, now) {
+  const { dispatchProofs, acceptedDestinations } = delivery;
+  assert.ok(dispatchProofs && typeof dispatchProofs === 'object' && !Array.isArray(dispatchProofs) &&
+    Array.isArray(acceptedDestinations) && acceptedDestinations.length > 0, 'Advisory dispatch evidence requires destination acceptances');
+  const routes = new Map(delivery.routes.map(route => [route.deliveryId, route]));
+  assert.equal(routes.size, delivery.routes.length, 'Advisory notification repeats a delivery route');
+  const recipientsById = new Set(recipients.map(owner => owner.id));
+  const covered = new Set();
+  const seen = new Set();
+  const dispatches = new Map();
+  const destinations = acceptedDestinations.map(receipt => {
+    requireShape(receipt, ['deliveryId', 'endpointSha256', 'group', 'attemptedAt', 'acceptedAt', 'dispatchSha256']);
+    const { deliveryId, endpointSha256, group, attemptedAt, acceptedAt, dispatchSha256 } = receipt;
+    assert.match(deliveryId, sha256);
+    assert.match(endpointSha256, sha256);
+    assert.match(dispatchSha256, sha256);
+    assert.ok(!seen.has(deliveryId), 'Advisory notification repeats a destination receipt');
+    seen.add(deliveryId);
+    const route = routes.get(deliveryId);
+    assert.ok(route?.status === 'delivered' && route.deliveredAt === attemptedAt,
+      'Advisory acceptance differs from the signed route delivery');
+    assert.ok(group === null || recipientsById.has(group), 'Advisory acceptance refers to an unapproved support group');
+    if (group !== null) covered.add(group);
+    assert.ok(inDecisionWindow(attemptedAt) && inDecisionWindow(acceptedAt) && attemptedAt <= acceptedAt &&
+      acceptedAt <= (delivery.confirmedAt ?? exportedAt), 'Advisory acceptance is outside the delivery window');
+    if (!dispatches.has(dispatchSha256)) {
+      const proof = dispatchProofs[dispatchSha256];
+      assert.ok(proof && hash(proof) === dispatchSha256, 'Advisory acceptance is missing its signed dispatch evidence');
+      verifyTrustExport(proof, 'workflow-health', scope, new Map(), now);
+      const { payload: dispatch } = openSignedEnvelope(proof, 'workflow-health', [scope.coordinator]);
+      for (const field of ['workflow', 'version', 'policy', 'since']) {
+        assert.equal(dispatch[field], health[field], 'Advisory dispatch changed the approved workflow scope');
+      }
+      const current = advisoryChecks(dispatch.paths, advisory.selectors, Date.parse(dispatch.at), dispatch.maxAgeSeconds);
+      assert.ok(current.recipients.length && riskNotificationId(scope.selected.targetSha256, decision.revision,
+        dispatch.workflow, dispatch.version, dispatch.policy, dispatch.since, current.recipients) === decision.id,
+      'Advisory dispatch requires a fresh match for the approved support groups');
+      dispatches.set(dispatchSha256, { at: dispatch.at, evidenceSha256: dispatchSha256,
+        matches: current.checks.filter(check => check.state === 'observed') });
+    }
+    assert.equal(dispatches.get(dispatchSha256).at, attemptedAt, 'Advisory dispatch evidence is for another attempt');
+    return { ...receipt, route: route.name, type: route.kind };
+  });
+  assert.equal(dispatches.size, Object.keys(dispatchProofs).length, 'Advisory evidence contains an unused dispatch proof');
+  return { acceptedDestinations: destinations, dispatches: [...dispatches.values()],
+    recipientGroupsConfirmed: [...covered].sort(), recipientGroupsUnverified: [...recipientsById].filter(group => !covered.has(group)).sort() };
+}
 
 export function verifyRiskNotification(document, scope, now = Date.now()) {
   const { payload } = openSignedEnvelope(document, 'trust-risk-notification', [scope.coordinator]);
@@ -46,7 +94,9 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
   assert.equal(decision.id, riskNotificationId(payload.targetSha256, record.revision, health.workflow, health.version,
     health.policy, health.since, recipients));
 
-  requireShape(delivery, ['deliveredAt', 'confirmedAt', 'routes', ...(Object.hasOwn(delivery, 'hold') ? ['hold'] : [])]);
+  const hasDispatchProofs = Object.hasOwn(delivery, 'dispatchProofs');
+  requireShape(delivery, ['deliveredAt', 'confirmedAt', 'routes', ...(Object.hasOwn(delivery, 'hold') ? ['hold'] : []),
+    ...(hasDispatchProofs ? ['dispatchProofs', 'acceptedDestinations'] : [])]);
   assert.ok(Array.isArray(delivery.routes));
   const inDecisionWindow = value => iso(value) && value >= decision.at && value <= payload.at;
   if (Object.hasOwn(delivery, 'hold')) {
@@ -82,9 +132,15 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
     assert.equal(delivery.confirmedAt, null);
   }
   for (const route of delivery.routes) {
-    requireShape(route, ['kind', 'name', 'attempts', 'lastAttemptAt', 'deliveredAt', 'status']);
+    requireShape(route, ['kind', 'name', 'attempts', 'lastAttemptAt', 'deliveredAt', 'status',
+      ...(hasDispatchProofs ? ['deliveryId'] : [])]);
     assert.ok(['webhook', 'slack', 'teams'].includes(route.kind) && routeStates.has(route.status));
     assert.ok(route.name === null || /^[a-z0-9][a-z0-9-]{0,49}$/.test(route.name), 'Invalid route name');
+    if (hasDispatchProofs) {
+      assert.match(route.deliveryId, sha256);
+      if (route.name !== null) assert.equal(route.deliveryId, hash({ event: decision.id, destination: route.kind + ':' + route.name }),
+        'Advisory route is bound to another notification or destination');
+    }
     assert.ok(Number.isSafeInteger(route.attempts) && route.attempts >= 0 &&
       (route.lastAttemptAt !== null ? inDecisionWindow(route.lastAttemptAt) : route.attempts === 0));
     if (route.status === 'delivered') {
@@ -93,6 +149,8 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
       assert.equal(route.deliveredAt, null);
     }
   }
+  const dispatch = hasDispatchProofs && reviewDispatches(delivery,
+    { advisory, decision, health, recipients, exportedAt: payload.at, inDecisionWindow }, scope, now);
   return {
     kind: payload.kind, notification: decision.id, advisory: advisory.id, source: advisory.source, reviewedBy: record.reviewer,
     authorizedBy: decision.actor, at: decision.at, environment: scope.selected.environment,
@@ -100,6 +158,7 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
     operation: health.successCriterion, workflowHealth: workflow.status, action: recommendation.action,
     verification: recommendation.verification, recipients, matches: checks.filter(check => check.state === 'observed'),
     delivery: { deliveredAt: delivery.deliveredAt, confirmedAt: delivery.confirmedAt, routes: delivery.routes,
+      ...dispatch,
       ...(delivery.hold && { hold: { at: delivery.hold.at, reason: delivery.hold.reason } }) },
     status: delivery.deliveredAt ? 'delivered' : delivery.hold ? 'held' : 'pending',
   };

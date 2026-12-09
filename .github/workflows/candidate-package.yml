@@ -117,7 +117,7 @@ jobs:
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-notices.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-open.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-recovered.json --require-earlier-sessions
-          node "$RUNNER_TEMP/cli/fixtures/verify-risk-routing.mjs" rehearsal/advisory-routing "$GITHUB_SHA"
+          node "$RUNNER_TEMP/cli/fixtures/verify-risk-routing.mjs" rehearsal/advisory-routing "$GITHUB_SHA" --require-dispatch-evidence
           (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json pinned-cohort-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json graph-alternative.json https-trust-anchor.json graph-source-qualification graph-source-lifecycle discovery-health workflow-portfolio advisory-routing)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
@@ -355,8 +355,8 @@ jobs:
                 folder="/proof/connected-portfolio/$scenario"
                 node src/trust-portfolio.mjs "$folder/portfolio-input.json" --roster "$folder/reviewer-roster.json" --require-earlier-sessions
               done
-              node fixtures/verify-risk-routing.mjs /proof/advisory-routing "$1"
-              node fixtures/verify-risk-routing.mjs /proof/installed-advisory-routing "$1"
+              node fixtures/verify-risk-routing.mjs /proof/advisory-routing "$1" --require-dispatch-evidence
+              node fixtures/verify-risk-routing.mjs /proof/installed-advisory-routing "$1" --require-dispatch-evidence
             ' offline-verification "$GITHUB_SHA"
       - name: Verify and store the signed coordinator upgrade evidence
         run: |

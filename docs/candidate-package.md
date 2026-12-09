@@ -335,10 +335,10 @@ node test/control/verify-runtime-compromise.mjs installed-runtime-compromise.jso
 
 ## Verify advisory routing offline
 
-The `advisory-routing` directory contains **fixture** evidence for an actionable algorithm recommendation. It records a hold when the responsible group changes, a new notice delivered to the current group, a hold when signed evidence expires, and delivery after fresh matching evidence arrives. The candidate install runner repeats the fixture and verifies both sets of signed records without networking.
+The `advisory-routing` directory contains **fixture** evidence for an actionable algorithm recommendation. It records a hold after ownership changes and another after the signed match expires. Fresh evidence clears the second hold. The responsible group's route accepts, while a shared receiver rejects its first delivery and accepts a later retry. Offline review verifies each acceptance against the signed workflow evidence captured for that attempt and the destination fingerprint. The candidate install runner repeats the fixture and verifies both sets of signed records without networking. [TO-16 acceptance](must-have-features.md#p1--planned-cryptographic-change)
 
 ```sh
-node fixtures/verify-risk-routing.mjs /path/to/extracted-evidence/advisory-routing "$(cat /path/to/SOURCE_COMMIT)"
+node fixtures/verify-risk-routing.mjs /path/to/extracted-evidence/advisory-routing "$(cat /path/to/SOURCE_COMMIT)" --require-dispatch-evidence
 ```
 
 [Risk recommendations](trust-operations.md#review-cryptographic-risk) · [Release acceptance criteria](next-major-release-plan.md#risk-and-recommendation-engine)

@@ -232,13 +232,15 @@ export class RiskRecommendations {
       WHERE d.scope=? AND d.id=?
     `).get(scope.selected.targetSha256, id);
     assert.ok(delivery, 'Choose a risk notification for this target');
-    const { workflowHealth, ...decision } = JSON.parse(delivery.document);
+    const { workflowHealth, dispatchProofs, ...decision } = JSON.parse(delivery.document);
     assert.ok(workflowHealth, 'This notification predates signed workflow capture');
     const record = this.list(target).find(row => row.revision === decision.revision);
     return seal({ schemaVersion: 1, kind: 'trust-risk-notification', targetSha256: scope.selected.targetSha256,
       at: new Date(now).toISOString(), record, decision, workflowHealth, delivery: {
         deliveredAt: delivery.deliveredAt, confirmedAt: delivery.confirmedAt,
-        routes: this.trust.notificationStatus.forEvent(id), ...(delivery.hold && { hold: JSON.parse(delivery.hold) }),
+        routes: this.trust.notificationStatus.forEvent(id, { includeDeliveryId: Boolean(dispatchProofs) }),
+        ...(dispatchProofs && { dispatchProofs, acceptedDestinations: this.trust.notificationStatus.acceptedForEvent(id) }),
+        ...(delivery.hold && { hold: JSON.parse(delivery.hold) }),
       } }, scope.privateKey);
   }
 
@@ -277,7 +279,7 @@ export class RiskRecommendations {
       const recipients = recommendation.recipients.map(owner => owner.id).sort();
       const saved = this.db.prepare('SELECT document FROM trust_risk_decisions WHERE scope=? AND id=?').get(scope, id);
       if (saved) {
-        const { workflowHealth, ...decision } = JSON.parse(saved.document);
+        const { workflowHealth, dispatchProofs, ...decision } = JSON.parse(saved.document);
         return decision;
       }
       const binding = { workflowRevision: workflow.version, policy: workflow.policy, monitoringSince: workflow.monitoringSince };
