@@ -3588,8 +3588,10 @@ try {
   const adapterArchive = { kind: 'service', ref: 'settlement-archive', name: 'Settlement archive' };
   const adapterCall = { from: checkoutGraph, to: adapterArchive, relation: 'calls' };
   const optionalPathId = hash({ from: checkoutGraph.ref, to: adapterArchive.ref });
+  let archiveSource = graphSource;
   const refreshAdapterCall = async (version, present = true) => {
-    const snapshot = signGraphSnapshot({ ...adapterSnapshot, version, observedAt: new Date().toISOString(),
+    const snapshot = signGraphSnapshot({ ...adapterSnapshot, version, source: archiveSource.id, enrollment: archiveSource.enrollment,
+      observedAt: new Date().toISOString(),
       edges: present ? [...adapterSnapshot.edges, adapterCall] : adapterSnapshot.edges }, graphObserver.privateKey);
     const response = await fetch(adapterEndpoint, { method: 'POST',
       headers: { authorization: 'Bearer ' + roles.collector, 'content-type': 'application/json' }, body: JSON.stringify(snapshot) });
@@ -3630,7 +3632,31 @@ try {
   const reviewStatus = page.getByText(optionalDescription + ' · Reviewed as optional', { exact: true });
   await reviewStatus.waitFor({ state: 'attached' });
   assert.equal(await reviewPath.count(), 0);
-  await refreshAdapterCall(reviewedPath.version, false);
+  const previousGraphSettings = await fetch(graphUrl, { headers: { authorization: 'Bearer ' + roles.operator } })
+    .then(response => response.json());
+  const { kind, signer: graphSigner, maxAgeSeconds } = graphSource;
+  const sourceUpdate = await fetch(graphUrl, { method: 'POST',
+    headers: { authorization: 'Bearer ' + roles.operator, 'content-type': 'application/json' },
+    body: JSON.stringify({ version: reviewedPath.version, revision: previousGraphSettings.configuration.revision, declared: [],
+      sources: [{ id: 'settlement-trust', kind, signer: graphSigner, maxAgeSeconds }] }) });
+  assert.equal(sourceUpdate.status, 200);
+  archiveSource = (await sourceUpdate.json()).sources[0];
+  await refreshAdapterCall(reviewedPath.version);
+  await page.locator('#refresh-trust-health').click();
+  const changedSources = scopePanel.getByRole('checkbox', { name: 'Review changed sources · ' + optionalDescription, includeHidden: true });
+  await changedSources.waitFor({ state: 'attached' });
+  if (!(await scopePanel.evaluate(details => details.open))) await scopePanel.locator(':scope > summary').click();
+  await changedSources.check();
+  const sourceReviewResponse = confirmPaths();
+  await scopePanel.getByRole('button', { name: 'Confirm required paths' }).click();
+  const sourceReviewResult = await sourceReviewResponse;
+  const sourceReview = await sourceReviewResult.json();
+  assert.equal(sourceReviewResult.status(), 200, sourceReview.error);
+  assert.notEqual(sourceReview.version, reviewedPath.version);
+  assert.deepEqual(sourceReview.reviewedPaths, reviewedPath.reviewedPaths);
+  assert.deepEqual(sourceReview.reviewedGraphPathDetails[optionalPathId].origins, [{ id: archiveSource.id, signer: graphSigner }]);
+
+  await refreshAdapterCall(sourceReview.version, false);
   await page.locator('#refresh-trust-health').click();
   const removePath = scopePanel.getByRole('checkbox', { name: 'Remove from reviewed scope · ' + optionalDescription, includeHidden: true });
   await removePath.waitFor({ state: 'attached' });
@@ -3641,7 +3667,7 @@ try {
   const removeResult = await removePathResponse;
   const removed = await removeResult.json();
   assert.equal(removeResult.status(), 200, removed.error);
-  assert.notEqual(removed.version, reviewedPath.version);
+  assert.notEqual(removed.version, sourceReview.version);
   assert.ok(!removed.reviewedPaths.includes(optionalPathId));
   assert.deepEqual(removed.paths.map(path => path.id), reviewedPath.paths.map(path => path.id));
 

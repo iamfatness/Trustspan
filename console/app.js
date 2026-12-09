@@ -1612,11 +1612,12 @@ function paintDraft(parent, row, draft) {
         check.type = 'checkbox';
         choice.append(document.createTextNode(' Remove from reviewed scope · ' + description));
         removedPaths.push({ check, id: path.id });
-      } else if (edit && path.reviewable && !path.reviewed) {
+      } else if (edit && path.reviewable && (!path.reviewed || path.provenanceChanged)) {
         const choice = put(item, 'label', '');
         const check = put(choice, 'input', '');
         check.type = 'checkbox';
-        choice.append(document.createTextNode(' Review as optional · ' + description));
+        const action = path.reviewed ? ' Review changed sources · ' : ' Review as optional · ';
+        choice.append(document.createTextNode(action + description));
         optionalPaths.push({ check, id: path.id });
       } else {
         put(item, 'p', description + (path.reviewed ? ' · Reviewed as optional' : ' · Review pending'));

@@ -169,6 +169,33 @@ function verifyPilotGraphRoute(graph, { route, enrollment, connectorReview, evid
     declaration: edges.partner.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference) };
 }
 
+function reviewedPathSourceGaps(graph, details) {
+  if (!details) return [];
+  const approved = new Map(details);
+  const sources = new Map(graph.sources.map(source => [source.id, source]));
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  const gaps = [];
+  for (const edge of graph.edges) {
+    const from = nodes.get(edge.from);
+    const to = nodes.get(edge.to);
+    if (edge.relation !== 'calls' || from?.kind !== 'service' || to?.kind !== 'service') continue;
+    const path = hash({ from: from.ref, to: to.ref });
+    const provenance = approved.get(path);
+    if (!provenance) continue;
+    for (const evidence of edge.sources) {
+      const source = sources.get(evidence.name);
+      if (!evidence.reference || source?.status !== 'current' || source.kind !== evidence.kind ||
+        !['observed', 'declared'].includes(evidence.status) ||
+        provenance.origins.some(origin => origin.id === source.id && origin.signer === source.signer)) continue;
+      gaps.push({ node: to.id, edge: edge.id, path, source: 'workflow-path-review', status: 'unknown',
+        reason: 'Current adapter source needs workflow review', from: from.ref, to: to.ref,
+        adapter: source.id, signer: source.signer, supportGroup: to.owner ?? graph.owner ?? null,
+        ownerSource: to.owner ? 'path' : graph.owner ? 'workflow-fallback' : null });
+    }
+  }
+  return gaps;
+}
+
 function reviewPilotGraphPaths(graph, health, requireReviewedPaths) {
   const scope = graph.workflowPathReview;
   if (requireReviewedPaths) assert.ok(scope && health?.reviewedPathsSha256, 'Pilot requires signed workflow path review at each checkpoint');
@@ -177,13 +204,19 @@ function reviewPilotGraphPaths(graph, health, requireReviewedPaths) {
     assert.equal(hash(scope.reviewed), health.reviewedPathsSha256, 'Graph path review differs from signed workflow enrollment');
     assert.deepEqual(scope.required, health.paths.map(item => item.path.id).sort(), 'Graph required paths differ from signed workflow health');
   }
-  if (health?.reviewedGraphPathDetailsSha256) {
-    const details = Object.fromEntries((graph.reviewedGraphPathStates ?? []).map(({ path, status, ...definition }) => [path, definition]));
-    assert.equal(hash(details), health.reviewedGraphPathDetailsSha256, 'Graph path provenance differs from signed workflow enrollment');
-  }
-  const gaps = graphPathReviewGaps(graph);
+  const details = graph.reviewedGraphPathStates?.map(({ path, status, ...definition }) => [path, definition]);
+  assert.equal(details && hash(Object.fromEntries(details)), health?.reviewedGraphPathDetailsSha256,
+    'Graph path provenance differs from signed workflow enrollment');
+  const gaps = [...graphPathReviewGaps(graph), ...reviewedPathSourceGaps(graph, details)];
   const status = gaps.length ? 'hold' : health?.reviewedPathsSha256 ? 'reviewed' : 'unverified';
   return { status, graphRevision: graph.revision, at: graph.at, gaps };
+}
+
+function verifyPilotPathScopeContinuity(initial, current) {
+  if (initial.reviewedPathsSha256) assert.equal(current.reviewedPathsSha256, initial.reviewedPathsSha256,
+    'Reviewed paths changed after the signed pilot baseline');
+  assert.equal(current.reviewedGraphPathDetailsSha256, initial.reviewedGraphPathDetailsSha256,
+    'Reviewed dependency provenance changed after the signed pilot baseline');
 }
 
 export function assertReviewedPilotPaths(review) {
@@ -250,8 +283,7 @@ export function verifyPilotPendingGraph(query, initial, waiting, { enrollment, c
     { route, enrollment, connectorReview, evidenceClass, requireCurrentOwnership, requireDiscoveryCheckpoints, ...ownership });
   if (enrollment.manualDependency) assert.ok(declaration && declaration.at <= waiting.at,
     'The same signed partner declaration must cover the pending order and recovery');
-  if (initial.reviewedPathsSha256) assert.equal(waiting.reviewedPathsSha256, initial.reviewedPathsSha256,
-    'Reviewed paths changed after the signed pilot baseline');
+  verifyPilotPathScopeContinuity(initial, waiting);
   const pathReview = reviewPilotGraphPaths(graph, waiting, requireReviewedPaths);
   return { dependencies: { ...reviewDependencyPaths(query, edges), ...(discovery && { discovery }),
     ...(pathReview && { pathReview }) }, connectorOriginsMatched,
@@ -867,8 +899,7 @@ export function verifyPilotReview(plan, {
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
     const health = openSignedEnvelope(cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload;
-    if (initial.reviewedPathsSha256) assert.equal(health.reviewedPathsSha256, initial.reviewedPathsSha256,
-      'Reviewed paths changed after the signed pilot baseline');
+    verifyPilotPathScopeContinuity(initial, health);
     postRecoveryControl = verifyControlCheckpoint({ snapshot: health, at: health.at, checkpoint: 'post-recovery-cbom' });
     partnerHealthCheck = pilotPathCheck(health, paths.partner);
     const internal = pilotPathCheck(health, paths.internal);
