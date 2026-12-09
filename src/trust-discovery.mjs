@@ -150,16 +150,23 @@ function reference(field) {
   return sysId.test(value(field) ?? '') ? { id: value(field), name: text(label(field)) } : null;
 }
 
-async function connectorToken(config, fetcher, env, dynatrace = false) {
+const discoveryScopes = config => 'storage:smartscape:read storage:spans:read storage:buckets:read' +
+  (config.syntheticQuery ? ' storage:metrics:read storage:events:read' : '');
+
+function validateDynatraceOAuth(oauth) {
+  requireShape(oauth, ['clientIdEnv', 'clientSecretEnv', ...(Object.hasOwn(oauth, 'resource') ? ['resource'] : []),
+    ...(Object.hasOwn(oauth, 'origin') ? ['origin'] : [])]);
+}
+
+async function connectorToken(config, fetcher, env, dynatraceScopes) {
   if (!config.oauth) return secret(config.tokenEnv, env);
   const oauth = config.oauth;
-  const tokenURL = dynatrace ? new URL('/sso/oauth2/token', origin(oauth.origin ?? 'https://sso.dynatrace.com')) :
+  const tokenURL = dynatraceScopes ? new URL('/sso/oauth2/token', origin(oauth.origin ?? 'https://sso.dynatrace.com')) :
     new URL('/oauth_token.do', origin(config.origin));
   const params = new URLSearchParams({ grant_type: 'client_credentials', client_id: secret(oauth.clientIdEnv, env),
     client_secret: secret(oauth.clientSecretEnv, env) });
-  if (dynatrace) {
-    params.set('scope', 'storage:smartscape:read storage:spans:read storage:buckets:read' +
-      (config.syntheticQuery ? ' storage:metrics:read storage:events:read' : ''));
+  if (dynatraceScopes) {
+    params.set('scope', dynatraceScopes);
     if (oauth.resource) params.set('resource', oauth.resource);
   } else if (oauth.scope) params.set('scope', oauth.scope);
   const { data } = await request(fetcher, tokenURL, { method: 'POST',
@@ -168,19 +175,20 @@ async function connectorToken(config, fetcher, env, dynatrace = false) {
   return data.access_token;
 }
 
+export function grailLogCredential(config, fetcher, env) {
+  if (Object.hasOwn(config, 'oauth')) validateDynatraceOAuth(config.oauth);
+  return connectorToken(config, fetcher, env, 'storage:logs:read storage:buckets:read');
+}
+
 export async function preflightDynatrace(config, { fetcher = fetch, env = process.env, now = Date.now } = {}) {
   const usesOAuth = Object.hasOwn(config, 'oauth');
   requireShape(config, ['schemaVersion', 'origin', 'entity', usesOAuth ? 'oauth' : 'tokenEnv']);
   assert.equal(config.schemaVersion, 1, 'Unsupported Dynatrace preflight configuration');
   assert.match(config.entity, smartscapeService, 'Set the Smartscape service ID of the pilot entry');
   const base = origin(config.origin);
-  if (usesOAuth) {
-    const { oauth } = config;
-    requireShape(oauth, ['clientIdEnv', 'clientSecretEnv', ...(Object.hasOwn(oauth, 'resource') ? ['resource'] : []),
-      ...(Object.hasOwn(oauth, 'origin') ? ['origin'] : [])]);
-  }
+  if (usesOAuth) validateDynatraceOAuth(config.oauth);
   const startedAt = new Date(now()).toISOString();
-  const token = await connectorToken(config, fetcher, env, true);
+  const token = await connectorToken(config, fetcher, env, discoveryScopes(config));
   const entity = serviceCorrelation(config.entity);
   const selector = 'toSmartscapeId(' + JSON.stringify(entity) + ')';
   const services = await queryGrail(config, 'smartscapeNodes SERVICE | filter id == ' + selector + ' | fields service = toString(id) | limit 2',
@@ -393,7 +401,7 @@ export function verifyPilotConnectorEntry(review, ingress, evidenceClass) {
 export async function fetchDiscovery(config, { fetcher = fetch, env = process.env } = {}) {
   const { dynatrace, serviceNow } = config;
   const [dynatraceCredential, serviceNowCredential] = await Promise.all([
-    connectorToken(dynatrace, fetcher, env, true), connectorToken(serviceNow, fetcher, env),
+    connectorToken(dynatrace, fetcher, env, discoveryScopes(dynatrace)), connectorToken(serviceNow, fetcher, env),
   ]);
   const cmdbResult = fetchCmdb(serviceNow, fetcher, serviceNowCredential);
   let resolvedEntry;

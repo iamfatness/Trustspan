@@ -57,7 +57,7 @@ export function validateTelemetryRules(value, paths, keys, vantages, reserved) {
 
 const collectionReasons = {
   partial: ['record-limit', 'event-outside-window', 'source-reported-partial'],
-  unavailable: ['grail-sampled', 'grail-partial', 'grail-access-denied', 'grail-unavailable', 'invalid-input-file',
+  unavailable: ['grail-sampled', 'grail-partial', 'grail-access-denied', 'grail-unavailable', 'grail-authentication-unavailable', 'invalid-input-file',
     'input-file-unavailable', 'source-reported-unavailable', 'invalid-projection'],
 };
 

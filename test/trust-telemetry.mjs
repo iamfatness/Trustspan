@@ -19,6 +19,7 @@ import { verifyCbomCoverage } from '../src/trust-cbom-coverage.mjs';
 import { currentImpactSubjects, impactReport } from '../src/trust-impact.mjs';
 import { TrustGraph, traverseGraph } from '../src/trust-graph.mjs';
 import { runEnvoyMtls } from './control/envoy-mtls.mjs';
+import { exerciseGrailOAuth } from './control/grail-runtime-oauth.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const [observer, adapter, verifier, business, coordinator] = Array.from({ length: 5 }, key);
@@ -827,6 +828,26 @@ await routingTrust.deliver(target, replacementRoutes, inspectDispatch(false), re
 assert.equal(dispatches.length, 8, 'Held alerts from a previous policy do not block current delivery');
 routingDb.close();
 
+const oauthDocuments = await exerciseGrailOAuth(config('tls'), adapter.privateKey);
+const oauthReports = oauthDocuments.map((document, index) => {
+  const { payload } = openSignedEnvelope(document, 'workflow-telemetry', scope.trust.evidenceKeys);
+  const failed = index === 1;
+  assert.equal(payload.coverage, failed ? 'unavailable' : 'complete');
+  assert.equal(payload.coverageReason, failed ? 'grail-authentication-unavailable' : undefined);
+  assert.equal(payload.events.length, failed ? 0 : 1);
+  const cutoff = Date.parse(payload.observedAt);
+  assert.equal(trust.observeTelemetry(target, workflow.id, document, cutoff).accepted, failed ? 0 : 1);
+  const report = trust.runtimeReport(target, workflow.id, cutoff, { includeWindowReceipts: true });
+  assert.deepEqual(report.sources.find(row => row.rule.source === 'tls-east').coverageEvidence.latest, document);
+  return report;
+});
+const oauthDenied = grailReview(oauthReports[1]);
+assert.equal(oauthDenied.status, 'unavailable');
+assert.equal(oauthDenied.collectionIssues[0].reason, 'grail-authentication-unavailable');
+const oauthResumed = grailReview(oauthReports[2]);
+assert.equal(oauthResumed.status, 'partial');
+assert.deepEqual(oauthResumed.collectionIssues[0], { ...oauthDenied.collectionIssues[0], checkpoint: 'incomplete' });
+
 if (process.env.TRUSTSPAN_COMPROMISE_EVIDENCE) {
   const sourceRevision = process.env.GITHUB_SHA;
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
@@ -834,6 +855,7 @@ if (process.env.TRUSTSPAN_COMPROMISE_EVIDENCE) {
     anomaly: report.evidence, compromise: reported.evidence, health: compromiseHealth,
     outage: sourceOutage.evidence, resumed: resumed.evidence,
     collectorCoverage: { sampled: grailSampled.evidence, outage: grailOutage.evidence, restored: grailRestored.evidence },
+    collectorOAuth: oauthReports.map(item => item.evidence),
     notificationRouting: { before: routingBefore.evidence, after: routingAfter.evidence },
     operationCutoffs: { beforeProbe: beforeProbeReceipt.evidence, afterProbe: afterProbeReceipt.evidence,
       afterVerifier: afterVerifierReceipt.evidence, afterOutcome: afterOutcomeReceipt.evidence, unknownProbe: unknownProbeReceipt.evidence },

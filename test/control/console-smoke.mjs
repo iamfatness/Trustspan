@@ -1912,6 +1912,11 @@ try {
   assert.equal((await send('collector', 'telemetry', incompleteTelemetry)).status, 200);
   await runtimeDetails.getByRole('button', { name: 'View recent runtime events' }).click();
   await runtimeDetails.getByText(/Grail access denied/).waitFor();
+  const credentialUnavailable = signTelemetry({ ...signedTelemetry, observedAt: new Date().toISOString(), coverage: 'unavailable',
+    coverageReason: 'grail-authentication-unavailable', batchSha256: hash('fixture unavailable Grail credential'), events: [] }, telemetryObserver.privateKey);
+  assert.equal((await send('collector', 'telemetry', credentialUnavailable)).status, 200);
+  await runtimeDetails.getByRole('button', { name: 'View recent runtime events' }).click();
+  await runtimeDetails.getByText(/Grail credential unavailable/).waitFor();
   const runtimeDownload = page.waitForEvent('download');
   await runtimeDetails.getByRole('button', { name: 'Download signed runtime report' }).click();
   const runtimeFile = await runtimeDownload;
@@ -1919,7 +1924,7 @@ try {
   const runtimeReport = JSON.parse(readFileSync(await runtimeFile.path(), 'utf8'));
   const runtimeReview = verifyTrustExport(runtimeReport, 'trust-runtime-report', verificationScope(verification));
   assert.ok(runtimeReview.heartbeatCoverage.some(row => row.source === 'edge-listener' && row.status === 'receipt-verified'));
-  assert.equal(runtimeReview.sourceCoverage.find(row => row.source === 'edge-listener').collectionIssues[0].reason, 'grail-access-denied');
+  assert.equal(runtimeReview.sourceCoverage.find(row => row.source === 'edge-listener').collectionIssues[0].reason, 'grail-authentication-unavailable');
   const resumedTelemetry = signTelemetry({ ...signedTelemetry, observedAt: new Date().toISOString(),
     batchSha256: hash('fixture restored heartbeat'), events: [] }, telemetryObserver.privateKey);
   assert.equal((await send('collector', 'telemetry', resumedTelemetry)).status, 200);

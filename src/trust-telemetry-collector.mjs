@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { grailCollectionIssue, queryGrail } from './trust-discovery.mjs';
+import { grailCollectionIssue, grailLogCredential, queryGrail } from './trust-discovery.mjs';
 import { signTelemetry } from './trust-telemetry.mjs';
 
 const maximum = 250;
@@ -59,9 +59,15 @@ export function telemetryBatch(binding, input, format, observedAt, sourceCoverag
 
 export async function readTelemetrySource(config, { fetcher = fetch, env = process.env } = {}) {
   if (config.type === 'grail') {
-    requireShape(config, ['type', 'origin', 'query', 'tokenEnv', 'format']);
+    requireShape(config, ['type', 'origin', 'query', Object.hasOwn(config, 'oauth') ? 'oauth' : 'tokenEnv', 'format']);
+    let credential;
     try {
-      const rows = await queryGrail(config, config.query, token(config.tokenEnv, env), fetcher);
+      credential = await grailLogCredential(config, fetcher, env);
+    } catch {
+      return { rows: [], coverage: 'unavailable', coverageReason: 'grail-authentication-unavailable' };
+    }
+    try {
+      const rows = await queryGrail(config, config.query, credential, fetcher);
       // A projection returning the limit cannot certify that its result was complete.
       return rows.length < maximum ? { rows, coverage: 'complete' } : { rows, coverage: 'partial', coverageReason: 'record-limit' };
     } catch (error) {
