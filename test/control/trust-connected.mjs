@@ -2157,6 +2157,15 @@ try {
     coordinator.privateKey);
   assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
     recovery: discardedAction } }, verifying), /Recovery omitted a signed pending incident response action/);
+  const earlierResponse = openSignedEnvelope(automatedBundle.evidence.pendingIncident, 'trust-incident', [verifying.coordinator]).payload;
+  const completedResponse = openSignedEnvelope(automatedBundle.evidence.recovery, 'trust-incident', [verifying.coordinator]).payload;
+  const handoffAcceptance = completedResponse.deliveries.find(item => item.kind === 'trust-incident-reassigned');
+  assert.ok(earlierResponse.deliveries.find(item => item.id === handoffAcceptance.id)?.acceptedDestinations.length);
+  delete handoffAcceptance.acceptedDestinations;
+  const discardedAcceptance = seal(completedResponse, coordinator.privateKey);
+  assert.equal(verifyTrustExport(discardedAcceptance, 'trust-incident', verifying).recoveryVerified, true);
+  assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
+    recovery: discardedAcceptance } }, verifying), /Recovery omitted a signed pending destination acceptance/);
   assert.equal(automatedReview.cbomCoverage.workflowHealthBound, true);
   const automatedBundleFile = files('captured-pilot-bundle.json', automatedBundle);
   const automatedReviewArgs = ['src/trust-pilot-review.mjs', 'verify-bundle', automatedBundleFile, pilotVerification,

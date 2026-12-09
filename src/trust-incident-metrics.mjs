@@ -162,6 +162,13 @@ export function verifyRetainedIncidentResponse(pending, recovered) {
     assert.deepEqual(noticeIdentities(recovered).slice(0, pendingNotices.length), pendingNotices,
       'Recovery changed the signed pending incident notices');
   }
+  const acceptances = new Map((recovered.deliveries ?? []).map(delivery =>
+    [delivery.id, new Set((delivery.acceptedDestinations ?? []).map(hash))]));
+  for (const delivery of pending.deliveries ?? []) {
+    const retained = acceptances.get(delivery.id);
+    assert.ok((delivery.acceptedDestinations ?? []).every(receipt => retained?.has(hash(receipt))),
+      'Recovery omitted a signed pending destination acceptance');
+  }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
