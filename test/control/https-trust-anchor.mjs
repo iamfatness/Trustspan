@@ -281,8 +281,8 @@ async function generate(revision) {
     acknowledge(live);
     const now = Date.now();
     const health = trust.healthReport(targetId, workflow, now);
-    const { bom } = inventoryCbom(trust, topology, targetId, now, undefined, [], false, { workflowId: workflow });
-    const inventory = signCbom(bom, scope, undefined, undefined, { workflowHealthSha256: hash(health) });
+    const { bom, mtlsReceipts } = inventoryCbom(trust, topology, targetId, now, undefined, [], true, { workflowId: workflow });
+    const inventory = signCbom(bom, scope, mtlsReceipts, undefined, { workflowHealthSha256: hash(health) });
     const { payload: invalid } = openSignedEnvelope(liveDocument, 'workflow-check', [observerKey]);
     invalid.trust = 'disallowed';
     assert.throws(() => trust.observe(targetId, workflow, seal(invalid, observer.privateKey), now), /accepted HTTPS observation/);
@@ -292,7 +292,7 @@ async function generate(revision) {
     assert.throws(() => verify(seal(changedImpact, scope.privateKey), 'trust-impact', scope), /strictly equal/);
     const mismatched = structuredClone(bom);
     mismatched.services[0].properties.find(item => item.name === 'trustspan:tls-trust-anchor').value = 'urn:wrong';
-    assert.throws(() => verifyCbomCoverage(signCbom(mismatched, scope), health, scope), /trust anchor differs from signed health/);
+    assert.throws(() => verifyCbomCoverage(signCbom(mismatched, scope, mtlsReceipts), health, scope), /trust anchor differs from signed health/);
     const caImpact = study(successor.sha256, 'rotate', now);
     const changedGraph = opened(caImpact.evidence, 'trust-graph-impact', scope);
     const caEdge = changedGraph.graph.edges.find(edge => edge.to === changedGraph.result.subject.id && edge.relation === 'trusts');

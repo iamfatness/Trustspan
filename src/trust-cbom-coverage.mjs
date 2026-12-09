@@ -76,7 +76,7 @@ function verifyCredentialCoverage({ scope, rule, decisions, millis, freshnessSec
   return projection.decisions;
 }
 
-function verifyMtlsCoverage({ rules, receipts, properties, uses, components, serverCertificate, snapshot, scope, at }) {
+function verifyMtlsCoverage({ rules, receipts, properties, uses, components, tlsCertificateRefs, snapshot, scope, at }) {
   const values = name => properties.filter(item => item.name === 'trustspan:' + name).map(item => item.value);
   const sources = values('mtls-source');
   if (!receipts) return rules.length || properties.some(item => item.name.startsWith('trustspan:mtls-'))
@@ -86,7 +86,7 @@ function verifyMtlsCoverage({ rules, receipts, properties, uses, components, ser
   assert.deepEqual(coverage.map(record => record.source).sort(), [...sources].sort(), 'CBOM mTLS source coverage differs from the included sources');
 
   const observations = [];
-  const certificateRefs = new Set(serverCertificate ? [cbomReference(snapshot.targetSha256, 'certificate', serverCertificate)] : []);
+  const certificateRefs = new Set(tlsCertificateRefs);
   const certificateRef = fingerprint => {
     const ref = cbomReference(snapshot.targetSha256, 'certificate', fingerprint);
     const component = components.get(ref);
@@ -213,21 +213,9 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     const tlsCoverage = transport ? 'observed' : ssh ? 'not-applicable' : 'unknown';
     assert.equal(property('tls-coverage'), tlsCoverage, 'CBOM TLS coverage differs from signed health');
     const uses = dependencies.get(pathRef) ?? [];
-    const rules = (snapshot.requiredTelemetry ?? []).filter(rule =>
-      rule.profile === 'tls' && rule.path === binding.path && rule.vantage === (check.vantage ?? null));
-    const receipts = mtlsReceipts === undefined ? null : receiptsByPath.get(pathRef) ?? new Map();
-    if (receipts) assert.ok([...receipts.keys()].every(source => rules.some(rule => rule.source === source)), 'CBOM mTLS source is unenrolled');
-    const mtls = verifyMtlsCoverage({ rules, receipts, properties: service.properties, uses, components,
-      serverCertificate: transport ? check.identitySha256 : null, snapshot, scope, at });
-    const sshCoverage = verifySshCoverage({ scope: targetSha256, endpoint: ssh ? endpoint : null,
-      observation: sameObservation ? check.ssh : null, observedAt: check.observedAt, properties: service.properties, used: uses, components });
-    const verifiers = verifyCredentialCoverage({ scope: targetSha256, rule: snapshot.requiredDecisions?.[binding.path],
-      decisions: check.decisions, millis, freshnessSeconds, currentProbe: sameObservation, properties: service.properties, used: uses, components,
-      tokenSignatures });
-    const tlsUses = uses.filter(reference => reference.startsWith('urn:trustspan:tls:') ||
-      components.get(reference)?.cryptoProperties?.protocolProperties?.type === 'tls');
     const anchorSha256 = transport?.trustAnchorSha256;
     const anchorRef = anchorSha256 && ref('certificate', anchorSha256);
+    const certificateRef = transport && ref('certificate', check.identitySha256);
     assert.deepEqual(service.properties.filter(item => item.name === 'trustspan:tls-trust-anchor').map(item => item.value),
       anchorRef ? [anchorRef] : [], 'CBOM trust anchor differs from signed health');
     if (anchorRef) {
@@ -236,10 +224,22 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
         anchor.hashes?.some(item => item.alg === 'SHA-256' && item.content === anchorSha256),
       'CBOM path is missing the signed TLS trust anchor');
     }
+    const rules = (snapshot.requiredTelemetry ?? []).filter(rule =>
+      rule.profile === 'tls' && rule.path === binding.path && rule.vantage === (check.vantage ?? null));
+    const receipts = mtlsReceipts === undefined ? null : receiptsByPath.get(pathRef) ?? new Map();
+    if (receipts) assert.ok([...receipts.keys()].every(source => rules.some(rule => rule.source === source)), 'CBOM mTLS source is unenrolled');
+    const mtls = verifyMtlsCoverage({ rules, receipts, properties: service.properties, uses, components,
+      tlsCertificateRefs: [certificateRef, anchorRef].filter(Boolean), snapshot, scope, at });
+    const sshCoverage = verifySshCoverage({ scope: targetSha256, endpoint: ssh ? endpoint : null,
+      observation: sameObservation ? check.ssh : null, observedAt: check.observedAt, properties: service.properties, used: uses, components });
+    const verifiers = verifyCredentialCoverage({ scope: targetSha256, rule: snapshot.requiredDecisions?.[binding.path],
+      decisions: check.decisions, millis, freshnessSeconds, currentProbe: sameObservation, properties: service.properties, used: uses, components,
+      tokenSignatures });
+    const tlsUses = uses.filter(reference => reference.startsWith('urn:trustspan:tls:') ||
+      components.get(reference)?.cryptoProperties?.protocolProperties?.type === 'tls');
     if (transport) {
       assert.equal(property('source'), 'signed-live-client-check', 'CBOM TLS source does not identify the signed probe');
       assert.equal(property('observed-at'), check.observedAt, 'CBOM TLS timestamp differs from signed health');
-      const certificateRef = ref('certificate', check.identitySha256);
       const { signature, tls, assets } = cbomTlsComponents(targetSha256, transport);
       const expectedRefs = [certificateRef, ...assets.map(asset => asset['bom-ref'])];
       assert.ok(expectedRefs.every(reference => uses.includes(reference) && components.has(reference)),
