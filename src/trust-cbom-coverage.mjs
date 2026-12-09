@@ -4,8 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, requireShape } from './release-state.mjs';
-import { cbomReference, cbomSshComponents, cbomTlsComponents, cbomVerifierComponents, cbomWorkflowReference, cbomWorkflowScope,
-  isSshHostKeyRef, workflowCbomEvidenceKind } from './trust-cbom.mjs';
+import { cbomDelegatedIdentity, cbomReference, cbomSshComponents, cbomTlsComponents, cbomVerifierComponents, cbomWorkflowReference,
+  cbomWorkflowScope, delegatedIdentityProfile, delegatedIdentityProperty, isSshHostKeyRef, workflowCbomEvidenceKind } from './trust-cbom.mjs';
 import { evaluateDecision } from './trust-decisions.mjs';
 import { sshOperation } from './trust-ssh.mjs';
 import { verifyCbomPeerBatches } from './trust-telemetry.mjs';
@@ -195,6 +195,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     }
   }
   const tokenSignatures = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === 'token-signature');
+  const delegatedIdentities = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === delegatedIdentityProfile);
   const pairs = snapshot.paths.flatMap(item => pathChecks(item).map(check => {
     const binding = { workflow: snapshot.workflow, path: item.path.id, ...(check.vantage && { vantage: check.vantage }) };
     const pathRef = ref('path', binding);
@@ -232,9 +233,16 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
       tlsCertificateRefs: [certificateRef, anchorRef].filter(Boolean), snapshot, scope, at });
     const sshCoverage = verifySshCoverage({ scope: targetSha256, endpoint: ssh ? endpoint : null,
       observation: sameObservation ? check.ssh : null, observedAt: check.observedAt, properties: service.properties, used: uses, components });
-    const verifiers = verifyCredentialCoverage({ scope: targetSha256, rule: snapshot.requiredDecisions?.[binding.path],
+    const decisionRule = snapshot.requiredDecisions?.[binding.path];
+    const verifiers = verifyCredentialCoverage({ scope: targetSha256, rule: decisionRule,
       decisions: check.decisions, millis, freshnessSeconds, currentProbe: sameObservation, properties: service.properties, used: uses, components,
       tokenSignatures });
+    const decision = check.decisions?.find(record => record.purpose === 'operation');
+    const delegatedIdentity = delegatedIdentities && cbomDelegatedIdentity(targetSha256, decisionRule, decision && {
+      ...decision, status: evaluateDecision(decisionRule, decision.decision, millis, freshnessSeconds),
+    }, sameObservation && check.trust === 'accepted');
+    assert.deepEqual(service.properties.filter(item => item.name === delegatedIdentityProperty).map(item => JSON.parse(item.value)),
+      delegatedIdentity ? [delegatedIdentity] : [], 'CBOM delegated identity differs from the signed enrollment or receipt');
     const tlsUses = uses.filter(reference => reference.startsWith('urn:trustspan:tls:') ||
       components.get(reference)?.cryptoProperties?.protocolProperties?.type === 'tls');
     if (transport) {
@@ -264,6 +272,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
       ...(mtls && { mtls }),
       ...(sshCoverage && { ssh: sshCoverage }),
       ...(verifiers.length && { verifiers }),
+      ...(delegatedIdentity && { delegatedIdentity }),
       ...(transport && { observedAt: check.observedAt, certificateSha256: check.identitySha256, transport }) };
   }));
   if (workflowScope !== undefined) assert.equal(services.size, pairs.length, 'Workflow CBOM includes services outside signed health');
@@ -292,14 +301,18 @@ export function verifyWorkflowCbomEvidence(bundle, scope, now = Date.now(), arti
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const [inventory, health, verification, artifactRelease, ...extra] = process.argv.slice(2);
+    const args = process.argv.slice(2);
+    const strict = args.includes('--require-delegated-identities');
+    const [inventory, health, verification, artifactRelease, ...extra] = args.filter(arg => arg !== '--require-delegated-identities');
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     assert.ok(inventory && health && verification && !extra.length,
-      'Usage: node src/trust-cbom-coverage.mjs [cbom.json workflow-health.json | --bundle workflow-cbom-evidence.json] verification.json [artifact-release.json]');
+      'Usage: node src/trust-cbom-coverage.mjs [cbom.json workflow-health.json | --bundle workflow-cbom-evidence.json] verification.json ' +
+      '[artifact-release.json] [--require-delegated-identities]');
     const scope = verificationScope(read(verification));
     const release = artifactRelease ? read(artifactRelease) : undefined;
     const review = inventory === '--bundle' ? verifyWorkflowCbomEvidence(read(health), scope, Date.now(), release) :
       verifyCbomCoverage(read(inventory), read(health), scope, Date.now(), release);
+    if (strict) assert.ok(review.pairs.some(pair => pair.delegatedIdentity), 'Missing signed delegated identity inventory');
     console.log(JSON.stringify(review));
   } catch (error) {
     console.error(error.message.split('\n')[0]);

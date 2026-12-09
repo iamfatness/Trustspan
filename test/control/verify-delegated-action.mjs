@@ -5,7 +5,7 @@ import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { cbomReference } from '../../src/trust-cbom.mjs';
-import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
+import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { delegatedVerifierRef } from '../../src/trust-graph.mjs';
 import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -193,18 +193,53 @@ export function verifyDelegatedAction(report, expectedSource, requireReceipts = 
     }
     identityImpactVerified = true;
   }
+  let identityInventoryVerified;
+  if (report.identityCbom) {
+    assert.ok(hasScopeEvidence, 'Delegated identity inventory requires the signed scope checkpoint');
+    requireShape(report.identityCbom, ['outOfScope', 'recovered']);
+    const outside = signed(report.outOfScopeAcceptance, 'workflow-health');
+    const actorRef = cbomReference(scope.selected.targetSha256, 'delegated-agent', manifest.actorSha256);
+    const principalRef = cbomReference(scope.selected.targetSha256, 'represented-principal', manifest.principalSha256);
+    for (const [name, checkpoint, expectedCoverage, expectedStatus] of [
+      ['outOfScope', outside, 'unknown', 'policy-violation'], ['recovered', final, 'observed', 'accepted'],
+    ]) {
+      const bundle = report.identityCbom[name];
+      const review = verifyWorkflowCbomEvidence(bundle, scope);
+      assert.equal(review.workflow, manifest.workflow);
+      assert.equal(review.workflowRevision, manifest.version);
+      assert.equal(review.policy, manifest.policy);
+      const pair = review.pairs.find(item => item.path === manifest.affected);
+      const identity = pair.delegatedIdentity;
+      const path = check(checkpoint, manifest.affected);
+      const operation = path.decisions.find(item => item.purpose === 'operation');
+      assert.equal(identity.coverage, expectedCoverage);
+      assert.equal(identity.actorRef, actorRef);
+      assert.equal(identity.principalRef, principalRef);
+      assert.equal(identity.source, operation.decision.source);
+      assert.equal(identity.presented.receiptSha256, hash(operation.evidence));
+      assert.equal(identity.presented.actorRef, actorRef);
+      assert.equal(identity.presented.principalRef, cbomReference(scope.selected.targetSha256, 'represented-principal', operation.decision.principalSha256));
+      assert.equal(identity.presented.status, expectedStatus);
+      assert.equal(pair.verifiers.find(item => item.purpose === 'operation').runtimeUse, expectedCoverage === 'observed');
+      assert.equal(review.pairs.find(item => item.path === manifest.control).delegatedIdentity?.coverage, 'observed');
+    }
+    identityInventoryVerified = true;
+  }
   return { workflow: manifest.workflow, controlStayedHealthy: true, retiredGrantRejected: true, recoveryVerified: true,
     ...(hasScopeEvidence && { delegatedScopeVerified: true }),
     ...(identityImpactVerified && { identityImpactVerified }),
+    ...(identityInventoryVerified && { identityInventoryVerified }),
     ...(credentialTransitionVerified && { credentialTransitionVerified }),
     ...(credentialInventoryVerified && { credentialInventoryVerified }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [report, source, ...flags] = process.argv.slice(2);
-  assert.ok(report && flags.every(flag => ['--require-verifier-receipts', '--require-delegated-scope', '--require-identity-impact'].includes(flag)),
+  assert.ok(report && flags.every(flag => ['--require-verifier-receipts', '--require-delegated-scope', '--require-identity-impact', '--require-delegated-cbom'].includes(flag)),
     'Usage: node test/control/verify-delegated-action.mjs report.json [source-commit] [--require-verifier-receipts] ' +
-      '[--require-delegated-scope] [--require-identity-impact]');
-  console.log(JSON.stringify(verifyDelegatedAction(JSON.parse(readFileSync(report, 'utf8')), source,
+      '[--require-delegated-scope] [--require-identity-impact] [--require-delegated-cbom]');
+  const packet = JSON.parse(readFileSync(report, 'utf8'));
+  if (flags.includes('--require-delegated-cbom')) assert.ok(packet.identityCbom, 'Missing bound delegated identity CBOM');
+  console.log(JSON.stringify(verifyDelegatedAction(packet, source,
     flags.includes('--require-verifier-receipts'), flags.includes('--require-delegated-scope'), flags.includes('--require-identity-impact'))));
 }

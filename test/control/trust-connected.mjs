@@ -1182,6 +1182,14 @@ try {
     return (await response.json()).evidence;
   };
   const principalWhileUnverified = await identityImpact('service-account', delegation.principalSha256);
+  const delegatedCbom = async () => {
+    const response = await setup('cbom?format=evidence&workflow=checkout', 'operator');
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const unverifiedIdentityCbom = await delegatedCbom();
+  const unverifiedInventory = verifyWorkflowCbomEvidence(unverifiedIdentityCbom, verifying);
+  assert.equal(unverifiedInventory.pairs.find(row => row.path === payments.id).delegatedIdentity.coverage, 'unknown');
   await delay(5);
   const successorGrant = seal({ ...checkoutGrant, credentialSha256: hash('fixture-successor-grant') }, grantIssuer.privateKey);
   const restoredAction = await delegate(successorGrant);
@@ -1200,6 +1208,9 @@ try {
   assert.equal(verifyTrustExport(delegationIncident, 'trust-incident', verifying).recoveryVerified, true);
   const recoveredPrincipal = await identityImpact('service-account', delegation.principalSha256);
   const recoveredAgent = await identityImpact('workload', delegation.actorSha256);
+  const recoveredIdentityCbom = await delegatedCbom();
+  const recoveredInventory = verifyWorkflowCbomEvidence(recoveredIdentityCbom, verifying);
+  assert.equal(recoveredInventory.pairs.find(row => row.path === payments.id).delegatedIdentity.coverage, 'observed');
   const grantImpact = await impact('credential', restoredAction.events[0].credentialSha256);
   assert.equal(verifyTrustExport(grantImpact.evidence, 'trust-impact', verifying).observed, 1);
   const retiredImpact = await impact('credential', retiredGrantDigest);
@@ -1267,6 +1278,7 @@ try {
       baseline: delegationBaseline, denied: delegationDenied, outOfScopeAcceptance: delegationOutOfScope,
       awaitingRetiredCheck: delegationAwaitingRetiredCheck,
       identityImpact: { principalWhileUnverified, recoveredPrincipal, recoveredAgent },
+      identityCbom: { outOfScope: unverifiedIdentityCbom, recovered: recoveredIdentityCbom },
       recovered: delegationIncident, credentialImpact: grantImpact.evidence, retiredImpact: retiredImpact.evidence, transition: transition.evidence,
       transitionWorkflowHealth,
       credentialCbom, credentialCbomHealth,

@@ -12,6 +12,8 @@ const property = (name, value) => ({ name: 'trustspan:' + name, value: String(va
 const conclusiveVerifier = new Set(['accepted', 'denied', 'rejected', 'policy-violation']);
 const workflowScopeProperty = 'trustspan:workflow-scope';
 const declaredAssetsProperty = 'trustspan:workflow-declared-assets';
+export const delegatedIdentityProfile = 'delegated-identity';
+export const delegatedIdentityProperty = 'trustspan:' + delegatedIdentityProfile;
 const asset = (name, reference, cryptoProperties, properties = []) =>
   ({ type: 'cryptographic-asset', name, 'bom-ref': reference, cryptoProperties, ...(properties.length && { properties }) });
 export const cbomReference = (scope, kind, value) => 'urn:trustspan:' + kind + ':' + hash({ scope, value });
@@ -140,6 +142,18 @@ export function cbomVerifierComponents(scope, verifiers, currentProbe, tokenSign
   return { properties, assets, uses, algorithmUses, decisions };
 }
 
+export function cbomDelegatedIdentity(scope, rule, record, currentProbe) {
+  if (rule?.profile !== 'delegated-action' || !rule.actorSha256) return null;
+  const references = identity => ({
+    actorRef: cbomReference(scope, 'delegated-agent', identity.actorSha256),
+    principalRef: cbomReference(scope, 'represented-principal', identity.principalSha256),
+  });
+  const receipt = currentProbe && record?.decision && record.evidence && conclusiveVerifier.has(record.status) ?
+    { ...references(record.decision), status: record.status, observedAt: record.decision.observedAt, receiptSha256: hash(record.evidence) } : null;
+  return { ...references(rule), source: rule.source, coverage: receipt?.status === 'accepted' ? 'observed' : 'unknown',
+    ...(receipt && { presented: receipt }) };
+}
+
 export function inventoryCbom(trust, topology, target, now = Date.now(), artifactInventory = { releases: [], truncated: false },
   managedKeys = [], includePeerReceipts = false, { workflowId = null } = {}) {
   const scope = trust.scope(target).selected.targetSha256;
@@ -235,7 +249,10 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         userTrust: fresh ? (check.ssh?.userTrust ?? 'unverified') : 'unverified',
         ...(fresh && check.ssh && { hostKey: check.ssh.hostKey, hostCertificate: check.ssh.hostCertificate, userCertificate: check.ssh.userCertificate }),
       } : null;
-      const federated = workflow.decisions?.[check.path.id]?.profile === 'federated-session';
+      const decisionRule = workflow.decisions?.[check.path.id];
+      const federated = decisionRule?.profile === 'federated-session';
+      const delegatedIdentity = cbomDelegatedIdentity(scope, decisionRule, check.decisions?.find(record => record.purpose === 'operation'),
+        fresh && check.evidence && check.trust === 'accepted');
       const verifiers = (check.decisions ?? []).map(({ decision, purpose, status, observedAt, evidence }) => ({ purpose, status, observedAt,
         ...(decision && { profile: decision.profile, credential: decision.credentialSha256, artifact: decision.artifactSha256 ?? null }),
         ...(decision?.tokenSignatureAlgorithm && evidence && { tokenSignatureAlgorithm: decision.tokenSignatureAlgorithm, receiptSha256: hash(evidence) }),
@@ -245,6 +262,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         rule.path === check.path.id && rule.vantage === (check.vantage ?? null)).flatMap(row => consumerBundles(row, bundleContext));
       const row = { workflow: workflow.name, from: check.path.from.name, to: check.path.to.name,
         status: check.status, observedAt: check.observedAt, transport, verifiers, ...(ssh && { ssh }),
+        ...(delegatedIdentity && { delegatedIdentity }),
         ...(peerEvidence.length && { peerEvidence: peerEvidence.map(({ batches, ...source }) => source) }),
         ...(bundles.length && { bundles }),
         ...(check.vantage && { vantage: check.vantage }) };
@@ -259,6 +277,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         property('freshness-seconds', workflow.maxAgeSeconds),
         property('path-status', check.status),
         property('tls-coverage', transport ? 'observed' : ssh ? 'not-applicable' : 'unknown'),
+        ...(delegatedIdentity ? [property(delegatedIdentityProfile, JSON.stringify(delegatedIdentity))] : []),
       ] };
       services.push(app);
       if (ssh) {
@@ -393,6 +412,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       property('profile', 'tls-x509'), property('profile', 'signed-verifier'), property('profile', 'signed-artifact-release'), property('target', scope),
       ...(scoped ? [{ name: workflowScopeProperty, value: workflowScope }] : []),
       ...(tokenSignatures ? [property('profile', 'token-signature')] : []),
+      ...(rows.some(row => row.delegatedIdentity) ? [property('profile', delegatedIdentityProfile)] : []),
       ...(coverage.sshRequired ? [property('profile', 'ssh-access'), property('ssh-required-paths', coverage.sshRequired),
         property('ssh-host-verified', coverage.sshHostVerified), property('ssh-user-verified', coverage.sshUserVerified)] : []),
       property('runtime-covered-paths', covered), property('required-paths', rows.length),
@@ -442,6 +462,11 @@ export function verifyCbom(payload, scope) {
       'Workflow CBOM contains assets outside its declared services');
   }
   assert.equal(metadata.get('trustspan:required-paths'), String(bom.services.length));
+  const delegationProfiles = bom.metadata.properties.filter(item => item.name === 'trustspan:profile' && item.value === delegatedIdentityProfile);
+  const identityCounts = bom.services.map(service => service.properties.filter(item => item.name === delegatedIdentityProperty).length);
+  assert.ok(identityCounts.every(count => count <= 1), 'Duplicate CBOM delegated identity on a workflow path');
+  assert.equal(delegationProfiles.length, identityCounts.some(count => count > 0) ? 1 : 0,
+    'CBOM delegated identity profile differs from the included paths');
   const states = bom.services.map(service => service.properties.find(item => item.name === 'trustspan:tls-coverage')?.value);
   assert.ok(states.every(state => ['observed', 'unknown', 'not-applicable'].includes(state)), 'Missing TLS coverage classification');
   const covered = states.filter(state => state === 'observed').length;

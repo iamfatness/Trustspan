@@ -166,13 +166,13 @@ Current candidate builds use `--require-coordinator-build` when verifying the pa
 
 When the packet includes `partnerConsumerImpact`, the same command verifies the signed reverse query against the observed partner certificate and the post-recovery CBOM coverage. The result includes `certificateImpactVerified: true` alongside the fixture classification. The `--require-control-outcome` check also verifies the signed control application result at the CBOM checkpoint and reports `postRecoveryControlVerified: true`. The [pilot operating guide](trust-operations.md#verify-the-partner-order-pilot-offline) shows how to capture and review the corresponding evidence on an enrolled partner workflow.
 
-The same connected fixture generation also records `delegated-agent-action.json`. An independent runner reproduces the authorized action, revocation, unaffected authorized control, and recovery from the extracted CLI. The fixture uses a local HTTPS verifier and application outcome signer. It also shows the incident staying open when the verifier accepts a grant for a different customer and the application records a passing outcome. Signed reverse queries track the approved principal as Unknown on the affected path and verify the enrolled agent and principal against the recovered path and owner. [Delegated action enrollment](trust-operations.md#require-a-signed-verifier-decision) · [TO-15 cohort review](trust-operations.md#measure-cryptographic-transitions)
+The same connected fixture generation also records `delegated-agent-action.json`. An independent runner reproduces the authorized action, revocation, unaffected authorized control, and recovery from the extracted CLI. The fixture uses a local HTTPS verifier and application outcome signer. It also shows the incident staying open when the verifier accepts a grant for a different customer and the application records a passing outcome. Signed reverse queries and bound CBOM packets record the approved principal as Unknown on the affected path and verify the enrolled agent and principal against the recovered path and owner. The mismatched presentation stays in the CBOM as signed evidence without creating a runtime credential dependency on the affected path. [Scoped CBOM review](trust-operations.md#export-the-cryptographic-inventory) · [Delegated action enrollment](trust-operations.md#require-a-signed-verifier-decision) · [TO-15 cohort review](trust-operations.md#measure-cryptographic-transitions)
 
 ```sh
-node test/control/verify-delegated-action.mjs /path/to/delegated-agent-action.json "$(cat /path/to/SOURCE_COMMIT)" --require-verifier-receipts --require-delegated-scope --require-identity-impact
+node test/control/verify-delegated-action.mjs /path/to/delegated-agent-action.json "$(cat /path/to/SOURCE_COMMIT)" --require-verifier-receipts --require-delegated-scope --require-identity-impact --require-delegated-cbom
 ```
 
-Omit `--require-identity-impact` for archived packets without signed identity queries. Omit `--require-delegated-scope` for packets captured before identity pinning was available.
+Use `--require-delegated-cbom` for captures with the bound identity inventory. Earlier packets may support `--require-identity-impact` or `--require-delegated-scope` according to their included evidence.
 
 ## Verify coordinator upgrade persistence
 
