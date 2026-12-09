@@ -194,7 +194,8 @@ async function gateway(target) {
   const proposalRoute = '/' + id;
   assert.equal(candidate.status, 'awaiting-approval', target + ' corrected preview: ' + candidate.verdict + ' at ' + candidate.finding);
   const other = target === 'stage-east' ? 'stage-west' : 'stage-east';
-  await request(other, 'reviewer', proposalRoute, undefined, undefined, 403);
+  const hidden = await request(other, 'reviewer', proposalRoute, undefined, undefined, 404);
+  assert.equal(hidden.error, 'Unknown release');
   assert.equal((await approve(target, id)).status, 'approved');
 
   const count = (app, commit) => (app.status?.history ?? []).filter(row => row.revision === commit).length;

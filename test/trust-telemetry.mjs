@@ -400,9 +400,12 @@ substituted.input.revision = substituted.graph.revision = hash(projection);
 substituted.result = traverseGraph(substituted.graph, substituted.input);
 assert.throws(() => verifyTrustExport(seal(substituted, coordinator.privateKey), 'trust-graph-impact', scope), /mTLS issuer edge has a different client/);
 
+let tlsEventWindowEnd = 0;
 if (process.argv.includes('--envoy')) {
   const { version, image, accepted, rejected } = await runEnvoyMtls();
   const now = Date.now();
+  const { windowSeconds } = rules.find(rule => rule.profile === 'tls');
+  tlsEventWindowEnd = now - start + windowSeconds * 1000;
   const observed = telemetryBatch(config('tls'), [accepted, rejected].map(row => ({
     ...row, id: hash({ fixture: 'envoy-mtls', startedAt: row.at, connectionId: row.id }),
   })), 'envoy-mtls', new Date(now).toISOString());
@@ -488,9 +491,11 @@ const truncated = trust.runtimeReport(target, workflow.id, start + 130_031, { in
 assert.equal(truncated.sources.find(row => row.rule.source === 'webhook-east').counts.passed, 21);
 assert.deepEqual(verifyTrustExport(truncated.evidence, 'trust-runtime-report', scope, new Map(), start + 130_031)
   .windowCoverage.find(row => row.source === 'webhook-east'), { source: 'webhook-east', status: 'truncated' });
-for (let offset = 130_033; offset <= 130_162; offset++) ingest('tls', [], offset);
-const capped = trust.runtimeReport(target, workflow.id, start + 130_163, { includeWindowReceipts: true });
-const verifiedCapped = verifyTrustExport(capped.evidence, 'trust-runtime-report', scope, new Map(), start + 130_163);
+const firstEmptyTlsBatch = Math.max(130_033, tlsEventWindowEnd + 1);
+for (let offset = firstEmptyTlsBatch; offset < firstEmptyTlsBatch + 130; offset++) ingest('tls', [], offset);
+const cappedAt = start + firstEmptyTlsBatch + 130;
+const capped = trust.runtimeReport(target, workflow.id, cappedAt, { includeWindowReceipts: true });
+const verifiedCapped = verifyTrustExport(capped.evidence, 'trust-runtime-report', scope, new Map(), cappedAt);
 assert.deepEqual(verifiedCapped.heartbeatCoverage.find(row => row.source === 'tls-east'), { source: 'tls-east', status: 'truncated' });
 assert.deepEqual(verifiedCapped.windowCoverage.find(row => row.source === 'tls-east'), { source: 'tls-east', status: 'no-receipts' });
 if (process.env.TRUSTSPAN_RUNTIME_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_RUNTIME_EVIDENCE, JSON.stringify({
