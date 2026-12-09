@@ -430,11 +430,18 @@ try {
     const empty = transitionReport(trust, target, { workflow: workflow.id, purpose: transitionPayload.purpose, lane: 'live',
       policy: null, from: new Date(at + 1).toISOString(), to: new Date(later).toISOString(),
       selections: transitionPayload.selections, includeReceipts: true }, later).evidence;
+    const laterHealth = report(later);
+    assert.equal(verifyTransitionCoverage(empty, laterHealth, scope, later).totals.attempts, 0);
     const emptyPayload = openSignedEnvelope(empty, 'trust-transition', [scope.coordinator]).payload;
+    const missingPin = structuredClone(emptyPayload);
+    delete missingPin.cohorts[0].ldapsEndpoint;
+    const missingEndpoint = seal(missingPin, scope.privateKey);
+    assert.equal(verifyTrustExport(missingEndpoint, 'trust-transition', scope, new Map(), later).totals.attempts, 0);
+    assert.throws(() => verifyTransitionCoverage(missingEndpoint, laterHealth, scope, later), /LDAPS endpoint differs from the signed workflow/);
     emptyPayload.cohorts[0].ldapsEndpoint.port = wrongPort;
     const changedEndpoint = seal(emptyPayload, scope.privateKey);
     verifyTrustExport(changedEndpoint, 'trust-transition', scope);
-    assert.throws(() => verifyTransitionCoverage(changedEndpoint, report(later), scope, later), /LDAPS endpoint differs from the signed workflow/);
+    assert.throws(() => verifyTransitionCoverage(changedEndpoint, laterHealth, scope, later), /LDAPS endpoint differs from the signed workflow/);
     directoryName = hostA;
     assert.equal((await observe('west')).operation, 'passed');
     const recovered = report();

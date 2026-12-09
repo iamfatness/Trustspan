@@ -21,6 +21,7 @@ import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
 import { transitionReport } from '../../src/trust-transitions.mjs';
+import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const fixtureKind = 'https-trust-anchor-fixture';
@@ -83,7 +84,7 @@ function review({ verification, evidence }, revision) {
   assert.equal(match.owner.id, 'order-support');
   assert.deepEqual(match.httpsLocation.endpoint, packet.endpoint);
   const transition = opened(packet.transition, 'trust-transition', scope);
-  verify(packet.transition, 'trust-transition', scope);
+  verifyTransitionCoverage(packet.transition, health, scope);
   assert.deepEqual(transition.cohorts[0].httpsEndpoint, packet.endpoint);
   const cbom = verifyCbomCoverage(inventory, health, scope);
   assert.equal(cbom.pairs[0].certificateSha256, serverCertificate);
@@ -380,6 +381,34 @@ async function generate(revision) {
     const changedTransition = opened(transition, 'trust-transition', scope);
     changedTransition.cohorts[0].httpsEndpoint.requestTargetSha256 = hash('other transition path');
     assert.throws(() => verify(seal(changedTransition, scope.privateKey), 'trust-transition', scope), /enrolled HTTPS endpoint and request target/);
+    const otherEndpointTransition = opened(transition, 'trust-transition', scope);
+    const otherEndpoint = { ...endpoint, requestTargetSha256: hash('another order endpoint') };
+    const otherCohort = otherEndpointTransition.cohorts[0];
+    otherCohort.httpsEndpoint = otherEndpoint;
+    for (const sample of otherCohort.samples) {
+      const receipts = otherEndpointTransition.probeReceipts;
+      const original = receipts[sample.observationSha256];
+      delete receipts[sample.observationSha256];
+      const { payload } = openSignedEnvelope(original, 'workflow-check', [observerKey]);
+      const receipt = seal({ ...payload, endpoint: otherEndpoint }, observer.privateKey);
+      sample.observationSha256 = hash(receipt);
+      receipts[sample.observationSha256] = receipt;
+    }
+    const otherReport = seal(otherEndpointTransition, scope.privateKey);
+    assert.equal(verify(otherReport, 'trust-transition', scope).probeReceiptsVerified, otherCohort.samples.length);
+    assert.throws(() => verifyTransitionCoverage(otherReport, health, scope), /HTTPS endpoint differs from the signed workflow/);
+    const later = now + 2;
+    const empty = transitionReport(trust, targetId, { workflow, purpose: 'tls-key-establishment', lane: 'live', policy: null,
+      from: new Date(now + 1).toISOString(), to: new Date(later).toISOString(),
+      selections: otherEndpointTransition.selections, includeReceipts: true }, later).evidence;
+    const emptyPayload = opened(empty, 'trust-transition', scope);
+    const laterHealth = trust.healthReport(targetId, workflow, later);
+    assert.equal(verifyTransitionCoverage(empty, laterHealth, scope, later).totals.attempts, 0);
+    delete emptyPayload.cohorts[0].httpsEndpoint;
+    const missingEndpoint = seal(emptyPayload, scope.privateKey);
+    assert.equal(verifyTrustExport(missingEndpoint, 'trust-transition', scope, new Map(), later).totals.attempts, 0);
+    assert.throws(() => verifyTransitionCoverage(missingEndpoint, laterHealth, scope, later),
+      /HTTPS endpoint differs from the signed workflow/);
     const evidence = seal({ schemaVersion: 1, kind: fixtureKind, evidenceClass: 'fixture', sourceRevision: revision,
       newAnchor: successor.sha256, legacyAnchor: legacy.sha256, serverCertificate: successorLeaf.sha256, retiredLeaf: legacyLeaf.sha256,
       rotation, pending, revocation, verifiedRevocation, graph: caImpact.evidence, impact, health, inventory, endpoint, transition,
