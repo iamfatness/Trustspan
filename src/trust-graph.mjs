@@ -333,11 +333,15 @@ function tlsCoverageGaps(edges, httpsLocations, ldapsLocations, readProbe) {
 const tlsPurposeFields = { 'key-establishment': 'keyExchange', 'certificate-signature': 'signatureOid', 'cipher-suite': 'cipher' };
 const tokenSignaturePurpose = 'token-signature';
 const issuerPurpose = 'federated-issuer';
-const coverageProtocols = { [sshKeyExchangePurpose]: 'ssh', [tokenSignaturePurpose]: tokenSignaturePurpose, [issuerPurpose]: issuerPurpose };
+const audiencePurpose = 'federated-audience';
+const coverageProtocols = { [sshKeyExchangePurpose]: 'ssh', [tokenSignaturePurpose]: tokenSignaturePurpose,
+  [issuerPurpose]: issuerPurpose, [audiencePurpose]: audiencePurpose };
+const federationScopes = {
+  [issuerPurpose]: { field: 'issuerSha256', material: 'federated issuer', observation: 'issuer' },
+  [audiencePurpose]: { field: 'audienceSha256', material: 'federated audience', observation: 'audience' },
+};
 
-function federatedCoverageGaps(graph, subject, scope) {
-  const issuer = subject.purpose === issuerPurpose;
-  const enrollments = graph.federatedEnrollments ?? (issuer ? null : graph.tokenSignatureEnrollments);
+function federatedObservations(graph, scope, enrollments) {
   if (!enrollments) return [];
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   const nodesByRef = new Map(graph.nodes.filter(node => node.kind === 'service').map(node => [node.ref, node]));
@@ -347,30 +351,53 @@ function federatedCoverageGaps(graph, subject, scope) {
     for (const source of edge.sources) {
       if (source.kind === 'verifier' && source.rule.profile === 'federated-session') {
         const key = hash({ path: source.path, vantage: source.vantage });
-        assert.ok(!receipts.has(key), 'Token signature coverage repeats a verifier observation');
+        assert.ok(!receipts.has(key), 'Federation coverage repeats a verifier observation');
         receipts.set(key, source);
       }
     }
   }
   return Object.entries(enrollments).flatMap(([path, enrollment]) => {
     const service = nodesByRef.get(enrollment.toRef);
-    const { source: name, issuerSha256: pinnedIssuer } = enrollment.rule;
+    const caller = nodesByRef.get(enrollment.fromRef);
+    const { rule } = enrollment;
+    const { source: name } = rule;
     const verifier = nodeId(graph.federatedEnrollments ? federatedVerifier(path, name) : added('verifier', name));
     const observers = enrollment.locations?.map(location => location.id) ?? [null];
-    return observers.flatMap(vantage => {
+    return observers.map(vantage => {
       const source = receipts.get(hash({ path, vantage }));
-      const receipt = source && (issuer || source.status === 'observed') ?
-        openSignedEnvelope(graph.documents[source.reference], 'workflow-verifier', scope.trust.evidenceKeys).payload : null;
-      if (issuer && pinnedIssuer && pinnedIssuer !== subject.id && receipt?.issuerSha256 !== subject.id) return [];
-      const selected = issuer ? receipt?.issuerSha256 : receipt?.tokenSignatureAlgorithm;
-      if (source?.status === 'observed' && selected) return [];
-      const material = issuer ? 'federated issuer' : 'token signing algorithm';
-      return [{ node: nodes.has(verifier) ? verifier : service?.id ?? null,
-        path, vantage, owner: service?.owner ?? graph.owner, verifier: name,
-        at: source?.at ?? null, evidenceSha256: source?.reference ?? null,
-        reason: source?.status === 'observed' ? 'The signed verifier decision did not identify the ' + material :
-          'No current accepted ' + (issuer ? 'issuer' : 'token signature') + ' observation' }];
+      const receipt = source ? openSignedEnvelope(graph.documents[source.reference], 'workflow-verifier', scope.trust.evidenceKeys).payload : null;
+      return { rule, source, receipt, path, vantage, node: nodes.has(verifier) ? verifier : service?.id ?? null,
+        servicePath: { from: caller?.name ?? enrollment.fromRef, to: service?.name ?? enrollment.toRef },
+        owner: service?.owner ?? graph.owner, verifier: name, at: source?.at ?? null, evidenceSha256: source?.reference ?? null };
     });
+  });
+}
+
+function federatedCoverageGaps(graph, subject, scope) {
+  const dimension = federationScopes[subject.purpose];
+  const enrollments = graph.federatedEnrollments ?? (!dimension ? graph.tokenSignatureEnrollments : null);
+  if (subject.purpose === audiencePurpose && graph.federatedAudienceEvidence !== true) return [];
+  const { field, material, observation } = dimension ??
+    { field: 'tokenSignatureAlgorithm', material: 'token signing algorithm', observation: 'token signature' };
+  return federatedObservations(graph, scope, enrollments).flatMap(({ rule, source, receipt, ...row }) => {
+    if (dimension && rule[field] && rule[field] !== subject.id && receipt?.[field] !== subject.id) return [];
+    if (source?.status === 'observed' && receipt?.[field]) return [];
+    return [{ ...row, reason: source?.status === 'observed' ? 'The signed verifier decision did not identify the ' + material :
+      'No current accepted ' + observation + ' observation' }];
+  });
+}
+
+function federationBindings(graph, input, subject, scope) {
+  if (input.direction !== 'consumers' || graph.federatedAudienceEvidence !== true) return [];
+  const field = subject.kind === 'issuer' ? 'issuerSha256' : subject.kind === 'audience' ? 'audienceSha256' : null;
+  if (!field) return [];
+  return federatedObservations(graph, scope, graph.federatedEnrollments).flatMap(({ rule, source, receipt, ...row }) => {
+    if (rule[field] !== subject.ref && receipt?.[field] !== subject.ref) return [];
+    const verified = source?.status === 'observed' && receipt[field] === subject.ref && receipt.issuerSha256 && receipt.audienceSha256;
+    return [{ ...row, status: verified ? 'verified' : 'unknown', enrolledIssuerSha256: rule.issuerSha256,
+      enrolledAudienceSha256: rule.audienceSha256, issuerSha256: verified ? receipt.issuerSha256 : null,
+      audienceSha256: verified ? receipt.audienceSha256 : null, operationSha256: verified ? receipt.operationSha256 : null,
+      probeSha256: source?.probe ?? null }];
   });
 }
 
@@ -446,6 +473,7 @@ function graphConsumerGaps(graph, subject, report) {
 
 function targetCoverageSubject(node, graph, includeConsumers) {
   if (node.kind === 'issuer' && sha256.test(node.ref)) return { purpose: issuerPurpose, id: node.ref };
+  if (node.kind === 'audience' && sha256.test(node.ref)) return { purpose: audiencePurpose, id: node.ref };
   const consumer = includeConsumers && graphConsumerSubject(node, graph);
   if (node.kind === 'certificate') {
     const bundles = new Set(graph.nodes.filter(item => item.kind === 'bundle').map(item => item.id));
@@ -474,7 +502,7 @@ function tlsSelectionKnown(transport, subject) {
 
 function targetCoverageGaps(graph, subject, scope) {
   if (!subject) return [];
-  if ([issuerPurpose, tokenSignaturePurpose].includes(subject.purpose)) return federatedCoverageGaps(graph, subject, scope);
+  if (federationScopes[subject.purpose] || subject.purpose === tokenSignaturePurpose) return federatedCoverageGaps(graph, subject, scope);
   const consumerGaps = subject.consumer ? graphConsumerGaps(graph, subject.consumer, graphConsumerReport(graph, scope)) : [];
   if (!subject.purpose) return consumerGaps;
   const ssh = subject.purpose === sshKeyExchangePurpose;
@@ -776,6 +804,8 @@ export class TrustGraph {
           locations: workflow.vantages?.[path.id] ?? null };
         if (rule.issuerSha256) attach({ from: verifier, to: added('issuer', rule.issuerSha256, 'Verifier issuer'), relation: 'federates-with' },
           { name: rule.source, kind: 'federated-enrollment', path: path.id, at: workflow.confirmedAt, status: 'unknown' }, [owner]);
+        if (rule.audienceSha256) attach({ from: verifier, to: added('audience', rule.audienceSha256, 'Token audience'), relation: 'accepts-audience' },
+          { name: rule.source, kind: 'federated-enrollment', path: path.id, at: workflow.confirmedAt, status: 'unknown' }, [owner]);
       }
       if (delegated) {
         delegatedEnrollments[path.id] = { fromRef: path.from.id, toRef: path.to.id, confirmedAt: workflow.confirmedAt, rule };
@@ -843,6 +873,10 @@ export class TrustGraph {
             provenance, [], record.evidence);
           if (event.issuerSha256) attach({ from: verifier, to: added('issuer', event.issuerSha256, 'Verifier issuer'), relation: 'federates-with' },
             provenance, [], record.evidence);
+          if (federated && event.audienceSha256) {
+            attach({ from: verifier, to: added('audience', event.audienceSha256, 'Token audience'), relation: 'accepts-audience' },
+              provenance, [], record.evidence);
+          }
           if (event.tokenSignatureAlgorithm) {
             const name = event.tokenSignatureAlgorithm;
             attach({ from: verifier, to: added('algorithm', 'token-signature:' + name, name + ' · token signature'), relation: 'uses-algorithm' },
@@ -995,7 +1029,7 @@ export class TrustGraph {
       ...(Object.keys(ldapsLocations).length && { requiredLdapsLocations: ldapsLocations }),
       ...(Object.keys(sshEnrollments).length && { requiredSshLocations: sshEnrollments }),
       ...(Object.keys(delegatedEnrollments).length && { delegatedEnrollments }),
-      ...(Object.keys(federatedEnrollments).length && { federatedEnrollments }),
+      ...(Object.keys(federatedEnrollments).length && { federatedEnrollments, federatedAudienceEvidence: true }),
       ...(Object.keys(retirementEnrollments).length && { retirementEnrollments }),
       ...(topology.connectorOriginSha256 && { connectorOriginSha256: topology.connectorOriginSha256 }),
       ...(traceCoverage && { traceCoverage }),
@@ -1081,6 +1115,10 @@ export class TrustGraph {
         const checks = credentialRetirementChecks(graph, input, result.subject);
         return checks.length ? [{ workflow: graph.workflow, name: graph.name, checks }] : [];
       });
+      const federation = records.flatMap(({ graph, result }) => {
+        const bindings = federationBindings(graph, input, result.subject, scope);
+        return bindings.length ? [{ workflow: graph.workflow, name: graph.name, bindings }] : [];
+      });
       truncated ||= included.some(record => record.result.truncated);
       const queryMeasurement = { elapsedMicros: Math.round((performance.now() - started) * 1000),
         ...queryGraphSize(included.map(record => record.graph), scanned) };
@@ -1091,6 +1129,7 @@ export class TrustGraph {
         ...result, name: graph.name, nodes: graph.nodes, edges: graph.edges, revision: graph.revision,
       })), ...(subject && { coverageWorkflows }), ...(coverageProtocol && { coverageProtocol }),
       ...(retirementControls.length && { retirementControls }),
+      ...(federation.length && { federation }),
       evidence: seal(payload, scope.privateKey) };
     }
     assert.ok(input.scope === undefined || input.scope === 'workflow', 'Choose a graph search scope');
@@ -1099,13 +1138,15 @@ export class TrustGraph {
     const evidence = seal({ schemaVersion: 1, kind: 'trust-graph-impact', graph, input, result, at: graph.at, queryMeasurement,
       ...(coordinatorBuild && { coordinatorBuild }) }, scope.privateKey);
     const subject = input.direction === 'consumers' && targetCoverageSubject(result.subject, graph, true);
-    const issuer = subject?.purpose === issuerPurpose;
-    const coverage = issuer ? federatedCoverageGaps(graph, subject, scope) : subject?.consumer ?
+    const federationScope = federationScopes[subject?.purpose];
+    const coverage = federationScope ? federatedCoverageGaps(graph, subject, scope) : subject?.consumer ?
       graphConsumerGaps(graph, subject.consumer, graphConsumerReport(graph, scope)) : [];
     const checks = credentialRetirementChecks(graph, input, result.subject);
+    const bindings = federationBindings(graph, input, result.subject, scope);
     return { ...result, revision: graph.revision, queryMeasurement, evidence,
-      ...(issuer && { coverageProtocol: issuerPurpose }),
+      ...(federationScope && { coverageProtocol: subject.purpose }),
       ...(checks.length && { retirementControls: [{ workflow: graph.workflow, name: graph.name, checks }] }),
+      ...(bindings.length && { federation: [{ workflow: graph.workflow, name: graph.name, bindings }] }),
       ...(coverage.length && { coverageWorkflows: [{ workflow: graph.workflow, name: graph.name,
         revision: graph.revision, owner: graph.owner, nodes: graph.nodes, gaps: coverage }] }) };
   }
@@ -1130,6 +1171,7 @@ export function verifyTargetGraphImpact(payload, scope) {
   const ownershipGaps = [];
   const coverageWorkflows = [];
   const retirementControls = [];
+  const federation = [];
   const subject = Object.hasOwn(payload, 'coverageRecords') ? targetCoverageSubject(payload.records[0].result.subject,
     payload.records[0].graph, payload.includeConsumerCoverage === true) : null;
   const coverageProtocol = coverageProtocols[subject?.purpose];
@@ -1155,6 +1197,7 @@ export function verifyTargetGraphImpact(payload, scope) {
     const valid = verifyRecord(item);
     if (valid.workflowDependency) workflowDependencies.push(valid.workflowDependency);
     if (valid.retirementControls) retirementControls.push(...valid.retirementControls);
+    if (valid.federation) federation.push(...valid.federation);
     for (const gap of valid.tlsAlgorithmGaps ?? []) tlsGaps.push({ workflow: valid.workflow, ...gap });
     observedAlternatives.push(...valid.observedAlternatives.map(alternative => ({
       workflow: valid.workflow, revision: valid.revision, ...alternative,
@@ -1175,6 +1218,7 @@ export function verifyTargetGraphImpact(payload, scope) {
     ...(subject && { coverageWorkflows }),
     ...(coverageProtocol && { coverageProtocol }),
     ...(retirementControls.length && { retirementControls }),
+    ...(federation.length && { federation }),
     truncated: payload.truncated, at: payload.at, ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
 }
 
@@ -1238,6 +1282,10 @@ export function verifyGraphImpact(payload, scope) {
   assert.ok(typeof federatedEnrollments === 'object' && !Array.isArray(federatedEnrollments), 'Invalid federation enrollments');
   const federatedPaths = Object.entries(federatedEnrollments);
   assert.ok(federatedPaths.length <= 100);
+  if (Object.hasOwn(graph, 'federatedAudienceEvidence')) {
+    assert.ok(graph.federatedAudienceEvidence === true && scopedFederation && federatedPaths.length > 0,
+      'Audience evidence requires path-scoped federation enrollment');
+  }
   for (const [path, enrollment] of federatedPaths) {
     requireShape(enrollment, ['fromRef', 'toRef', 'rule', 'locations', ...(scopedFederation ? ['confirmedAt'] : [])]);
     assert.match(enrollment.fromRef, refPattern);
@@ -1299,6 +1347,7 @@ export function verifyGraphImpact(payload, scope) {
   const nodes = new Map(graph.nodes.map(node => {
     assert.equal(node.id, nodeId(node));
     assert.ok(nodeKinds.includes(node.kind));
+    if (node.kind === 'audience') assert.match(node.ref, sha256, 'Token audience references must be opaque digests');
     if (Object.hasOwn(node, 'currentOwnership')) {
       assert.equal(node.kind, 'service', 'Current CI ownership belongs to a service');
       validateCurrentOwnership(node.currentOwnership);
@@ -1544,7 +1593,8 @@ export function verifyGraphImpact(payload, scope) {
         assert.equal(source.name, event.source);
         assert.equal(source.at, event.observedAt);
         assert.equal(event.purpose, 'operation');
-        assert.equal(source.status, probeCurrent(probe) && evaluateDecision(source.rule, event, now, graph.maxAgeSeconds) === 'accepted' ? 'observed' : 'unknown');
+        assert.equal(source.status, probeCurrent(probe) && evaluateDecision(source.rule, event, now, graph.maxAgeSeconds) === 'accepted' ? 'observed' : 'unknown',
+          'Verifier coverage differs from the signed decision');
         const federation = event.profile === 'federated-session' && (scopedFederation || graph.tokenSignatureEnrollments);
         const verifier = scopedFederation && federation ? federatedVerifier(event.path, event.source) : added('verifier', event.source);
         if (federation) {
@@ -1569,6 +1619,9 @@ export function verifyGraphImpact(payload, scope) {
               assert.ok(attached(destination, verifier, 'verifies-with'), 'Federation receipt is detached from its enrolled path');
               if (event.issuerSha256) assert.ok(attached(verifier, added('issuer', event.issuerSha256), 'federates-with'),
                 'Graph omitted the signed verifier issuer');
+              if (graph.federatedAudienceEvidence && event.audienceSha256) {
+                assert.ok(attached(verifier, added('audience', event.audienceSha256), 'accepts-audience'), 'Graph omitted the signed verifier audience');
+              }
             }
             if (event.tokenSignatureAlgorithm) {
               const algorithm = added('algorithm', tokenSignaturePurpose + ':' + event.tokenSignatureAlgorithm);
@@ -1607,21 +1660,26 @@ export function verifyGraphImpact(payload, scope) {
           assert.ok(from.kind === 'verifier' && from.ref === verifier.ref);
           const expected = { trusts: ['credential', event.credentialSha256], 'federates-with': ['issuer', event.issuerSha256],
             ...(!enrollment && { 'authenticates-with': ['workload', event.actorSha256] }),
+            ...(graph.federatedAudienceEvidence && federation && event.audienceSha256 &&
+              { 'accepts-audience': ['audience', event.audienceSha256] }),
             ...(event.tokenSignatureAlgorithm && { 'uses-algorithm': ['algorithm', 'token-signature:' + event.tokenSignatureAlgorithm] }) };
           assert.deepEqual([to.kind, to.ref], expected[edge.relation]);
         }
       } else if (source.kind === 'federated-enrollment') {
         requireShape(source, ['name', 'kind', 'path', 'at', 'status', 'reference']);
         const enrollment = scopedFederation && federatedEnrollments[source.path];
-        assert.ok(enrollment?.rule.issuerSha256, 'Configured issuer relationship has no federation enrollment');
+        assert.ok(enrollment, 'Configured issuer or audience relationship has no federation enrollment');
         const { rule, confirmedAt } = enrollment;
         assert.equal(source.name, rule.source);
         assert.equal(source.at, confirmedAt);
         assert.equal(source.status, 'unknown');
         assert.equal(source.reference, null);
-        assert.equal(edge.relation, 'federates-with');
-        assert.equal(from.id, nodeId(federatedVerifier(source.path, rule.source)), 'Issuer relationship differs from its enrolled verifier path');
-        assert.equal(to.id, nodeId(added('issuer', rule.issuerSha256)), 'Issuer relationship differs from its enrolled issuer');
+        const audience = edge.relation === 'accepts-audience';
+        assert.ok(audience ? graph.federatedAudienceEvidence && rule.audienceSha256 :
+          edge.relation === 'federates-with' && rule.issuerSha256, 'Issuer or audience relationship is outside the enrolled scope');
+        assert.equal(from.id, nodeId(federatedVerifier(source.path, rule.source)), 'Issuer or audience relationship differs from its enrolled verifier path');
+        const node = audience ? added('audience', rule.audienceSha256) : added('issuer', rule.issuerSha256);
+        assert.equal(to.id, nodeId(node), 'Issuer or audience relationship differs from the enrolled digest');
       } else if (source.kind === 'delegated-enrollment') {
         requireShape(source, ['name', 'kind', 'path', 'at', 'status', 'reference']);
         const enrollment = delegatedEnrollments[source.path];
@@ -1800,6 +1858,11 @@ export function verifyGraphImpact(payload, scope) {
         assert.ok(reported.get(edgeId({ from: verifier, to: issuer, relation: 'federates-with' }))
           ?.some(item => item.kind === 'federated-enrollment' && item.path === path), 'Graph omitted the enrolled issuer');
       }
+      if (graph.federatedAudienceEvidence && rule.audienceSha256) {
+        const audience = added('audience', rule.audienceSha256);
+        assert.ok(reported.get(edgeId({ from: verifier, to: audience, relation: 'accepts-audience' }))
+          ?.some(item => item.kind === 'federated-enrollment' && item.path === path), 'Graph omitted the enrolled audience');
+      }
     }
     for (const [path, { fromRef, toRef, rule }] of delegatedPaths) {
       const from = added('service', fromRef);
@@ -1840,8 +1903,9 @@ export function verifyGraphImpact(payload, scope) {
   });
   const root = input.direction === 'consumers' && matches.get(graph.root);
   const workflowDependency = root ? { workflow: graph.workflow, confidence: root.confidence, owner: root.owner, route: root.route } : null;
-  const issuerCoverageGaps = scopedFederation && input.direction === 'consumers' && result.subject.kind === 'issuer' ?
-    federatedCoverageGaps(graph, { purpose: issuerPurpose, id: result.subject.ref }, scope) : [];
+  const federationScope = input.direction === 'consumers' && targetCoverageSubject(result.subject, graph, false);
+  const federationCoverage = scopedFederation && federationScopes[federationScope?.purpose] ? federatedCoverageGaps(graph, federationScope, scope) : [];
+  const bindings = federationBindings(graph, input, result.subject, scope);
   const retirementChecks = credentialRetirementChecks(graph, input, result.subject);
   return { kind: payload.kind, workflow: graph.workflow, revision, direction: input.direction, affected: result.matches.length,
     rootAffected: result.rootAffected, matchesByConfidence, workflowDependency, observedAlternatives, truncated: result.truncated, at,
@@ -1850,7 +1914,9 @@ export function verifyGraphImpact(payload, scope) {
     ...(graph.tlsTrustAnchorGaps && { tlsTrustAnchorGaps: graph.tlsTrustAnchorGaps }),
     ...(ownershipGaps.length && { ownershipGaps }),
     ...(consumerGaps.length && { consumerCoverageGaps: consumerGaps }),
-    ...(issuerCoverageGaps.length && { issuerCoverageGaps }),
+    ...(federationCoverage.length && (federationScope.purpose === issuerPurpose ?
+      { issuerCoverageGaps: federationCoverage } : { audienceCoverageGaps: federationCoverage })),
+    ...(bindings.length && { federation: [{ workflow: graph.workflow, name, bindings }] }),
     ...(retirementChecks.length && { retirementControls: [{ workflow: graph.workflow, name, checks: retirementChecks }] }),
     ...(staleDiscovery && { discoveryCoverage: graph.discoveryHealth.coverage }),
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }) };
