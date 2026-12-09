@@ -27,6 +27,7 @@ import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mj
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
 import { capturePilot, verifyPilotReapproval } from '../../src/trust-pilot-capture.mjs';
 import { approvePilotEnrollment, assertPilotApprovedDestinations, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
+import { signPilotReviewReceipt, verifyPilotReviewReceipt } from '../../src/trust-pilot-review-receipt.mjs';
 import { incidentBackupRouteId, incidentDestinationFingerprint, isIncidentReceiptNotice } from '../../src/trust-notification-status.mjs';
 import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { cbomReference } from '../../src/trust-cbom.mjs';
@@ -2038,11 +2039,36 @@ try {
     assert.deepEqual(reviewed.verifiedExportBuilds, ['baseline-dependencies', 'cbom', 'certificate-impact', 'incident', 'incident-window',
       'pending-dependencies', 'pending-incident', 'recovery-dependencies']);
   }
+  const pilotReviewer = key();
+  const receiptRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null };
+  const reviewReceipt = signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
+  const handoffReviewReceipt = signPilotReviewReceipt(handoffBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
+  const verifyReceipt = (document, bundle, scope = verifying, reviewerKey = pilotReviewer.publicKey, requirements = receiptRequirements) =>
+    verifyPilotReviewReceipt(document, bundle, scope, reviewerKey, requirements);
+  assert.deepEqual(verifyReceipt(reviewReceipt, automatedBundle).review, automatedReview);
+  assert.deepEqual(verifyReceipt(handoffReviewReceipt, handoffBundle).review, handoffReview);
+  const heldReviewReceipt = signPilotReviewReceipt(latePathBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
+  assert.equal(verifyReceipt(heldReviewReceipt, latePathBundle).review.pathReview.status, 'hold');
+  assert.throws(() => verifyReceipt(reviewReceipt, handoffBundle), /Pilot bundle differs from the signed review receipt/);
+  assert.throws(() => verifyReceipt(reviewReceipt, automatedBundle, verificationScope(otherVerification)),
+    /Target verification differs from the signed review receipt/);
+  assert.throws(() => verifyReceipt(reviewReceipt, automatedBundle, verifying, key().publicKey));
+  assert.throws(() => verifyReceipt(reviewReceipt, automatedBundle, verifying, pilotReviewer.publicKey, { requireLiveEvidence: true }),
+    /receipt did not require live-customer evidence/);
+  assert.throws(() => signPilotReviewReceipt(automatedBundle, verifying, coordinator.privateKey, receiptRequirements),
+    /reviewer requires a separate signing key/);
+  const { payload: alteredReviewReceipt } = openSignedEnvelope(reviewReceipt, 'trust-pilot-review-receipt', [createPublicKey(pilotReviewer.publicKey)]);
+  alteredReviewReceipt.reviewSha256 = hash('different review result');
+  assert.throws(() => verifyReceipt(seal(alteredReviewReceipt, pilotReviewer.privateKey), automatedBundle),
+    /Signed pilot review receipt differs from the recomputed review/);
   if (process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE) {
     mkdirSync(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, { recursive: true });
     writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, 'bundle.json'), JSON.stringify(automatedBundle) + '\n');
     const packageFile = (path, data) => writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, path), data);
     packageFile('approved-handoff-bundle.json', JSON.stringify(handoffBundle) + '\n');
+    packageFile('review-receipt.json', JSON.stringify(reviewReceipt) + '\n');
+    packageFile('handoff-review-receipt.json', JSON.stringify(handoffReviewReceipt) + '\n');
+    packageFile('reviewer-public.pem', pilotReviewer.publicKey);
     packageFile('verification.json', JSON.stringify(verification) + '\n');
     packageFile('checkpoints.json', JSON.stringify({ schemaVersion: 1, verification: 'verification.json',
       enrollment: 'enrollment.json', authorization: 'authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' }) + '\n');

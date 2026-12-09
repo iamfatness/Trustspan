@@ -161,6 +161,12 @@ jobs:
             rehearsal/pilot-capture/approved-handoff-bundle.json rehearsal/pilot-capture/verification.json \
             --require-baseline-graph --require-pending-response --require-notice-sequence --source-commit "$GITHUB_SHA" \
             | jq -e '.evidenceClass == "fixture" and .noticeSequenceVerified and .approvedRouting.handoffRecovery.status == "confirmed"'
+          for pair in bundle:review-receipt approved-handoff-bundle:handoff-review-receipt; do
+            sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review-receipt.mjs" verify \
+              "rehearsal/pilot-capture/${pair%:*}.json" rehearsal/pilot-capture/verification.json \
+              "rehearsal/pilot-capture/${pair#*:}.json" rehearsal/pilot-capture/reviewer-public.pem \
+              --require-notice-sequence --source-commit "$GITHUB_SHA" | jq -e '.evidenceClass == "fixture" and .review.noticeSequenceVerified'
+          done
           (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json pinned-cohort-reload.json unknown-predecessor-reload.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json graph-alternative.json https-trust-anchor.json graph-source-qualification graph-source-lifecycle discovery-health workflow-portfolio advisory-routing \
             ssh-workflow.json ssh-host-ca.json ldaps-workflow.json target-ca-coverage.json pilot-capture)
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
@@ -394,6 +400,10 @@ jobs:
                 esac
                 node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/approved-handoff-bundle.json" "/proof/$capture/verification.json" \
                   --require-baseline-graph --require-pending-response --require-notice-sequence --source-commit "$1"
+                for pair in bundle:review-receipt approved-handoff-bundle:handoff-review-receipt; do
+                  node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/${pair%:*}.json" "/proof/$capture/verification.json" \
+                    "/proof/$capture/${pair#*:}.json" "/proof/$capture/reviewer-public.pem" --require-notice-sequence --source-commit "$1"
+                done
               done
               node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints --require-probe-receipt-timing --require-transport-confirmation --require-cbom-probe-receipts
               node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-pilot-export-builds --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints --require-probe-receipt-timing --require-transport-confirmation --require-cbom-probe-receipts
