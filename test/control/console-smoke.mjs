@@ -3005,6 +3005,7 @@ try {
       assert.equal(input.version, enrolled.workflows[0].version);
       assert.equal(input.policy, eastPolicy);
       assert.equal(input.retiredIdentity, eastRetired);
+      assert.equal(input.requireConsumerOutcomes, true);
       assert.deepEqual(input.waveConsumerTargets, { [selected.targetId]: { 'checkout-bundle': eastReplacement },
         [westTarget]: { 'west-bundle': westReplacement } });
       plannedRollout = { id: hash('browser planned rollout'), workflowId: 'checkout', status: 'held',
@@ -3046,6 +3047,7 @@ try {
   await planned.locator('summary').press('Enter');
   await planned.getByLabel('Rollout rehearsal started').fill('2026-11-29T18:00');
   await planned.getByLabel('Rollout policy SHA-256').fill(eastPolicy);
+  await planned.getByRole('checkbox', { name: 'Require signed application outcomes for consumer use' }).check();
   await planned.getByLabel('Retired identity SHA-256 (optional)').fill(eastRetired);
   await planned.getByLabel('Replacement digest for checkout-bundle in ' + selected.targetId).fill(eastReplacement);
   const addWave = planned.getByRole('button', { name: 'Add wave' });
