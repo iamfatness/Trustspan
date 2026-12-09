@@ -13,7 +13,7 @@ import { measureWavePaths, unresolvedWaveConsumers } from './trust-wave-hold.mjs
 const latestTime = times => times.filter(Boolean).sort().at(-1) ?? null;
 const duration = (from, to) => from && to ? Date.parse(to) - Date.parse(from) : null;
 
-function measureConsumers(proof, requireOutcomes, scope) {
+export function measureWaveConsumers(proof, requireOutcomes, scope) {
   const paths = new Map(proof.evidence.paths.map(item => [item.path.id, item]));
   const receipt = entry => ({
     stateAt: entry.event.stateAt, observedAt: entry.event.observedAt, receivedAt: entry.receivedAt ?? null,
@@ -71,10 +71,10 @@ function measureWave(rollout, wave, index, scope, waveScope) {
     freshnessSeconds: proof?.maxAgeSeconds ?? null, requiredPairs: pairs?.length ?? null,
     verifiedPairs: pairs?.filter(pair => pair.status === 'verified').length ?? null, pairs,
     unresolvedPairs: pairs?.filter(pair => pair.status !== 'verified') ?? null, unresolvedConsumers: consumers,
-    consumers: proof ? measureConsumers(proof, rollout.requireConsumerOutcomes, waveScope) : null,
+    consumers: proof ? measureWaveConsumers(proof, rollout.requireConsumerOutcomes, waveScope) : null,
     ...(rehearsal && { rehearsal: { at: rehearsal.at, pairs: measureWavePaths(rehearsal, binding),
       unresolvedConsumers: unresolvedWaveConsumers(rehearsal, binding, rollout.requireConsumerOutcomes, waveScope),
-      consumers: measureConsumers(rehearsal, rollout.requireConsumerOutcomes, waveScope) } }),
+      consumers: measureWaveConsumers(rehearsal, rollout.requireConsumerOutcomes, waveScope) } }),
     latestRequiredObservationAt, latestRequiredReceiptAt, evidenceAvailableAt, verifiedAt,
     receiptTiming: latestRequiredReceiptAt ? 'known' : 'unknown',
     timeFromMonitoringToRetirementObservationMs: duration(proof?.monitoringSince, latestRequiredObservationAt),

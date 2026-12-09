@@ -1462,6 +1462,22 @@ function telemetryFields(parent, path, enrolled) {
   });
 }
 
+function paintConsumerTiming(parent, timing, applicationOutcome) {
+  if (timing) {
+    const duration = ms => ms === null ? 'Unknown' : ms.toLocaleString() + ' ms';
+    put(parent, 'p', ['Distribution · ' + duration(timing.distributionMs), 'Reload · ' + duration(timing.reloadMs),
+      'First observed use · ' + duration(timing.firstUseMs)].join(' · '), 'meta');
+  }
+  if (applicationOutcome) {
+    const result = { passed: 'Verified', failed: 'Failed', unverified: 'Unknown' };
+    put(parent, 'p', 'Same-operation application outcome · ' + result[applicationOutcome.status], 'meta');
+    if (applicationOutcome.reason) put(parent, 'p', applicationOutcome.reason, 'meta');
+    if (applicationOutcome.proof) {
+      put(put(parent, 'p', 'Operation ', 'meta'), 'code', applicationOutcome.proof.operationSha256, 'trust-fingerprint');
+    }
+  }
+}
+
 function paintConsumer(parent, row) {
   const { rule, stages, status, expected, timing, applicationOutcome } = row;
   const details = put(parent, 'details', '', 'trust-draft');
@@ -1469,19 +1485,7 @@ function paintConsumer(parent, row) {
   put(details, 'summary', [rule.id, rule.vantage, progress].filter(Boolean).join(' · '));
   put(details, 'p', label(rule.store) + ' · ' + label(rule.refresh) + ' refresh', 'meta');
   if (expected) put(put(details, 'p', 'Expected digest ', 'meta'), 'code', expected, 'trust-fingerprint');
-  if (timing) {
-    const duration = ms => ms === null ? 'Unknown' : ms.toLocaleString() + ' ms';
-    put(details, 'p', ['Distribution · ' + duration(timing.distributionMs), 'Reload · ' + duration(timing.reloadMs),
-      'First observed use · ' + duration(timing.firstUseMs)].join(' · '), 'meta');
-  }
-  if (applicationOutcome) {
-    const result = { passed: 'Verified', failed: 'Failed', unverified: 'Unknown' };
-    put(details, 'p', 'Same-operation application outcome · ' + result[applicationOutcome.status], 'meta');
-    if (applicationOutcome.reason) put(details, 'p', applicationOutcome.reason, 'meta');
-    if (applicationOutcome.proof) {
-      put(put(details, 'p', 'Operation ', 'meta'), 'code', applicationOutcome.proof.operationSha256, 'trust-fingerprint');
-    }
-  }
+  paintConsumerTiming(details, timing, applicationOutcome);
   const list = put(details, 'ul', '', 'trust-paths');
   for (const stage of ['issued', 'distributed', 'loaded', 'exercised']) {
     const record = stages[stage];
@@ -1904,11 +1908,27 @@ function paintRolloutHold(parent, hold, targets, workflowId) {
   return details;
 }
 
-function paintRolloutEvidence(output, review, targets) {
+function paintRolloutEvidence(output, review, targets, consumerTiming = []) {
   output.replaceChildren();
   put(output, 'p', 'Signed checkpoint · ' + label(review.status) + ' · ' + new Date(review.at).toLocaleString(), 'meta');
   if (review.hold) paintRolloutHold(output, review.hold, targets, review.workflow).open = true;
   else if (review.blockedReason) put(output, 'p', review.blockedReason);
+  if (consumerTiming.length) put(output, 'h4', 'Live consumer timing');
+  for (const wave of consumerTiming) {
+    const details = put(output, 'details', '', 'trust-draft');
+    put(details, 'summary', wave.target + ' · ' + wave.consumers.length + (wave.consumers.length === 1 ? ' consumer' : ' consumers'));
+    const list = put(details, 'ul', '', 'trust-paths');
+    for (const consumer of wave.consumers) {
+      const item = put(list, 'li', '', 'trust-path');
+      put(item, 'strong', consumer.consumer + ' · ' + (consumer.observer ?? 'Default observer'));
+      const support = consumer.supportGroup?.name ?? consumer.supportGroup?.id ?? 'Unknown';
+      put(item, 'p', 'Support group · ' + support + ' · ' + label(consumer.refresh) + ' refresh · ' +
+        (consumer.status === 'ready' ? 'Replacement evidence ready' : label(consumer.status)), 'meta');
+      paintConsumerTiming(item, consumer.timing, consumer.applicationOutcome);
+      const receipt = consumer.firstUse?.receivedAt;
+      put(item, 'p', 'First-use receipt · ' + (receipt ? new Date(receipt).toLocaleString() : 'Unknown'), 'meta');
+    }
+  }
   if (review.completionHoldHistory?.length) {
     put(output, 'h4', 'Recorded completion holds');
     for (const entry of review.completionHoldHistory) paintRolloutHold(output, entry, targets, review.workflow);
@@ -2339,9 +2359,9 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
     const reviewOutput = put(card, 'div', '');
     let reviewedEvidence;
     trustAction(put(card, 'form', '', 'trust-form'), 'Review signed rollout evidence', async credential => {
-      const { evidence, review } = await request(route + '?format=review', credential, undefined, '/trust-rollouts');
+      const { evidence, review, consumerTiming } = await request(route + '?format=review', credential, undefined, '/trust-rollouts');
       if (credential !== token || view !== 'trust-health') return;
-      paintRolloutEvidence(reviewOutput, review, targets);
+      paintRolloutEvidence(reviewOutput, review, targets, consumerTiming);
       reviewedEvidence = evidence;
     }, false);
     const exportForm = put(card, 'form', '');

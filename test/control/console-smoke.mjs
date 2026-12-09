@@ -3277,7 +3277,16 @@ try {
       unresolvedConsumers: [{ consumer: 'checkout-bundle', vantage: 'east-client', status: 'application-outcome-unverified',
         applicationOutcome: 'unverified', supportGroup: { id: 'payments', name: 'Payments' }, receiptHold: { operationSha256: hash('signed order'), probeReceivedAt: null } }],
     };
-    return route.fulfill({ json: { evidence: signedRollout, review: { status: 'held', workflow: 'checkout', at: rolloutCheckpointAt,
+    const consumerTiming = [{ target: selected.targetId, consumers: [
+      { consumer: 'checkout-edge-bundle', observer: 'east-client',
+        supportGroup: { id: 'payments', name: 'Payments' }, refresh: 'automatic', status: 'ready',
+        timing: { distributionMs: 420, reloadMs: 675, firstUseMs: 210 }, firstUse: { receivedAt: rolloutCheckpointAt },
+        applicationOutcome: { status: 'passed', proof: { operationSha256: hash('later acknowledged order') } } },
+      { consumer: 'partner-manual-verifier-with-a-long-enrolled-name', observer: null,
+        supportGroup: { id: 'partner-operations', name: 'Partner operations' }, refresh: 'manual', status: 'exercised-missing',
+        timing: { distributionMs: 600, reloadMs: 1200, firstUseMs: null }, firstUse: null },
+    ] }];
+    return route.fulfill({ json: { evidence: signedRollout, consumerTiming, review: { status: 'held', workflow: 'checkout', at: rolloutCheckpointAt,
       hold: { ...proof, gate: 'promotion', destination: westTarget, target: selected.targetId },
       dispatchHoldHistory: [{ ...proof, target: westTarget, affectedTarget: selected.targetId }],
       completionHoldHistory: [{ ...proof, gate: 'completion', destination: westTarget, target: westTarget, actor: 'operator-console' }],
@@ -3407,12 +3416,28 @@ try {
   await page.getByText('Rollout held: ' + westTarget + ' needs passing shadow checks', { exact: true }).waitFor();
   assert.ok(plannedRollout);
   const rolloutCard = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'checkout · held', exact: true }) });
+  const timingScreenshots = process.env.TRUSTSPAN_ROLLOUT_TIMING_SCREENSHOTS;
+  if (timingScreenshots) await rolloutCard.screenshot({ path: join(timingScreenshots, 'rollout-review-before.png') });
   await rolloutCard.getByRole('button', { name: 'Review signed rollout evidence' }).click();
   await rolloutCard.getByText('Evidence target · ' + selected.targetId + ' · live · consumer outcome', { exact: true }).filter({ visible: true }).waitFor();
   await rolloutCard.getByText('checkout-bundle · east-client · application outcome unverified', { exact: true }).filter({ visible: true }).waitFor();
   await rolloutCard.getByText('Probe receipt · Unknown', { exact: true }).filter({ visible: true }).waitFor();
   await rolloutCard.getByText('Recorded dispatch holds', { exact: true }).waitFor();
   await rolloutCard.getByText('Recorded completion holds', { exact: true }).waitFor();
+  const eastTiming = rolloutCard.locator('summary').filter({ hasText: selected.targetId + ' · 2 consumers' });
+  await eastTiming.press('Enter');
+  assert.equal(await eastTiming.evaluate(element => element === document.activeElement), true);
+  const timingDetails = eastTiming.locator('..');
+  await rolloutCard.getByText('First observed use · 210 ms', { exact: false }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText('First-use receipt · Unknown', { exact: true }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText('Same-operation application outcome · Verified', { exact: true }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText(hash('later acknowledged order'), { exact: true }).waitFor();
+  for (const width of [390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await timingDetails.evaluate(element => element.scrollWidth <= element.clientWidth));
+    if (timingScreenshots) await timingDetails.screenshot({ path: join(timingScreenshots, 'rollout-review-' + width + '.png') });
+  }
   await rolloutCard.locator('summary').filter({ hasText: /^completion · / }).first().click();
   await rolloutCard.getByText('Completion requested by · operator-console', { exact: true }).waitFor();
   const heldEvidenceDownload = page.waitForEvent('download');
