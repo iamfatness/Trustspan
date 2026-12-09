@@ -155,7 +155,22 @@ function verifyCase(drill, scope, receiver, sourceRevision, { group, backup = fa
       return { route, acceptedAt: receipt.at, deliveryId: receipt.deliveryId };
     };
     assert.ok(assignment.notification.assignedTeamAcceptedAt, 'The assigned team must accept the handoff');
-    const accepted = prove(reassignment, assignment.notification.assignedTeamAcceptedAt);
+    const acceptedAt = assignment.notification.assignedTeamAcceptedAt;
+    const measure = asOf => verifyIncidentMetrics(drill.incident, scope, Date.now(), { asOf }).measurements;
+    const before = at => new Date(Date.parse(at) - 1).toISOString();
+    assert.deepEqual(measure(before(assignment.at)).handoffs, []);
+    const atAcceptance = measure(acceptedAt);
+    assert.deepEqual(atAcceptance.assignedGroup, assignment.group);
+    assert.equal(atAcceptance.handoffs[0].confirmedAt, acceptedAt);
+    assert.equal(atAcceptance.handoffs[0].notificationId, assignment.notification.id);
+    assert.equal(atAcceptance.handoffs[0].elapsedMs, Date.parse(acceptedAt) - Date.parse(assignment.at));
+    if (assignment.at < acceptedAt) {
+      const pendingHandoff = measure(before(acceptedAt));
+      assert.deepEqual(pendingHandoff.assignedGroup, assignment.group);
+      assert.equal(pendingHandoff.handoffs[0].status, 'unconfirmed-at-cutoff');
+      assert.equal(pendingHandoff.handoffs[0].confirmedAt, null);
+    }
+    const accepted = prove(reassignment, acceptedAt);
     assert.ok(confirmed[0].acceptedAt <= assignment.at && assignment.at <= accepted.acceptedAt && accepted.acceptedAt <= pending.at);
     handoffEvidence = { group: assignment.group.id, assignment: accepted, recovery: prove(notices[1]) };
   }

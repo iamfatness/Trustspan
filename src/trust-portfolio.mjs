@@ -75,13 +75,13 @@ function verifyIncidentScope(payload, coverage, incidentWindow, to) {
   return payload.checks[0].since < monitoringSince;
 }
 
-function reviewIncidents(documents, coverage, scope, { from, to }, incidentWindow, now) {
+function reviewIncidents(documents, coverage, scope, { from, to }, incidentWindow, now, includeResponseHandoffs) {
   if (documents === undefined && !incidentWindow) return null;
   if (documents === undefined) documents = [];
   assert.ok(Array.isArray(documents), 'Supply incident evidence as an array');
   const ids = new Set();
   return documents.map(document => {
-    const incident = verifyIncidentMetrics(document, scope, now, { asOf: to });
+    const incident = verifyIncidentMetrics(document, scope, now, { asOf: to, includeResponseHandoffs });
     const { payload } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
     assert.equal(incident.workflow, coverage.workflow, 'Incident belongs to another workflow');
     const fromEarlierSession = verifyIncidentScope(payload, coverage, incidentWindow, to);
@@ -105,7 +105,7 @@ function reviewIncidents(documents, coverage, scope, { from, to }, incidentWindo
   }).sort((a, b) => a.openedAt.localeCompare(b.openedAt) || a.id.localeCompare(b.id));
 }
 
-function reviewWorkflow(entry, window, now) {
+function reviewWorkflow(entry, window, now, includeResponseHandoffs) {
   requireShape(entry, ['verification', 'health', ...optionalWorkflowFields.filter(field => Object.hasOwn(entry, field))]);
   assert.ok(entry.transitionApproval === undefined || entry.transition !== undefined, 'An approved transition requires its signed report');
   const scope = verificationScope(entry.verification);
@@ -119,7 +119,7 @@ function reviewWorkflow(entry, window, now) {
     'Incident window differs from the signed workflow health');
     assert.ok(incidentWindow.from === window.from && incidentWindow.to === window.to, 'Incident window differs from the portfolio window');
   }
-  const incidents = reviewIncidents(entry.incidents, coverage, scope, window, incidentWindow, now);
+  const incidents = reviewIncidents(entry.incidents, coverage, scope, window, incidentWindow, now, includeResponseHandoffs);
   if (incidentWindow) {
     assert.deepEqual(incidents.map(({ id, openedAt, verifiedRecoveryAt }) => ({ id, openedAt, closedAt: verifiedRecoveryAt })),
       incidentWindow.incidents, 'Supplied incident exports differ from the signed window');
@@ -167,7 +167,10 @@ function summarizeNotices(notices) {
 
 export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncidentWindows = false, requireCarryIn = false,
   requireEarlierSessions = false, roster } = {}) {
-  requireShape(packet, ['schemaVersion', 'evidenceClass', 'from', 'to', 'workflows']);
+  const hasHandoffOption = Object.hasOwn(packet ?? {}, 'includeResponseHandoffs');
+  requireShape(packet, ['schemaVersion', 'evidenceClass', 'from', 'to', 'workflows',
+    ...(hasHandoffOption ? ['includeResponseHandoffs'] : [])]);
+  if (hasHandoffOption) assert.equal(packet.includeResponseHandoffs, true, 'Set includeResponseHandoffs to true or omit it');
   assert.equal(packet.schemaVersion, 1, 'Unsupported portfolio input version');
   const { evidenceClass, from, to } = packet;
   assert.ok(evidenceClasses.includes(evidenceClass), 'Specify fixture, owned-staging, or live-customer evidence');
@@ -175,7 +178,7 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
   assert.ok(Array.isArray(packet.workflows) && packet.workflows.length >= 2, 'Supply at least two signed workflow baselines');
 
   const window = { from, to };
-  const workflows = packet.workflows.map(entry => reviewWorkflow(entry, window, now))
+  const workflows = packet.workflows.map(entry => reviewWorkflow(entry, window, now, hasHandoffOption))
     .sort((a, b) => a.targetSha256.localeCompare(b.targetSha256) || a.workflow.localeCompare(b.workflow));
   assert.equal(new Set(workflows.map(workflowKey)).size, workflows.length,
     'Supply each target and workflow only once');
@@ -204,6 +207,11 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
     openingNotice: summarizeNotices(windowOpenings.map(incident => incident.measurements.opening)),
     recoveryNotice: summarizeNotices(verifiedIncidents.map(incident => incident.measurements.recovery)),
   };
+  if (hasHandoffOption) {
+    const handoffs = incidents.flatMap(incident => incident.measurements.handoffs)
+      .filter(handoff => handoff.eventAt >= from && handoff.eventAt < to);
+    measurements.handoffNotice = summarizeNotices(handoffs);
+  }
 
   const transitions = workflows.flatMap(row => row.transition ? [row.transition] : []);
   let transition = null;

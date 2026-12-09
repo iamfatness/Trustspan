@@ -815,7 +815,14 @@ try {
   const backupHandoff = backupOnly.deliveries.find(item => item.kind === 'trust-incident-reassigned');
   backupHandoff.acceptedDestinations = backupHandoff.acceptedDestinations.filter(item => item.backup);
   backupHandoff.routeStates = backupHandoff.routeStates.filter(item => item.name !== 'checkout-operations');
-  const [unconfirmedTeam] = verifyIncidentMetrics(seal(backupOnly, coordinator.privateKey), verificationScope(verification)).responseAssignments;
+  const backupOnlyMetrics = verifyIncidentMetrics(seal(backupOnly, coordinator.privateKey), verificationScope(verification),
+    Date.now(), { asOf: backupOnly.at });
+  const [unconfirmedTeam] = backupOnlyMetrics.responseAssignments;
+  const [unconfirmedHandoff] = backupOnlyMetrics.measurements.handoffs;
+  assert.equal(unconfirmedHandoff.status, 'unconfirmed-at-cutoff');
+  assert.equal(unconfirmedHandoff.confirmedAt, null);
+  assert.equal(unconfirmedHandoff.recipients[0].status, 'unknown');
+  assert.ok(unconfirmedHandoff.backupAcceptedAt);
   assert.ok(unconfirmedTeam.notification.confirmedAt);
   assert.equal(unconfirmedTeam.notification.assignedTeamAcceptedAt, null);
   for (const kind of ['trust-incident-opened', 'trust-incident-recovered']) {
