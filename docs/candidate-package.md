@@ -385,6 +385,8 @@ The signed gateway telemetry also verifies a token lifetime above the enrolled r
 node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry
 ```
 
+The packaged partner-order fixture delivers the signed order to the native HTTPS webhook receiver. Its pending and recovered runtime reports carry the same signed verifier event. Offline review matches that event to the exact approved-order probe and verifies that only the recovered report contains the signed application acknowledgment. The old publisher is rejected after TLS has been restored. [Native signed-webhook adapter](trust-operations.md#verify-incoming-signed-webhooks)
+
 ### Verify signed webhook recovery
 
 The **fixture** packets `webhook-runtime-recovery.json` and `installed-webhook-runtime-recovery.json` exercise a TLS-verified order webhook. The receiver rejects a duplicate after reopening its durable inbox and emits signed runtime evidence for stale timestamps, invalid signatures, and a retired publisher. A temporary inbox outage stays Unknown. Offline verification checks the successor decision and retired-key rejection, then verifies incident recovery against the application acknowledgment for the same order. [Webhook adapter](trust-operations.md#verify-incoming-signed-webhooks) · [TO-16 acceptance](trust-observability-spec.md#functional-requirements)
