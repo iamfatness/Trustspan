@@ -674,6 +674,15 @@ node src/trust-verify.mjs trust-target-graph-impact target-graph-report.json ver
 
 An adapter can submit the same v1 payload using its own signer. The [reference signer](../fixtures/sign-graph-source.mjs) uses Node's standard library and signs the original UTF-8 JSON bytes. After the keyless payload check, run `node fixtures/sign-graph-source.mjs snapshot.json adapter-key.pem` to emit the JSON envelope. In its protected header, set `alg` to `EdDSA`, `typ` to `trustspan-trust-graph-source+jws`, and `kid` to the lowercase SHA-256 hex digest of the signer's DER SubjectPublicKeyInfo. Sign the ASCII string formed by joining the unpadded base64url header and payload with a period, using Ed25519. Submit the resulting `protected`, `payload`, and base64url `signature` fields as JSON to `POST /api/v1/trust-workflows/{target}/{workflow}/graph-source` with the enrolled collector credential.
 
+The standalone Python adapter signs the original snapshot bytes with OpenSSL and submits the saved envelope over HTTPS. Set `TRUSTSPAN_ADAPTER_TOKEN` in the collector's environment. Add `--ca coordinator-root.pem` if the coordinator uses a private CA. Save the submission and response for offline review. To retry an uncertain submission, run the same submit command using the saved envelope.
+
+~~~sh
+python3 fixtures/graph-source-adapter.py sign snapshot.json adapter-key.pem > submitted.json
+python3 fixtures/graph-source-adapter.py submit submitted.json \
+  --origin https://trustspan.example --target checkout-stage \
+  --token-env TRUSTSPAN_ADAPTER_TOKEN > response.json
+~~~
+
 Before posting, use a recent signed graph export to check the signed adapter envelope against the target, workflow revision, source enrollment, signer, and receipt window. The report forecasts the disposition against the snapshot retained at the graph's capture time. Use the coordinator's signed receipt to verify the actual disposition.
 
 ~~~sh

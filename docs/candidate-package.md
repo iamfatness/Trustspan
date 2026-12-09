@@ -214,7 +214,7 @@ The `graph-source-qualification` directory contains a separate fixture in which 
 node src/trust-graph-source-review.mjs --verify-qualification graph-source-qualification/verification.json graph-source-qualification/qualification.json
 ```
 
-The `graph-source-lifecycle` fixture combines expiry, refresh, and retry verification for one enrollment and one repeated query. The Helm acceptance job runs the same review against an isolated owned staging install and publishes `trustspan-installed-adapter-lifecycle` separately. That run uses the published reference signer and checks the signed coordinator build. [Adapter acceptance procedure](trust-operations.md#exercise-an-independently-implemented-graph-source)
+The `graph-source-lifecycle` fixture combines expiry, refresh, and retry verification for one enrollment and one repeated query. The Helm acceptance job publishes `trustspan-installed-adapter-lifecycle` separately as owned-staging evidence. The Python adapter and OpenSSL sign the original snapshot and submit it over HTTPS. Offline review checks the installed build, collector scope, source expiry, refresh, duplicate and older receipts, and accountable owner after restoration. Independent team qualification remains open. [Adapter acceptance procedure](trust-operations.md#exercise-an-independently-implemented-graph-source)
 
 ```sh
 node src/trust-graph-source-review.mjs --verify-lifecycle graph-source-lifecycle/verification.json graph-source-lifecycle/lifecycle.json

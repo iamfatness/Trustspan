@@ -19,7 +19,6 @@ const target = scope.selected.targetId;
 const settings = '/trust-settings/' + target;
 const query = '?' + new URLSearchParams({ workflow: binding.workflow });
 const graphRoute = settings + '/graph' + query;
-const submitRoute = '/trust-workflows/' + target + '/' + binding.workflow + '/graph-source';
 const tokens = Object.fromEntries(['operator', 'reviewer', 'collector'].map(role => [role, read('fixture-' + role + '.token')]));
 
 async function request(role, route, body, status = 200) {
@@ -33,6 +32,7 @@ async function request(role, route, body, status = 200) {
 }
 
 const adapterKey = 'graph-adapter-signing.key';
+const adapter = 'fixtures/graph-source-adapter.py';
 const source = { id: 'installed-adapter', kind: 'runtime', signer: evidenceKeyId(createPublicKey(read(adapterKey))), maxAgeSeconds: 60 };
 const initial = await request('reviewer', graphRoute);
 const root = initial.nodes.find(node => node.id === initial.root);
@@ -46,13 +46,22 @@ const snapshot = { schemaVersion: 1, kind: 'trust-graph-source', targetSha256: b
 
 function sign(observedAt) {
   const file = join(state, 'graph-adapter-snapshot.json');
-  writeFileSync(file, JSON.stringify({ ...snapshot, observedAt }));
-  return JSON.parse(execFileSync(process.execPath, ['fixtures/sign-graph-source.mjs', file, join(state, adapterKey)], { encoding: 'utf8' }));
+  const bytes = Buffer.from(JSON.stringify({ ...snapshot, observedAt }, null, 2) + '\n');
+  writeFileSync(file, bytes);
+  const envelope = execFileSync('python3', [adapter, 'sign', file, join(state, adapterKey)], { encoding: 'utf8' });
+  assert.deepEqual(Buffer.from(JSON.parse(envelope).payload, 'base64url'), bytes);
+  return envelope;
 }
 
-async function submit(submission) {
-  const { receipt } = await request('collector', submitRoute, submission);
-  return { submission, receipt };
+function submit(envelope, role = 'collector') {
+  const file = join(state, 'graph-adapter-envelope.json');
+  writeFileSync(file, envelope);
+  const { receipt } = JSON.parse(execFileSync('python3', [adapter, 'submit', file,
+    '--origin', new URL(origin).origin, '--target', target, '--token-env', 'TRUSTSPAN_GRAPH_ADAPTER_TOKEN',
+    '--ca', join(state, 'ca.pem')], {
+    encoding: 'utf8', env: { ...process.env, TRUSTSPAN_GRAPH_ADAPTER_TOKEN: tokens[role] },
+  }));
+  return { submission: JSON.parse(envelope), receipt };
 }
 
 async function capture() {
@@ -66,17 +75,17 @@ async function capture() {
 
 const observedAt = new Date().toISOString();
 const original = sign(observedAt);
-await request('reviewer', submitRoute, original, 403);
+assert.throws(() => submit(original, 'reviewer'), /HTTP 403/);
 await request('collector', graphRoute, undefined, 403);
-await submit(original);
+submit(original);
 const baseline = await capture();
 const expiry = Date.parse(observedAt) + source.maxAgeSeconds * 1000;
 await delay(Math.max(0, expiry + 100 - Date.now()));
 const expired = await capture();
 const refresh = sign(new Date().toISOString());
-const applied = await submit(refresh);
-const duplicate = await submit(refresh);
-const older = await submit(original);
+const applied = submit(refresh);
+const duplicate = submit(refresh);
+const older = submit(original);
 const impact = await capture();
 const lifecycle = { schemaVersion: 1, kind: 'graph-source-lifecycle', baseline, expired,
   qualification: { schemaVersion: 1, kind: 'graph-source-qualification', evidenceClass: 'owned-staging', applied, duplicate, older, impact } };
@@ -93,4 +102,4 @@ for (const [name, document] of Object.entries({ verification, lifecycle })) {
   writeFileSync(file, JSON.stringify(document) + '\n');
   chmodSync(file, 0o644);
 }
-console.log('Verified signed adapter expiry and recovery on the installed HTTPS coordinator.');
+console.log('Verified the Python adapter, signed source expiry and recovery on the installed HTTPS coordinator.');
