@@ -7,6 +7,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { gitCommit, hash, requireShape } from '../../src/release-state.mjs';
 import { issuerImpactCheck } from '../../src/trust-issuer-actions.mjs';
 import { renewalAdvanceReminder, renewalRoutingDigest } from '../../src/trust-certificate-renewals.mjs';
+import { verifyRenewalDeployment } from '../../src/trust-renewal-deployment.mjs';
 import { pathChecks } from '../../src/trust-vantages.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
@@ -14,8 +15,9 @@ export function verifyStagingVaultRenewal(packet, revision) {
   assert.match(revision, gitCommit);
   const hasProgress = Object.hasOwn(packet, 'progress');
   const hasReminder = Object.hasOwn(packet, 'reminder');
+  const hasNative = Object.hasOwn(packet, 'nativeDeployment');
   requireShape(packet, ['verification', 'issuer', 'authority', 'attestation', 'issued', 'pending', 'completion', 'recoveredHealth',
-    ...(hasProgress ? ['progress'] : []), ...(hasReminder ? ['reminder'] : [])]);
+    ...(hasProgress ? ['progress'] : []), ...(hasReminder ? ['reminder'] : []), ...(hasNative ? ['nativeDeployment'] : [])]);
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'owned-staging');
   const authority = createPublicKey(packet.authority);
@@ -31,7 +33,8 @@ export function verifyStagingVaultRenewal(packet, revision) {
   const observers = multiObserver ? stage.requiredObservers : [null];
   requireShape(stage, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'vaultVersion', 'mount', 'actionRole', 'limitedSchedule',
     'issuedSha256', 'pendingSha256', 'completionSha256', 'healthSha256', 'checkedAt', ...(hasProgress ? ['progressSha256'] : []),
-    ...(multiObserver ? ['requiredObservers'] : []), ...(hasRestart ? ['vaultInventory'] : []), ...(hasReminder ? ['reminderSha256'] : [])]);
+    ...(multiObserver ? ['requiredObservers'] : []), ...(hasRestart ? ['vaultInventory'] : []),
+    ...(hasReminder ? ['reminderSha256'] : []), ...(hasNative ? ['nativeDeploymentSha256'] : [])]);
   assert.equal(stage.evidenceClass, 'owned-staging');
   assert.equal(stage.sourceRevision, revision);
   assert.match(stage.vaultVersion, /^\d+\.\d+\.\d+$/);
@@ -253,6 +256,25 @@ export function verifyStagingVaultRenewal(packet, revision) {
     assert.equal(event.id, hash({ scope: scope.selected.targetSha256, job: verified.jobId, workflow: health.workflow,
       kind: renewalAdvanceReminder, recipients: event.recipients, ...(event.routingSha256 && { routingSha256: event.routingSha256 }) }));
   }
+  if (hasNative) {
+    assert.equal(stage.nativeDeploymentSha256, hash(packet.nativeDeployment));
+    requireShape(packet.nativeDeployment, ['binding', 'nginxVersion', 'held', 'rollback', 'installed']);
+    const { binding, nginxVersion, held, rollback, installed } = packet.nativeDeployment;
+    assert.match(nginxVersion, /^\d+\.\d+\.\d+$/);
+    assert.deepEqual(binding.verification, packet.verification);
+    assert.equal(binding.deployment.adapter, 'nginx');
+    assert.equal(binding.deployment.hostname, 'checkout.trustspan.test');
+    const heldReview = verifyRenewalDeployment(binding, packet.issued, held, undefined, Date.parse(stage.checkedAt));
+    assert.equal(heldReview.status, 'held');
+    assert.ok(heldReview.deployment.configured && heldReview.deployment.served);
+    assert.ok(heldReview.deployment.checks.every(check => check.outcome === 'failed'));
+    const restored = verifyRenewalDeployment(binding, packet.issued, held, rollback, Date.parse(stage.checkedAt));
+    assert.equal(restored.status, 'rollback-verified');
+    const deployed = verifyRenewalDeployment(binding, packet.issued, installed, undefined, Date.parse(stage.checkedAt));
+    assert.equal(deployed.status, 'verified');
+    assert.equal(deployed.replacement, verified.replacementFingerprint);
+    assert.ok(held.at < rollback.at && rollback.at < installed.at, 'Native deployment checkpoints are out of order');
+  }
   const { timing } = verified;
   const probeReceiptsVerified = Object.hasOwn(timing, 'firstRequiredProbeReceiptAt');
   const probeReceipts = probeReceiptsVerified ? recovered.matches.map(({ check }) => check.probeReceivedAt).sort() : [];
@@ -275,13 +297,15 @@ export function verifyStagingVaultRenewal(packet, revision) {
     replacementFingerprint: verified.replacementFingerprint, sameOrderAcknowledged: true, deadlineMet: true, timing,
     ...(hasProgress && { signedProgressVerified: true }), ...(probeReceiptsVerified && { probeReceiptsVerified }),
     ...(multiObserver && { verifiedObservers: observers, heldOnOlderLeaf: true, heldOnMissingObserverOutcome: true }),
-    ...(hasRestart && { restartReplayVerified: true }), ...(hasReminder && { advanceReminderVerified: true }) };
+    ...(hasRestart && { restartReplayVerified: true }), ...(hasReminder && { advanceReminderVerified: true }),
+    ...(hasNative && { nativeDeploymentVerified: true, nginxVersion: packet.nativeDeployment.nginxVersion }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [file, revision, flag, ...extra] = process.argv.slice(2);
-  assert.ok((flag === undefined || flag === '--require-advance-reminder') && !extra.length);
+  const [file, revision, ...flags] = process.argv.slice(2);
+  assert.ok(flags.every(flag => ['--require-advance-reminder', '--require-native-deployment'].includes(flag)));
   const result = verifyStagingVaultRenewal(JSON.parse(readFileSync(file, 'utf8')), revision);
-  if (flag) assert.ok(result.advanceReminderVerified, 'Missing verified renewal schedule reminder');
+  if (flags.includes('--require-advance-reminder')) assert.ok(result.advanceReminderVerified, 'Missing verified renewal schedule reminder');
+  if (flags.includes('--require-native-deployment')) assert.ok(result.nativeDeploymentVerified, 'Missing verified native renewal deployment');
   console.log(JSON.stringify(result));
 }

@@ -19,6 +19,7 @@ import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyStagingVaultRenewal } from './verify-staging-vault-renewal.mjs';
+import { exerciseRenewalListener } from './staging-renewal-listener.mjs';
 
 const vault = 'https://127.0.0.1:8200';
 const target = 'vault-stage';
@@ -26,6 +27,9 @@ const provider = 'checkout-vault';
 const mount = 'checkout-pki';
 const workflowId = 'checkout';
 const actionRole = 'checkout-tls';
+const native = process.env.TRUSTSPAN_NATIVE_RENEWAL === '1';
+const nativeHostname = 'checkout.trustspan.test';
+const names = native ? ['localhost', nativeHostname] : ['localhost'];
 const sourceRevision = readCoordinatorBuild()?.sourceRevision;
 assert.ok(sourceRevision, 'Use a candidate with a recorded source revision');
 const [rootTokenFile, output] = process.argv.slice(2);
@@ -65,7 +69,7 @@ async function vaultRequest(path, { token, body, status = 200 } = {}) {
 
 function csr(name) {
   execFileSync('openssl', ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc',
-    '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost',
+    '-subj', '/CN=localhost', '-addext', 'subjectAltName=' + names.map(name => 'DNS:' + name).join(','),
     '-keyout', name + '.key', '-out', name + '.csr'], { cwd: state, stdio: 'ignore' });
   return file(name + '.csr');
 }
@@ -78,12 +82,12 @@ async function enrollVault() {
   await post('sys/mounts/' + mount, { type: 'pki', config: { max_lease_ttl: '240h' } });
   const { data: issuer } = await post(mount + '/root/generate/internal', { common_name: 'Trustspan-owned checkout issuer',
     ttl: '120h', not_before_duration: '48h', key_type: 'ec', key_bits: 256 }, 200);
-  const role = { allowed_domains: ['localhost'], allow_localhost: true, allow_bare_domains: true, allow_ip_sans: false,
+  const role = { allowed_domains: names, allow_localhost: true, allow_bare_domains: true, allow_ip_sans: false,
     key_type: 'ec', key_bits: 256, server_flag: true, client_flag: false, ttl: '20h', max_ttl: '24h' };
   await post(mount + '/roles/' + actionRole, role, 200);
   await post(mount + '/roles/predecessor', { ...role, not_before_duration: '24h' }, 200);
   const { data: prior } = await post(mount + '/sign/predecessor', { csr: csr('prior'), common_name: 'localhost',
-    alt_names: 'localhost', ttl: '2h' }, 200);
+    alt_names: names.join(','), ttl: '2h' }, 200);
   const tokens = {};
   const read = 'path "' + mount + '/cert/*" { capabilities = ["read"] }';
   const list = 'path "' + mount + '/certs" { capabilities = ["list"] }';
@@ -334,20 +338,24 @@ try {
   const recoveredHealth = await api(workflowPath + 'health-export');
   const progress = { lagging: laggingProgress, pending: pendingProgress, restarted: restartProgress,
     lifetime: lifetimeProgress, ready: readyProgress };
+  const nativeDeployment = native ? await exerciseRenewalListener({ directory: state, issuerReport: issued, hostname: nativeHostname,
+    binding: { schemaVersion: 1, verification, provider, workflow: workflowId, version: binding.version, policy, path },
+    anchor: enrolled.issuer, prior: { cert: enrolled.predecessor, key: file('prior.key') }, successor, key: keys, clients }) : null;
   const attestation = seal({ schemaVersion: 1, kind: 'staging-vault-renewal', evidenceClass: 'owned-staging',
     requiredObservers: clients.map(client => client.id),
     vaultInventory: { beforeIssuance, afterIssuance, afterRetry },
     sourceRevision, vaultVersion: enrolled.version, mount, actionRole, limitedSchedule: narrower, issuedSha256: hash(issued),
     pendingSha256: hash(pending), completionSha256: hash(completion), healthSha256: hash(recoveredHealth), progressSha256: hash(progress),
-    reminderSha256: hash(reminder),
+    reminderSha256: hash(reminder), ...(nativeDeployment && { nativeDeploymentSha256: hash(nativeDeployment) }),
     checkedAt: new Date().toISOString() }, staging.privateKey);
   const evidence = { verification, issuer: enrolled.issuer, authority: staging.publicKey, attestation, issued, pending, completion,
-    recoveredHealth, progress, reminder };
+    recoveredHealth, progress, reminder, ...(nativeDeployment && { nativeDeployment }) };
   const verified = verifyStagingVaultRenewal(evidence, sourceRevision);
   assert.ok(verified.signedProgressVerified && verified.heldOnOlderLeaf && verified.heldOnMissingObserverOutcome);
   assert.equal(verified.restartReplayVerified, true);
   assert.equal(verified.advanceReminderVerified, true);
   assert.equal(verified.probeReceiptsVerified, true);
+  if (native) assert.equal(verified.nativeDeploymentVerified, true);
   console.log(JSON.stringify(verified));
   writeFileSync(output, JSON.stringify(evidence) + '\n', { mode: 0o644 });
 } finally {

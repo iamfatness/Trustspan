@@ -32,6 +32,17 @@ A terminated runner can leave an `active` lock. Inspect the existing dispatch fi
 
 Run the integration exercise on Linux with NGINX installed using `node test/control/nginx-deployment.mjs`. The test covers a successful rollout, a mismatched key, binding drift, read-only recovery of a lost response, application failure with the new leaf serving, and a separately approved rollback. [NGINX graceful reload behavior](https://nginx.org/en/docs/control.html)
 
+## Verify the issuer handoff
+
+For a renewed leaf, retain the signed `issuer-action-report` and the signed deployment report. Ask the reviewer for a binding file based on trusted enrollment. Its JSON fields are `schemaVersion` (1), `provider`, `workflow`, `version`, `policy`, `path`, `verification` (the full issuer-target verification object), and `deployment` (the full listener enrollment). The workflow, revision, and path identify the approved issuer impact. The reviewer’s policy must match the signed monitoring checkpoint. Both deployment observer IDs must match the locations in the approved impact.
+
+```sh
+node src/trust-renewal-deployment.mjs binding.json issuer-action.json deployment.json
+node src/trust-renewal-deployment.mjs binding.json issuer-action.json held-deployment.json rollback.json
+```
+
+The offline verifier matches the approved predecessor and confirmed replacement to the deployment and checks the issued leaf for the exact enrolled hostname. Both observers must verify the application check for a successful installation. A held report exits with status 3 and includes the observed disposition. A rollback report must reference that exact held deployment and show both observers succeeding on the predecessor. An invalid packet exits with status 2. [Certificate deployment plan](certificate-deployment-plan.md#delivery-sequence) · [Owned staging replay](candidate-package.md#verify-a-shorter-certificate-lifetime)
+
 ## Apache HTTP Server
 
 Use the same commands, signed evidence and key custody for a dedicated Apache HTTP Server 2.4 instance on Debian-compatible Linux. Set the enrollment adapter to `apache` and replace the local `nginx` field with an `apache` field pointing to `/usr/sbin/apache2`. Use the generated configuration as `httpd.conf` in the enrolled directory. It uses the Debian module paths, the `www-data` worker identity and one TLS virtual host with a loopback HTTP upstream. Run the control command and parent server under the authorized identity that can read the key and signal the dedicated parent process. Apache applies the change with a graceful restart. [Apache server commands](https://httpd.apache.org/docs/2.4/programs/httpd.html) · [Apache graceful restart](https://httpd.apache.org/docs/2.4/stopping.html)
