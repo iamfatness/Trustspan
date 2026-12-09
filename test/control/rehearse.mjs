@@ -121,22 +121,24 @@ const propose = (target, proposal, idem) => request(target, 'operator', '', { ta
 const revisionFor = (target, name) => readFileSync(stored(target, name + '.rev'), 'utf8').trim();
 
 async function gatewayObserve(target, workload, variant, phase, omit = false) {
+  let forwardTarget = 'deployment/' + workload;
   if (mode === 'rollout') {
-    await until('the staged gateway deployment', async () => {
+    const pod = await until('the staged gateway pod for ' + variant, async () => {
       try {
-        const { stdout } = await kubectl('--request-timeout=8s', '-n', target, 'get', 'deployment/' + workload, '-o', 'json');
-        const { metadata, spec, status } = JSON.parse(stdout);
-        return status.observedGeneration === metadata.generation && status.updatedReplicas === spec.replicas &&
-          status.availableReplicas === spec.replicas;
+        const { stdout } = await kubectl('--request-timeout=8s', '-n', target, 'get', 'pods', '-l', 'app=' + workload, '-o', 'json');
+        return JSON.parse(stdout).items.find(item => !item.metadata.deletionTimestamp &&
+          item.spec.volumes.some(volume => volume.configMap?.name === workload + '-' + variant) &&
+          item.status.conditions?.some(condition => condition.type === 'Ready' && condition.status === 'True'));
       } catch (error) {
         if (error.killed || /timeout|deadline exceeded|connection reset by peer/i.test(error.stderr ?? '')) return false;
         throw error;
       }
     }, 120_000);
+    forwardTarget = 'pod/' + pod.metadata.name;
   } else {
     await kubectl('-n', target, 'rollout', 'status', 'deployment/' + workload, '--timeout=70s');
   }
-  const forwardArgs = ['--context', context, '-n', target, 'port-forward', 'deployment/' + workload];
+  const forwardArgs = ['--context', context, '-n', target, 'port-forward', forwardTarget];
   let gatewayPort = 28444;
   let adminPort = 29901;
   let forwarded = '';
