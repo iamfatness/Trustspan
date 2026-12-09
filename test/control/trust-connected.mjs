@@ -1476,6 +1476,10 @@ try {
     assert.equal(stdout, '', 'File capture keeps the evidence out of stdout');
     return JSON.parse(readFileSync(args[outputFlag + 1], 'utf8'));
   };
+  const reviewConfig = files('pilot-checkpoint-review.json', { schemaVersion: 1, verification: pilotVerification,
+    enrollment: enrollmentFile, authorization: authorizationFile, dynatrace: dynatraceArgs[1], serviceNow: preflightArgs.at(-1) });
+  const runPilotCheckpointReview = (stage, capture, ...args) => JSON.parse(execFileSync(process.execPath,
+    ['src/trust-pilot-capture.mjs', 'verify-' + stage, reviewConfig, capture, ...args], { encoding: 'utf8', stdio: 'pipe' }));
   const enrollmentReview = JSON.parse(execFileSync(process.execPath, fullEnrollmentArgs, { encoding: 'utf8' }));
   assert.equal(enrollmentReview.enrollmentVerified, true);
   assert.equal(enrollmentReview.evidenceClass, 'fixture');
@@ -1586,6 +1590,13 @@ try {
   assert.deepEqual(JSON.parse(readFileSync(baselineCaptureFile, 'utf8')), baselineCapture);
   if (process.platform !== 'win32') assert.equal(statSync(baselineCaptureFile).mode & 0o777, 0o600);
   const { baseline: baselineHealth, baselineGraph } = baselineCapture;
+  const baselineReview = runPilotCheckpointReview('baseline', baselineCaptureFile);
+  assert.equal(baselineReview.evidenceClass, 'fixture');
+  assert.equal(baselineReview.stage, 'baseline');
+  assert.equal(baselineReview.checkpointSha256, hash(baselineCapture));
+  assert.equal(baselineReview.baseline.dependencies.connectorOriginsMatched, true);
+  assert.throws(() => runPilotCheckpointReview('pending', baselineCaptureFile));
+  assert.throws(() => runPilotCheckpointReview('baseline', baselineCaptureFile, '--require-live-evidence'), /requires a signed live-customer enrollment/);
   assert.equal(baselineCapture.schemaVersion, 3);
   assert.ok(verifyTrustExport(baselineGraph, 'trust-graph-impact', verifying));
   const wrongBaselineOrigin = editGraphImpact(baselineGraph, graph => {
@@ -1680,6 +1691,18 @@ try {
     }), error);
   }
   const { payload: openIncident } = openSignedEnvelope(pendingIncident, 'trust-incident', [verifying.coordinator]);
+  const pendingReview = runPilotCheckpointReview('pending', pendingCaptureFile);
+  assert.equal(pendingReview.checkpointSha256, hash(pendingCapture));
+  assert.equal(pendingReview.pending.incident, incidentIdForPartner);
+  assert.equal(pendingReview.pending.response.responseOperatorsVerified, true);
+  assert.equal(pendingReview.pending.traceCoverage.status, 'unknown');
+  assert.equal(pendingReview.pending.response.approvedOpening.primary.status, 'confirmed');
+  assert.throws(() => runPilotCheckpointReview('baseline', pendingCaptureFile));
+  const lateBaseline = editGraphImpact(baselineGraph, (graph, _, payload) => { graph.at = payload.at = waitingGraph.at; });
+  assert.throws(() => runPilotCheckpointReview('pending', files('late-baseline.json', { ...pendingCapture, baselineGraph: lateBaseline })),
+    /baseline dependency graph must precede the signed opening failure/);
+  assert.throws(() => runPilotCheckpointReview('pending', files('untrusted-pending.json', { ...pendingCapture,
+    pendingIncident: seal(openIncident, observer.privateKey) })), /Untrusted signer/);
   assert.ok(openIncident.events.at(-1).open);
   for (const [action, message] of [['acknowledged', 'acknowledgment'], ['mitigation', 'mitigation']]) {
     for (const [actions, error] of [
@@ -1839,7 +1862,16 @@ try {
   if (process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE) {
     mkdirSync(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, { recursive: true });
     writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, 'bundle.json'), JSON.stringify(automatedBundle) + '\n');
-    writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, 'verification.json'), JSON.stringify(verification) + '\n');
+    const packageFile = (path, data) => writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, path), data);
+    packageFile('verification.json', JSON.stringify(verification) + '\n');
+    packageFile('checkpoints.json', JSON.stringify({ schemaVersion: 1, verification: 'verification.json',
+      enrollment: 'enrollment.json', authorization: 'authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' }) + '\n');
+    packageFile('baseline.json', readFileSync(baselineCaptureFile));
+    packageFile('pending.json', readFileSync(pendingCaptureFile));
+    packageFile('enrollment.json', JSON.stringify(pilotEnrollment) + '\n');
+    packageFile('authorization.bin', authorization);
+    packageFile('dynatrace.json', JSON.stringify(dynatrace) + '\n');
+    packageFile('servicenow.json', JSON.stringify(serviceNow) + '\n');
   }
   assert.equal(verifyHealth(missingObserver).status, 'unverified');
   assert.equal(currentCheck(missingObserver, internalPath).status, 'unverified');

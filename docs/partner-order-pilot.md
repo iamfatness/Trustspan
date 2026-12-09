@@ -71,6 +71,17 @@ Use a new output filename in an existing directory on a filesystem with hard-lin
 
 The command reads coordinator evidence. Baseline capture fails if the signed graph is incomplete or differs from the enrolled scope and checked connector origins. Pending capture checks the approved connector origins, paths, support groups, and partner declaration before saving the open-order checkpoint. It also requires the approved opening destination to accept delivery and the operator to record acknowledgment and mitigation. Resolve any mismatch and rerun pending capture while the order is still open. Completion rechecks the saved pending graph before requesting recovery evidence. The completed bundle retains both signed checkpoints. The operator controls when to perform the test order and publish its application acknowledgment. The independent reviewer runs `verify-bundle` with the separately trusted verification file.
 
+### Review a checkpoint offline
+
+Before proceeding to the next pilot step, the operator or a second reviewer can verify the saved baseline or pending checkpoint. Supply the approved enrollment, authorization, connector reports, and a verification file obtained through trusted enrollment. Reuse the capture config or make a reviewer copy with `origin` and `tokenEnv` omitted. Both review commands run locally without a coordinator credential.
+
+~~~sh
+node src/trust-pilot-capture.mjs verify-baseline review-config.json pilot-baseline.json --require-live-evidence
+node src/trust-pilot-capture.mjs verify-pending review-config.json pilot-pending.json --require-live-evidence
+~~~
+
+The report includes the evidence class, exact checkpoint digest, workflow revision, and graph timing. The pending review additionally verifies that the baseline graph preceded the signed opening failure and that the open incident had approved delivery, acknowledgment, and mitigation. It preserves incomplete trace coverage as Unknown at the pending checkpoint. Continue the live run according to the approved order window. Use the completed bundle for recovery verification. [Pilot measurements](trust-observability-plan.md#pilot-and-measurement)
+
 For console locations and individual exports, use the [capture steps](trust-operations.md#capture-the-partner-order-pilot). The internal observer gap belongs in the post-recovery graph. Keep the required internal observation fresh until the incident actually closes.
 
 For a transport rejection, the coordinator waits for a second consecutive failed check before it opens the incident. Use a fresh reference for the first check and the approved failure reference for the confirming check.
