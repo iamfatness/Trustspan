@@ -46,7 +46,8 @@ const complete = verification('checkout-east');
 const delayed = verification('checkout-west');
 const rolloutTarget = verification('checkout-rollout');
 const handoffTarget = verification('checkout-handoff');
-const scopes = [complete, delayed, rolloutTarget, handoffTarget].map(entry => [entry.manifest.targetId, { ...verificationScope(entry), privateKey: coordinator.privateKey }]);
+const lateProbeTarget = verification('checkout-late-probe');
+const scopes = [complete, delayed, rolloutTarget, handoffTarget, lateProbeTarget].map(entry => [entry.manifest.targetId, { ...verificationScope(entry), privateKey: coordinator.privateKey }]);
 const trust = new TrustOperations(store, new Map(scopes));
 const ingress = { id: 'entry:checkout', name: 'Customer ingress' };
 const support = { id: 'checkout-operations', name: 'Checkout operations' };
@@ -218,7 +219,7 @@ try {
   assert.equal(approvedReadiness(earlierRollout).status, 'meets-criteria');
   assert.equal(approvedReadiness({ ...earlierRollout, health: strictRollout.health }, true).status, 'meets-criteria');
   assert.equal(approvedReadiness({ ...earlierRollout, health: strictRollout.health }).status, 'hold');
-  rollout.check(100, pinned, 'MLKEM768');
+  rollout.check(100, pinned, 'MLKEM768', true, -500);
   const fixedHealth = rollout.health(200);
   assert.equal(approvedReadiness({ ...strictRollout, health: fixedHealth }, true).status, 'hold');
   assert.equal(approvedReadiness({ ...strictRollout, health: fixedHealth }).status, 'hold');
@@ -230,6 +231,66 @@ try {
     { ...latestCriteria, requireApplicationOutcome: true }) });
   assert.equal(combined.status, 'hold');
   assert.ok(combined.cohorts.every(row => row.latestAccepted && row.reasons.includes('application-outcome-not-enrolled')));
+  const lateTimeline = enroll(lateProbeTarget, [edge, pinned], pathSupport);
+  const lateProbeScope = verificationScope(lateProbeTarget);
+  lateTimeline.check(-9_000, pinned, 'X25519MLKEM768');
+  const lateTimelineIncident = lateTimeline.incidentId(-9_000);
+  lateTimeline.check(0, edge, 'MLKEM768', true, -100);
+  const timelyHealth = lateTimeline.health();
+  const { payload: cutoffHealth } = openSignedEnvelope(timelyHealth, 'workflow-health', [lateProbeScope.coordinator]);
+  const lateProbeApproval = windowEnd => approveTransitionCriteria({ schemaVersion: 1, evidenceClass: 'fixture',
+    workflow, version: cutoffHealth.version, policy, monitoringSince: cutoffHealth.since, from, to: windowEnd,
+    selections, criteria: latestCriteria }, lateProbeScope, approval.privateKey, end - 130_000);
+  lateTimeline.check(100, pinned, 'X25519', true, -500);
+  const lateProbeHealth = lateTimeline.health(200);
+  const historicalReport = transitionReport(trust, lateProbeTarget.manifest.targetId, transitionInput, end + 200).evidence;
+  const atCutoff = verifyApprovedTransitionCoverage(historicalReport, timelyHealth, lateProbeApproval(to), lateProbeScope, Date.now(),
+    { assessAtWindowEnd: true });
+  assert.equal(atCutoff.readiness.status, 'meets-criteria');
+  const reconstruct = (report = historicalReport, health = lateProbeHealth) =>
+    verifyApprovedTransitionCoverage(report, health, lateProbeApproval(to), lateProbeScope, Date.now(), { assessAtWindowEnd: true });
+  const reconstructed = reconstruct();
+  assert.deepEqual(reconstructed.readiness.cohorts, atCutoff.readiness.cohorts);
+  assert.equal(reconstructed.readiness.status, 'meets-criteria');
+  assert.equal(reconstructed.readiness.workflowHealthCapturedAt, time(200));
+  assert.equal(reconstructed.totals.attempts, 2);
+  assert.equal(reconstructed.totals.legacy, 0);
+  const currentReport = transitionReport(trust, lateProbeTarget.manifest.targetId, { ...transitionInput, to: fixedWindow }, end + 200).evidence;
+  const later = verifyApprovedTransitionCoverage(currentReport, lateProbeHealth, lateProbeApproval(fixedWindow), lateProbeScope);
+  assert.equal(later.totals.legacy, 1);
+  assert.equal(later.readiness.status, 'hold');
+  assert.deepEqual(later.readiness.cohorts.find(row => row.observer === pinned[0]).reasons, ['latest-observation-not-accepted']);
+  const atDecision = verifyApprovedTransitionCoverage(historicalReport, lateProbeHealth, lateProbeApproval(to), lateProbeScope);
+  assert.equal(atDecision.readiness.status, 'hold');
+  assert.equal(atDecision.readiness.assessedAt, time(200));
+
+  const { payload: inconsistent } = openSignedEnvelope(historicalReport, 'trust-transition', [lateProbeScope.coordinator]);
+  const edgeSample = inconsistent.cohorts.find(row => row.vantage === edge[0]).samples[0];
+  assert.equal(edgeSample.probeReceivedAt, to);
+  edgeSample.probeReceivedAt = time(-1);
+  assert.throws(() => reconstruct(seal(inconsistent, coordinator.privateKey), timelyHealth), /different receipt times for the same probe/);
+
+  const { payload: previousReport } = openSignedEnvelope(historicalReport, 'trust-transition', [lateProbeScope.coordinator]);
+  delete previousReport.probeReceiptCutoff;
+  for (const cohort of previousReport.cohorts) {
+    delete cohort.probeReceiptTimeUnknown;
+    for (const sample of cohort.samples) delete sample.probeReceivedAt;
+  }
+  const previous = seal(previousReport, coordinator.privateKey);
+  assert.equal(reconstruct(previous, timelyHealth).readiness.status, 'meets-criteria');
+  assert.equal(reconstruct(previous).readiness.status, 'hold');
+
+  const lateProbePortfolio = { ...input, workflows: [first, { verification: lateProbeTarget, health: lateProbeHealth,
+    transition: historicalReport, transitionApproval: lateProbeApproval(to), incidentWindow: lateTimeline.incidentWindow(),
+    incidents: [lateTimeline.incident(lateTimelineIncident, 200)] }] };
+  const latePortfolioReview = verifyWorkflowPortfolio(lateProbePortfolio);
+  assert.equal(latePortfolioReview.transition.readiness.meetsCriteria, 2);
+  assert.equal(latePortfolioReview.transition.readiness.held, 0);
+  const lateWorkflow = latePortfolioReview.workflows.find(row => row.target === lateProbeTarget.manifest.targetId);
+  const lateCoverage = lateWorkflow.coverage.gaps.find(gap => gap.observer === pinned[0]);
+  assert.equal(lateCoverage.status, 'unverified');
+  assert.equal(lateCoverage.receipts[0].receiptTiming, 'after-cutoff');
+
   const latestHoldPortfolio = { ...input, workflows: [{ ...strictRollout, health: fixedHealth }, first] };
   const heldPortfolio = verifyWorkflowPortfolio(latestHoldPortfolio);
   assert.equal(heldPortfolio.transition.readiness.held, 1);
@@ -534,6 +595,18 @@ try {
   const handoffRosterPath = join(directory, 'handoff-roster.json');
   writeFileSync(handoffRosterPath, JSON.stringify(handoffRoster));
   const handoffAttestation = offlineReview(handoffManifest.manifest, '--roster', handoffRosterPath, '--sign-review', signingKeyFile);
+  const lateProbeManifest = writePacket(lateProbePortfolio, 'late-probe-transition');
+  const lateProbeRoster = { ...roster, workflows: [enrollment(complete), enrollment(lateProbeTarget)] };
+  const lateProbeRosterPath = join(directory, 'late-probe-roster.json');
+  writeFileSync(lateProbeRosterPath, JSON.stringify(lateProbeRoster));
+  const lateProbeAttestation = offlineReview(lateProbeManifest.manifest, '--roster', lateProbeRosterPath, '--sign-review', signingKeyFile);
+  const lateProbeAttestationPath = join(directory, 'late-probe-signed-review.json');
+  writeFileSync(lateProbeAttestationPath, JSON.stringify(lateProbeAttestation));
+  const lateProbeReview = offlineReview(lateProbeManifest.manifest, '--roster', lateProbeRosterPath,
+    '--verify-review', lateProbeAttestationPath, '--reviewer-key', reviewKeyFile);
+  assert.deepEqual(lateProbeReview.review.transition, latePortfolioReview.transition);
+  assert.equal(lateProbeReview.packetSha256, hash(lateProbePortfolio));
+
   rmSync(signingKeyFile);
   const handoffAttestationPath = join(directory, 'handoff-signed-review.json');
   writeFileSync(handoffAttestationPath, JSON.stringify(handoffAttestation));
