@@ -1582,12 +1582,19 @@ function paintDraft(parent, row, draft) {
   }
   const graphReview = confirmed?.graphPathReview;
   const optionalPaths = [];
+  const removedPaths = [];
   if (graphReview) {
     put(form, 'h4', 'Additional paths from the trust graph');
     for (const path of graphReview.paths) {
       const item = put(form, 'div', '', 'trust-path');
-      const description = path.from.name + ' → ' + path.to.name;
-      if (edit && path.reviewable && !path.reviewed) {
+      const description = path.from && path.to ? path.from.name + ' → ' + path.to.name : 'Optional path ' + shortFingerprint(path.id);
+      if (edit && path.removable) {
+        const choice = put(item, 'label', '');
+        const check = put(choice, 'input', '');
+        check.type = 'checkbox';
+        choice.append(document.createTextNode(' Remove from reviewed scope · ' + description));
+        removedPaths.push({ check, id: path.id });
+      } else if (edit && path.reviewable && !path.reviewed) {
         const choice = put(item, 'label', '');
         const check = put(choice, 'input', '');
         check.type = 'checkbox';
@@ -1596,7 +1603,11 @@ function paintDraft(parent, row, draft) {
       } else {
         put(item, 'p', description + (path.reviewed ? ' · Reviewed as optional' : ' · Review pending'));
       }
-      put(item, 'p', path.sources.map(source => source.id ? source.id + ' · ' + label(source.status) : 'Operator declaration').join(' · '), 'meta');
+      if (path.status === 'absent') put(item, 'p', 'Absent from current graph sources', 'meta');
+      if (path.reviewed && path.status === 'unknown') put(item, 'p', 'Current relationship coverage is Unknown', 'meta');
+      if (path.sources.length) {
+        put(item, 'p', path.sources.map(source => source.id ? source.id + ' · ' + label(source.status) : 'Operator declaration').join(' · '), 'meta');
+      }
     }
   }
   if (!edit) return;
@@ -1654,9 +1665,10 @@ function paintDraft(parent, row, draft) {
       }];
     }));
     const reviewed = optionalPaths.filter(path => path.check.checked).map(path => path.id);
+    const remove = removedPaths.filter(path => path.check.checked).map(path => path.id);
     return request('/' + row.target + '/' + draft.id + '/confirm', credential,
       { snapshot: row.snapshotHash, requiredPaths: included.map(item => item.id),
-        ...(reviewed.length && { graphPathReview: { revision: graphReview.revision, paths: reviewed } }),
+        ...(reviewed.length || remove.length ? { graphPathReview: { revision: graphReview.revision, paths: reviewed, ...(remove.length && { remove }) } } : {}),
         successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes, decisions,
         consumers: (await Promise.all(included.map(item => item.consumers()))).flat(),
         telemetry: included.flatMap(item => item.telemetry()) }, workflowRoute);

@@ -3455,9 +3455,9 @@ try {
   const adapterArchive = { kind: 'service', ref: 'settlement-archive', name: 'Settlement archive' };
   const adapterCall = { from: checkoutGraph, to: adapterArchive, relation: 'calls' };
   const optionalPathId = hash({ from: checkoutGraph.ref, to: adapterArchive.ref });
-  const refreshAdapterCall = async version => {
+  const refreshAdapterCall = async (version, present = true) => {
     const snapshot = signGraphSnapshot({ ...adapterSnapshot, version, observedAt: new Date().toISOString(),
-      edges: [...adapterSnapshot.edges, adapterCall] }, graphObserver.privateKey);
+      edges: present ? [...adapterSnapshot.edges, adapterCall] : adapterSnapshot.edges }, graphObserver.privateKey);
     const response = await fetch(adapterEndpoint, { method: 'POST',
       headers: { authorization: 'Bearer ' + roles.collector, 'content-type': 'application/json' }, body: JSON.stringify(snapshot) });
     assert.equal(response.status, 200);
@@ -3497,8 +3497,22 @@ try {
   const reviewStatus = page.getByText(optionalDescription + ' · Reviewed as optional', { exact: true });
   await reviewStatus.waitFor({ state: 'attached' });
   assert.equal(await reviewPath.count(), 0);
+  await refreshAdapterCall(reviewedPath.version, false);
+  await page.locator('#refresh-trust-health').click();
+  const removePath = scopePanel.getByRole('checkbox', { name: 'Remove from reviewed scope · ' + optionalDescription, includeHidden: true });
+  await removePath.waitFor({ state: 'attached' });
+  if (!(await scopePanel.evaluate(details => details.open))) await scopePanel.locator(':scope > summary').click();
+  await removePath.check();
+  const removePathResponse = confirmPaths();
+  await scopePanel.getByRole('button', { name: 'Confirm required paths' }).click();
+  const removeResult = await removePathResponse;
+  const removed = await removeResult.json();
+  assert.equal(removeResult.status(), 200, removed.error);
+  assert.notEqual(removed.version, reviewedPath.version);
+  assert.ok(!removed.reviewedPaths.includes(optionalPathId));
+  assert.deepEqual(removed.paths.map(path => path.id), reviewedPath.paths.map(path => path.id));
 
-  console.log('Chrome verified optional adapter path review, trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
+  console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();
   server.kill();

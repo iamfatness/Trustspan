@@ -25,7 +25,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { signWorkflowPortfolioReview, verifySignedPortfolioReview } from '../../src/trust-portfolio.mjs';
 import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
-import { capturePilot } from '../../src/trust-pilot-capture.mjs';
+import { capturePilot, verifyPilotReapproval } from '../../src/trust-pilot-capture.mjs';
 import { approvePilotEnrollment, assertPilotApprovedDestinations, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
 import { incidentBackupRouteId, incidentDestinationFingerprint } from '../../src/trust-notification-status.mjs';
 import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
@@ -3237,8 +3237,8 @@ try {
   const archive = { kind: 'service', ref: 'SERVICE-adapter-archive', name: 'Adapter receipt archive' };
   const archiveCall = { from: { kind: 'service', ref: partnerPath.to.id, name: partnerPath.to.name }, to: archive, relation: 'calls' };
   const archivePath = hash({ from: archiveCall.from.ref, to: archive.ref });
-  const ingestArchivePath = async (version, coverage) => {
-    const submission = signAdapterSnapshot({ ...qualificationSnapshot, version, observedAt: new Date().toISOString(), coverage, edges: [archiveCall] });
+  const ingestArchivePath = async (version, coverage, edges = [archiveCall]) => {
+    const submission = signAdapterSnapshot({ ...qualificationSnapshot, version, observedAt: new Date().toISOString(), coverage, edges });
     const result = await read(collectorAccess, adapterEndpoint, submission);
     assert.equal(verifyGraphSourceIngestion({ ...result, submission }, verifying).disposition, 'applied');
   };
@@ -3293,8 +3293,73 @@ try {
   assert.equal(openHealth(adapterHealth).reviewedPathsSha256, hash(adapterAccepted.graph.workflowPathReview.reviewed));
   assert.equal((await partnerApi('confirm', currentScope)).version, adapterConfirmed.version);
 
+  const removeArchivePath = revision => ({ ...currentScope, graphPathReview: { revision, paths: [], remove: [archivePath] } });
+  const assertRemovalHeld = async coverage => {
+    await ingestArchivePath(adapterConfirmed.version, coverage, []);
+    const { graphPathReview } = await operatorWorkflow();
+    assert.equal(graphPathReview.paths[0].status, 'unknown');
+    assert.equal(graphPathReview.paths[0].removable, false);
+    await assert.rejects(partnerApi('confirm', removeArchivePath(graphPathReview.revision)), /current evidence of absence/);
+    return queryArchiveScope();
+  };
+  await assertRemovalHeld('unavailable');
+  const partialArchive = await assertRemovalHeld('partial');
+  assert.equal(partialArchive.graph.reviewedGraphPathStates[0].status, 'unknown');
+  const forgedAbsence = editGraphImpact(partialArchive.evidence, graph => { graph.reviewedGraphPathStates[0].status = 'absent'; });
+  assert.throws(() => verifyTrustExport(forgedAbsence, 'trust-graph-impact', verifying),
+    /Reviewed graph path states differ from signed graph coverage/);
+
+  const absentScope = async () => {
+    await ingestArchivePath(adapterConfirmed.version, 'complete', []);
+    const { graphPathReview } = await operatorWorkflow();
+    assert.equal(graphPathReview.paths[0].status, 'absent');
+    assert.equal(graphPathReview.paths[0].removable, true);
+    return graphPathReview;
+  };
+  const firstAbsence = await absentScope();
+  await ingestArchivePath(adapterConfirmed.version, 'complete');
+  await assert.rejects(partnerApi('confirm', removeArchivePath(firstAbsence.revision)), /Graph paths changed; reload before confirming/);
+  const absence = await absentScope();
+
+  async function captureArchiveBaseline(workflow, replaces) {
+    activePartnerVersion = workflow.version;
+    await partnerApi('check', await probeInternal());
+    await partnerApi('check', await probeGateway());
+    await (await submitOrder(controlPath, 'control-partner'))();
+    await (await submitOrder(partnerPath, 'replacement-partner'))();
+    const replacesBaselineSha256 = hash(replaces);
+    const authorization = canonicalJSON({ ...partnerScenario, approvedRevision: workflow.version, replacesBaselineSha256 });
+    const enrollment = approvePilotEnrollment({ ...replacementPlan, authorizationSha256: digest(authorization), replacesBaselineSha256,
+      enrollment: { ...pilotPlan.enrollment, version: workflow.version } }, approver.privateKey, verifying);
+    const input = { enrollment, authorization, preflights: pilotPreflights };
+    const capture = await capturePilot('baseline', { origin: base, token: reviewerAccess, ...input }, verifying);
+    return { capture, input };
+  }
+  const absentBaseline = await captureArchiveBaseline(adapterConfirmed, replacementCapture);
+  const absentGraph = verifyTrustExport(absentBaseline.capture.baselineGraph, 'trust-graph-impact', verifying);
+  assert.equal(absentGraph.reviewedGraphPathStates[0].status, 'absent');
+  const archiveRemoved = await partnerApi('confirm', removeArchivePath(absence.revision));
+  assert.notEqual(archiveRemoved.version, adapterConfirmed.version);
+  assert.ok(!archiveRemoved.reviewedPaths.includes(archivePath));
+  assert.deepEqual(archiveRemoved.paths.map(path => path.id), adapterConfirmed.paths.map(path => path.id));
+  await ingestArchivePath(archiveRemoved.version, 'complete', []);
+  await assert.rejects(capturePilot('baseline', { origin: base, token: reviewerAccess, ...absentBaseline.input }, verifying),
+    /Workflow health differs from the approved pilot version/);
+  const removedBaseline = await captureArchiveBaseline(archiveRemoved, absentBaseline.capture);
+  const removedReview = verifyPilotReapproval(absentBaseline, removedBaseline, verifying);
+  assert.deepEqual(removedReview.changes, [{ path: archivePath, previousRole: 'optional', replacementRole: null,
+    from: archiveCall.from.ref, to: archive.ref, previousCoverage: 'absent' }]);
+
   if (process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE) {
     const directory = process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE;
+    for (const [prefix, stage] of [['archive-absent', absentBaseline], ['archive-removed', removedBaseline]]) {
+      const resumeConfig = { schemaVersion: 1, verification: 'verification.json', enrollment: prefix + '-enrollment.json',
+        authorization: prefix + '-authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' };
+      for (const [suffix, content] of Object.entries({ 'baseline.json': stage.capture, 'enrollment.json': stage.input.enrollment,
+        'authorization.bin': stage.input.authorization, 'checkpoints.json': resumeConfig })) {
+        writeFileSync(join(directory, prefix + '-' + suffix), typeof content === 'string' ? content : JSON.stringify(content) + '\n');
+      }
+    }
     for (const [name, document] of Object.entries({ 'adapter-path-pending': adapterPending.evidence,
       'adapter-path-unrefreshed': adapterUnrefreshed.evidence, 'adapter-path-reviewed': adapterAccepted.evidence, 'adapter-path-health': adapterHealth })) {
       writeFileSync(join(directory, name + '.json'), JSON.stringify(document) + '\n');

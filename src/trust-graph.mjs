@@ -84,6 +84,54 @@ function verifyWorkflowPathReview(graph) {
   assert.deepEqual(graph.gaps.filter(gap => gap.source === pathReviewSource), graphPathReviewGaps(graph),
     'Workflow path review gaps differ from the signed graph and enrollment');
 }
+function reviewedGraphPathStatus(origins, sightings, sources, complete = true) {
+  if (sightings.some(source => ['current', 'observed', 'declared'].includes(source.status))) return 'present';
+  if (!complete || sightings.length || sources.some(source => source.status !== 'current') ||
+    origins.some(origin => !sources.some(source => source.id === origin.id && source.signer === origin.signer))) return 'unknown';
+  return 'absent';
+}
+
+function reviewedGraphPathStates(details, graph) {
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  const observed = new Map();
+  for (const edge of graph.edges) {
+    const from = nodes.get(edge.from);
+    const to = nodes.get(edge.to);
+    if (edge.relation === 'calls' && from?.kind === 'service' && to?.kind === 'service') {
+      observed.set(hash({ from: from.ref, to: to.ref }), edge.sources);
+    }
+  }
+  return Object.entries(details).sort(([a], [b]) => a.localeCompare(b)).map(([path, data]) => ({
+    path, ...data, status: reviewedGraphPathStatus(data.origins, observed.get(path) ?? [], graph.sources, !graph.truncated),
+  }));
+}
+
+function verifyReviewedGraphPathStates(graph) {
+  const states = graph.reviewedGraphPathStates;
+  if (states === undefined) return;
+  assert.ok(Array.isArray(states) && states.length, 'Expected reviewed graph path states');
+  const details = new Map();
+  const reviewed = new Set(graph.workflowPathReview?.reviewed ?? []);
+  for (const { path, from, to, origins, status } of states) {
+    assert.ok(reviewed.has(path) && !details.has(path), 'Graph path state is outside the signed review');
+    for (const node of [from, to]) {
+      requireShape(node, ['id', 'name']);
+      assert.match(node.id, refPattern);
+      assert.match(node.name, labelPattern);
+    }
+    assert.equal(path, hash({ from: from.id, to: to.id }), 'Graph path state changed its directed relationship');
+    assert.ok(['present', 'absent', 'unknown'].includes(status));
+    assert.ok(Array.isArray(origins) && new Set(origins.map(origin => hash(origin))).size === origins.length);
+    for (const origin of origins) {
+      requireShape(origin, ['id', 'signer']);
+      assert.match(origin.id, identifier);
+      assert.match(origin.signer, sha256);
+    }
+    details.set(path, { from, to, origins });
+  }
+  assert.deepEqual(states, reviewedGraphPathStates(Object.fromEntries(details), graph), 'Reviewed graph path states differ from signed graph coverage');
+}
+
 const discoveryIsUnverified = health => Boolean(health?.snapshotAt &&
   ['stale', 'unknown', 'unconfigured'].includes(health.coverage.status));
 const discoveryGap = root => ({ node: root, source: 'discovery', reason: 'The retained connector topology is unverified' });
@@ -533,13 +581,24 @@ export class TrustGraph {
       }
     }
     collect(config.declared, null, 'declared');
-    for (const rule of config.sources) {
+    const sources = config.sources.map(rule => {
       const snapshot = this.#sourceSnapshot(scope, workflow, rule, now);
       collect(snapshot.edges, rule.id, snapshot.status);
+      return { id: rule.id, signer: rule.signer, status: snapshot.status };
+    });
+    for (const id of workflow.reviewedGraphPaths ?? []) {
+      if (topologyPaths.has(id) || paths.has(id)) continue;
+      const prior = workflow.reviewedGraphPathDetails?.[id];
+      paths.set(id, { id, from: prior?.from ?? null, to: prior?.to ?? null, sources: [], reviewed: true });
     }
-    const candidates = [...paths.values()].sort((a, b) => a.id.localeCompare(b.id)).map(path => ({
-      ...path, reviewable: path.sources.some(({ status }) => status === 'current' || status === 'declared'),
-    }));
+    const candidates = [...paths.values()].sort((a, b) => a.id.localeCompare(b.id)).map(path => {
+      const prior = workflow.reviewedGraphPathDetails?.[path.id];
+      const origins = sources.filter(source => path.sources.some(item => item.id === source.id))
+        .map(({ id, signer }) => ({ id, signer }));
+      const details = path.sources.length ? { from: path.from, to: path.to, origins } : prior ?? null;
+      const status = details ? reviewedGraphPathStatus(details.origins, path.sources, sources) : 'unknown';
+      return { ...path, details, status, reviewable: status === 'present', removable: path.reviewed && status === 'absent' };
+    });
     return candidates.length ? { revision: hash({ workflow: workflow.version, paths: candidates }), paths: candidates } : null;
   }
 
@@ -837,6 +896,9 @@ export class TrustGraph {
       tlsAlgorithmGaps: algorithms, tlsTrustAnchorGaps: anchors, workflowPathReview,
       ...(hasConsumerCoverage && { consumerCoverageSha256: hash(consumerState) }),
       truncated: selected.length !== edges.size || peers.some(source => source.truncated) };
+    if (workflow.reviewedGraphPathDetails) {
+      published.reviewedGraphPathStates = reviewedGraphPathStates(workflow.reviewedGraphPathDetails, published);
+    }
     published.gaps.push(...graphPathReviewGaps(published));
     const revision = hash(published);
     const retained = new Set([...sources.flatMap(source => [source.receipt, source.completeReceipt]),
@@ -1087,6 +1149,7 @@ export function verifyGraphImpact(payload, scope) {
   assert.deepEqual(graph.gaps.filter(gap => gap.source === 'ServiceNow ownership'), ownershipGaps, 'ServiceNow ownership gaps differ from graph nodes');
   assert.equal(new Set(graph.edges.map(edge => edge.id)).size, graph.edges.length);
   verifyWorkflowPathReview(graph);
+  verifyReviewedGraphPathStates(graph);
   const opened = new Map();
   function readDeployment(id) {
     const cache = 'artifact-deployment:' + id;
@@ -1498,6 +1561,7 @@ export function verifyGraphImpact(payload, scope) {
   return { kind: payload.kind, workflow: graph.workflow, revision, direction: input.direction, affected: result.matches.length,
     rootAffected: result.rootAffected, matchesByConfidence, workflowDependency, observedAlternatives, truncated: result.truncated, at,
     ...(graph.tlsAlgorithmGaps && { tlsAlgorithmGaps: graph.tlsAlgorithmGaps }),
+    ...(graph.reviewedGraphPathStates && { reviewedGraphPathStates: graph.reviewedGraphPathStates }),
     ...(graph.tlsTrustAnchorGaps && { tlsTrustAnchorGaps: graph.tlsTrustAnchorGaps }),
     ...(ownershipGaps.length && { ownershipGaps }),
     ...(consumerGaps.length && { consumerCoverageGaps: consumerGaps }),

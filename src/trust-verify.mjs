@@ -700,6 +700,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   }
   if (kind === 'workflow-health') {
     if (Object.hasOwn(payload, 'reviewedPathsSha256')) assert.match(payload.reviewedPathsSha256, sha256);
+    if (Object.hasOwn(payload, 'reviewedGraphPathDetailsSha256')) assert.match(payload.reviewedGraphPathDetailsSha256, sha256);
     assert.equal(payload.schemaVersion, 1);
     assert.equal(payload.targetSha256, scope.selected.targetSha256);
     assert.match(payload.version, /^[a-f0-9]{64}$/);

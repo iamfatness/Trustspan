@@ -98,7 +98,7 @@ Use the previous `verify-baseline` report's `checkpointSha256` as `replacesBasel
 node src/trust-pilot-capture.mjs verify-reapproval previous-review-config.json previous-baseline.json replacement-review-config.json replacement-baseline.json --require-live-evidence
 ~~~
 
-The report verifies both approvals, their signed baseline scopes, and the replacement approval's reference to the exact prior checkpoint. It lists newly reviewed paths, paths removed from review, and changes between required and optional. It includes both revisions, monitoring start times, and accountable owner references. Run the remaining pilot checkpoints against the replacement approval. [P0 acceptance](must-have-features.md#p0--first-partner-order-pilot) · [Workflow evidence specification](trust-observability-spec.md#functional-requirements)
+The report verifies both approvals, their signed baseline scopes, and the replacement approval's reference to the exact prior checkpoint. It lists newly reviewed paths, paths removed from review, and changes between required and optional. It includes both revisions, monitoring start times, and accountable owner references. When retiring an adapter-reported optional call, capture the prior baseline after a complete source refresh confirms its absence and before removing it from scope. The verifier reports `previousCoverage: "absent"` on the removed path when the prior baseline verifies that state. Run the remaining pilot checkpoints against the replacement approval. [P0 acceptance](must-have-features.md#p0--first-partner-order-pilot) · [Workflow evidence specification](trust-observability-spec.md#functional-requirements)
 
 ## Hand off the offline review
 
