@@ -49,7 +49,8 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         ...(report.partnerConsumerImpact && { partnerConsumerImpact: report.partnerConsumerImpact }),
         ...(report.pilotEnrollment && { pilotEnrollment: report.pilotEnrollment }),
         ...(report.pilotPreflights && { pilotPreflights: report.pilotPreflights }),
-        ...(report.pilotIncidentWindow && { pilotIncidentWindow: report.pilotIncidentWindow }) }),
+        ...(report.pilotIncidentWindow && { pilotIncidentWindow: report.pilotIncidentWindow }),
+        ...(report.pilotBaselineGraph && { pilotBaselineGraph: report.pilotBaselineGraph }) }),
     });
   }
   assert.equal(manifest.workflow, scenario.workflow);
@@ -213,6 +214,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   let controlOutcomeVerified = false;
   let postRecoveryControlVerified = false;
   let httpsEndpointsVerified = false;
+  let connectorDiscoveryVerified = false;
   if (report.baselineHealth) {
     const enrollment = { schemaVersion: report.pendingGraph ? 2 : 1, targetSha256: scope.selected.targetSha256, workflow: manifest.workflow,
       version: manifest.version, policy: manifest.policy, supportGroup: manifest.supportGroup, outcome: manifest.outcome,
@@ -227,12 +229,21 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         pair.httpsObserver = { signer: location.signer, endpoint: location.endpoint };
       }
     }
-    const snapshots = { baseline: report.baselineHealth, pending: report.waitingForOrder, recovery: report.partnerRecovery,
+    const snapshots = { baseline: report.baselineHealth, baselineGraph: report.pilotBaselineGraph,
+      pending: report.waitingForOrder, recovery: report.partnerRecovery,
       graph: report.dependencyGraph, pendingGraph: report.pendingGraph, incidentWindow: report.pilotIncidentWindow };
     const pilot = verifyPilotReview(report.pilotEnrollment ?? enrollment, { ...snapshots, preflights: report.pilotPreflights,
       ...(report.partnerConsumerImpact && { cbomEvidence: { inventory: report.signedCbom, health: report.missingObserver },
         consumerImpact: report.partnerConsumerImpact }),
     }, scope);
+    if (pilot.dependencyQueries.baseline?.discovery) {
+      const checkpoint = pilot.dependencyQueries.baseline.discovery;
+      assert.equal(checkpoint.coverage.status, 'current');
+      assert.equal(pilot.dependencyQueries.pending?.discovery?.coverage.status, 'partial');
+      for (const discovery of [pilot.dependencyQueries.pending?.discovery, pilot.dependencyQueries.recovery.discovery,
+        pilot.certificateImpact?.discovery]) assert.equal(discovery?.configurationSha256, checkpoint.configurationSha256);
+      connectorDiscoveryVerified = true;
+    }
     if (report.pilotPreflights) {
       assert.equal(pilot.connectorPreflightsVerified, true);
       connectorPreflightsVerified = true;
@@ -349,7 +360,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(pendingTraceCoverageVerified && { pendingTraceCoverageVerified }),
     ...(connectorPreflightsVerified && { connectorPreflightsVerified }),
     ...(preflightCaptureVerified && { preflightCaptureVerified }),
-    ...(connectorOriginsVerified && { connectorOriginsVerified }),
+    ...(connectorOriginsVerified && { connectorOriginsVerified }), ...(connectorDiscoveryVerified && { connectorDiscoveryVerified }),
     ...(partnerRelationshipVerified && { partnerRelationshipVerified }),
     ...(connectorIngressVerified && { connectorIngressVerified }),
     ...(ciOwnershipVerified && { ciOwnershipVerified }),
@@ -366,9 +377,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     '--require-pilot-bundle', '--require-approved-destinations', '--require-pilot-ci-ownership', '--require-authorized-pilot-order',
     '--require-coordinator-build', '--require-pilot-incident-window', '--require-control-outcome', '--require-preflight-capture',
     '--require-connector-origins', '--require-partner-relationship', '--require-pilot-export-builds', '--require-workflow-cbom', '--require-bound-cbom',
-    '--require-bound-https-endpoints', '--require-probe-receipt-timing', '--require-transport-confirmation', '--require-cbom-probe-receipts'];
+    '--require-bound-https-endpoints', '--require-probe-receipt-timing', '--require-transport-confirmation', '--require-cbom-probe-receipts',
+    '--require-discovery-checkpoints'];
   assert.ok(report && flags.every(flag => ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints] [--require-probe-receipt-timing] [--require-transport-confirmation] [--require-cbom-probe-receipts]');
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints] [--require-probe-receipt-timing] [--require-transport-confirmation] [--require-cbom-probe-receipts] [--require-discovery-checkpoints]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = flags.some(flag => pilotFlags.includes(flag));
   if (flags.includes('--require-graph') || requirePilotEvidence) {
@@ -376,6 +388,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   }
   if (requirePilotEvidence) assert.ok(evidence.signedCbom, 'Missing signed CBOM');
   const result = verifyPartnerOutage(evidence, source, flags.length > 0);
+  if (flags.includes('--require-discovery-checkpoints')) assert.ok(result.connectorDiscoveryVerified, 'Missing verified connector discovery checkpoints');
   if (flags.includes('--require-workflow-cbom')) assert.ok(result.workflowCbomVerified, 'Missing workflow-scoped CBOM');
   if (flags.includes('--require-bound-cbom')) assert.ok(result.boundCbomVerified, 'Missing CBOM bound to the signed workflow health');
   if (flags.includes('--require-bound-https-endpoints')) assert.ok(result.httpsEndpointsVerified, 'Missing approved HTTPS endpoints for the pilot');
@@ -433,6 +446,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       pendingGraph: evidence.pendingGraph, cbomEvidence: { inventory: evidence.signedCbom, health: evidence.missingObserver },
       consumerImpact: evidence.partnerConsumerImpact,
       ...(evidence.pilotIncidentWindow && { incidentWindow: evidence.pilotIncidentWindow }),
+      ...(evidence.pilotBaselineGraph && { baselineGraph: evidence.pilotBaselineGraph }),
     }, scope);
     const bundleReview = verifyPilotReviewBundle(bundle, scope);
     result.pilotBundleVerified = bundleReview.completeBundleVerified;
@@ -473,7 +487,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     }
     if (requireExportBuilds) {
       assert.deepEqual(bundleReview.verifiedExportBuilds,
-        ['cbom', 'certificate-impact', 'incident', 'incident-window', 'pending-dependencies', 'recovery-dependencies'],
+        [...(evidence.pilotBaselineGraph ? ['baseline-dependencies'] : []), 'cbom', 'certificate-impact', 'incident',
+          'incident-window', 'pending-dependencies', 'recovery-dependencies'],
         'Every pilot export must match the approved coordinator build');
       result.verifiedExportBuilds = bundleReview.verifiedExportBuilds;
     }

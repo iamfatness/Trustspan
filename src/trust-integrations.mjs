@@ -99,6 +99,7 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
       lastAttempt === successfulAt ? 'succeeded' : 'failed';
     const result = { refreshSeconds: config?.refreshSeconds ?? null, snapshotAt, success, failure, lastAttempt, lastResult,
       ...(sha256.test(config?.revision ?? '') && { configurationRevision: config.revision }),
+      ...(revision && { configurationSha256: revision }),
       ...(config?.credentialsUnavailable && { credentialsUnavailable: true }) };
     return { ...result, coverage: discoveryCoverage(result, new Date(now).toISOString()) };
   }
