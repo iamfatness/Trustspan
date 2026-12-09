@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { digest, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { gitCommit, requireShape, sha256 } from '../../src/release-state.mjs';
 import { verifyMonitoringRestoreRecoverySnapshot, verifyMonitoringRestoreSet } from '../../src/release-restore.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
-import { compareEvidenceRetention, verifyEvidenceRetentionSnapshot } from '../../src/trust-retention.mjs';
+import { compareEvidenceRetention, measureFootprintCaptureWindow, verifyEvidenceRetentionSnapshot } from '../../src/trust-retention.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [mode, input, argument, snapshot, ...extra] = process.argv.slice(2);
@@ -52,7 +52,7 @@ function prepare() {
   write('config.json', original);
 }
 
-async function verify(packet, revision, archive) {
+async function verify(packet, revision, archive, capture) {
   assert.match(revision, gitCommit);
   requireShape(packet, ['schemaVersion', 'verification', 'reports', 'before', 'held', 'recovered', 'storage']);
   assert.equal(packet.schemaVersion, 1);
@@ -78,7 +78,7 @@ async function verify(packet, revision, archive) {
   assert.equal(storage.heldWriteStatus, 409);
   assert.equal(storage.incompleteApprovalRejected, true);
   const report = packet.reports.find(item => item.target === primaryId).report;
-  const recovery = await verifyMonitoringRestoreRecoverySnapshot(report, packet.before, packet.recovered, scope, archive);
+  const recovery = await verifyMonitoringRestoreRecoverySnapshot(report, packet.before, packet.recovered, scope, archive, undefined, capture);
   const [before, held, recovered] = [packet.before, packet.held, packet.recovered].map(document => {
     verifyTrustExport(document, 'trust-incident', scope);
     return openSignedEnvelope(document, 'trust-incident', [scope.coordinator]).payload;
@@ -95,13 +95,18 @@ async function verify(packet, revision, archive) {
   return { evidenceClass: storage.evidenceClass, sourceRevision: revision, targets: result.targets.map(item => item.target),
     snapshotSha256: result.snapshotSha256, snapshotBytes: recovery.snapshotBytes, independentStandbyClaim: true,
     heldWriteRejected: true, reconciliationMs: result.reconciliationMs, recoveryMs: recovery.recoveryMs,
-    incident: recovered.id, recoveryVerified: true };
+    incident: recovered.id, recoveredAt: recovery.recoveredAt, recoveryVerified: true,
+    ...(recovery.backupCapture && { backupCapture: recovery.backupCapture }) };
 }
 
 async function verifyFootprint() {
   const packet = read('restore.json');
   const archive = join(input, 'snapshot.sqlite');
-  const restore = await verify(packet, argument, archive);
+  const captureNames = ['source-capture.json', 'recovered-capture.json'];
+  assert.ok(snapshot === undefined || snapshot === '--require-captures', 'Unknown footprint verification option');
+  const captures = snapshot === '--require-captures' || captureNames.some(name => existsSync(join(input, name))) ? captureNames.map(read) : [];
+  const [earlierCapture, laterCapture] = captures;
+  const restore = await verify(packet, argument, archive, earlierCapture);
   const scope = verificationScope(packet.verification.find(config => config.manifest.targetId === primaryId));
   const { payload: storage } = openSignedEnvelope(packet.storage, storageKind, scope.trust.evidenceKeys.slice(0, 1));
   const before = read('checkout-before.json');
@@ -126,10 +131,18 @@ async function verifyFootprint() {
   assert.ok(countsDelta['incident-events'].all.records > 0);
   assert.equal(countsDelta['incident-actions'].all.records, 0);
   assert.ok(storedPayloadBytesDelta > 0);
+  let captureWindow;
+  if (captures.length) {
+    captureWindow = measureFootprintCaptureWindow({ footprint: opening, capture: earlierCapture },
+      { footprint: recovered, capture: laterCapture }, scope);
+    assert.ok(captureWindow.earlier.completedAt <= storage.sourceStoppedAt &&
+      captureWindow.later.startedAt >= restore.recoveredAt,
+    'Footprint captures must bracket standby reconciliation and checkout recovery');
+  }
   return { ...restore, workflow: opening.workflow, workflowRevision: opening.workflowRevision,
     recoveredSnapshotSha256: recovered.snapshotSha256, recoveredSnapshotBytes: recovered.snapshotBytes,
     storedPayloadBytesDelta, signedApplicationOutcomesAdded: countsDelta['application-outcomes'].all.records,
-    footprintSnapshotsVerified: true };
+    footprintSnapshotsVerified: true, ...(captureWindow && { captureWindow }) };
 }
 
 async function captureHeld() {

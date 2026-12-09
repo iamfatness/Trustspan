@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { argoStep, readArgoApplication } from './release-argo.mjs';
-import { fileDigest, verifySnapshot } from './release-backup.mjs';
+import { fileDigest, verifyBackupCapture, verifySnapshot } from './release-backup.mjs';
 import { loadConfig } from './release-config.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
@@ -286,10 +286,20 @@ export function verifyMonitoringRestoreRecovery(report, before, after, scope, no
     evidenceSha256: { restore: hash(report), incidentBefore: hash(before), incidentAfter: hash(after) } };
 }
 
-export async function verifyMonitoringRestoreRecoverySnapshot(report, before, after, scope, snapshot, now = Date.now()) {
+export async function verifyMonitoringRestoreRecoverySnapshot(report, before, after, scope, snapshot, now = Date.now(), capture) {
   const recovery = verifyMonitoringRestoreRecovery(report, before, after, scope, now);
   const { snapshotSha256, targetSha256, incidentWorkflow, incident } = recovery;
   const backup = await verifySnapshot(snapshot, snapshotSha256, { immutable: true });
+  let backupCapture;
+  if (capture !== undefined) {
+    const verified = verifyBackupCapture(capture, scope, now);
+    assert.ok(verified.snapshotSha256 === snapshotSha256 && verified.snapshotBytes === backup.bytes,
+      'Backup capture differs from the archived recovery snapshot');
+    assert.ok(verified.completedAt <= recovery.restoredAt, 'Backup capture must complete before the restore hold begins');
+    const captured = Date.parse(verified.completedAt);
+    backupCapture = { startedAt: verified.startedAt, completedAt: verified.completedAt, receiptSha256: hash(capture),
+      captureToRestoreMs: Date.parse(recovery.restoredAt) - captured, captureToRecoveryMs: Date.parse(recovery.recoveredAt) - captured };
+  }
   const source = pathToFileURL(snapshot);
   source.searchParams.set('immutable', '1');
   const db = new DatabaseSync(source, { readOnly: true });
@@ -304,7 +314,7 @@ export async function verifyMonitoringRestoreRecoverySnapshot(report, before, af
     }
     assert.equal(await fileDigest(snapshot), snapshotSha256, 'The snapshot changed during incident verification');
     return { ...recovery, snapshotVerified: true, snapshotBytes: backup.bytes,
-      archivedIncidentEvents: events.length, archivedIncidentActions: actions.length };
+      archivedIncidentEvents: events.length, archivedIncidentActions: actions.length, ...(backupCapture && { backupCapture }) };
   } finally {
     db.close();
   }
@@ -342,7 +352,7 @@ function monitoringRestoreReport(guard, scope, entry) {
 export async function restorationCLI(argv) {
   const [command, ...args] = argv;
   const { values } = parseArgs({ args, options: Object.fromEntries(
-    ['config', 'database', 'target', 'observation', 'request', 'key', 'evidence', 'out', 'verification', 'incident-before', 'incident-after', 'snapshot'].map(name => [name, { type: 'string' }])) });
+    ['config', 'database', 'target', 'observation', 'request', 'key', 'evidence', 'out', 'verification', 'incident-before', 'incident-after', 'snapshot', 'capture'].map(name => [name, { type: 'string' }])) });
   let result;
   if (command === 'sign') {
     result = approveRestoration(readJson(values.request), readFileSync(values.key));
@@ -351,7 +361,9 @@ export async function restorationCLI(argv) {
   } else if (command === 'verify-monitoring-recovery') {
     const inputs = [readJson(values.evidence), readJson(values['incident-before']), readJson(values['incident-after']),
       verificationScope(readJson(values.verification))];
-    result = values.snapshot ? await verifyMonitoringRestoreRecoverySnapshot(...inputs, values.snapshot) :
+    assert.ok(values.capture === undefined || values.snapshot, 'Supply the archived snapshot with its signed capture');
+    const capture = values.capture === undefined ? undefined : readJson(values.capture);
+    result = values.snapshot ? await verifyMonitoringRestoreRecoverySnapshot(...inputs, values.snapshot, undefined, capture) :
       verifyMonitoringRestoreRecovery(...inputs);
   } else if (command === 'verify-monitoring-reports') {
     const configurations = readJson(values.verification);

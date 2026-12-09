@@ -5,8 +5,10 @@ import { closeSync, copyFileSync, createReadStream, fsyncSync, linkSync, lstatSy
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { openSignedEnvelope, readJson, seal } from './operator-evidence.mjs';
+import { loadConfig } from './release-config.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
-import { finished } from './release-state.mjs';
+import { finished, hash, requireShape, sha256 } from './release-state.mjs';
 import { restoreSchema } from './restore-guard.mjs';
 import { recoverInterruptedNotificationAttempts } from './trust-notification-status.mjs';
 
@@ -75,12 +77,36 @@ async function publishDatabase(output, prepare, verifyExisting) {
   }
 }
 
-export async function snapshotDatabase(database, output) {
+const backupCaptureKind = 'trust-backup-capture';
+
+export function verifyBackupCapture(document, scope, now = Date.now()) {
+  const { payload } = openSignedEnvelope(document, backupCaptureKind, [scope.coordinator]);
+  requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'enrollmentSha256',
+    'snapshotSha256', 'snapshotBytes', 'startedAt', 'completedAt']);
+  assert.equal(payload.schemaVersion, 1);
+  assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Backup capture belongs to another target');
+  assert.equal(payload.enrollmentSha256, hash(scope.verification), 'Backup capture belongs to another enrollment');
+  assert.match(payload.snapshotSha256, sha256);
+  assert.ok(Number.isSafeInteger(payload.snapshotBytes) && payload.snapshotBytes > 0, 'Invalid captured snapshot size');
+  const window = [payload.startedAt, payload.completedAt];
+  assert.ok(window.every(value => Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value) &&
+    payload.startedAt <= payload.completedAt && Date.parse(payload.completedAt) <= now + 5_000, 'Invalid backup capture window');
+  return payload;
+}
+
+export async function snapshotDatabase(database, output, scope) {
   const source = new DatabaseSync(database, { readOnly: true });
   try {
     return await publishDatabase(output, async file => {
+      const startedAt = new Date().toISOString();
       await backup(source, file);
-      return verifySnapshot(file, await fileDigest(file));
+      const summary = await verifySnapshot(file, await fileDigest(file));
+      if (!scope) return summary;
+      const capture = seal({ schemaVersion: 1, kind: backupCaptureKind, targetSha256: scope.selected.targetSha256,
+        enrollmentSha256: hash(scope.verification), snapshotSha256: summary.sha256, snapshotBytes: summary.bytes,
+        startedAt, completedAt: new Date().toISOString() }, scope.privateKey);
+      verifyBackupCapture(capture, scope);
+      return { ...summary, capture };
     });
   } finally {
     source.close();
@@ -129,11 +155,27 @@ export async function backupCLI(argv) {
   const [command, ...args] = argv;
   const { values } = parseArgs({ args, options: {
     database: { type: 'string' }, output: { type: 'string' }, snapshot: { type: 'string' }, sha256: { type: 'string' },
-    directory: { type: 'string' },
+    directory: { type: 'string' }, config: { type: 'string' }, target: { type: 'string' },
+    capture: { type: 'string' }, verification: { type: 'string' },
   } });
-  if (command === 'snapshot' && values.database && values.output) return snapshotDatabase(values.database, values.output);
+  if (command === 'snapshot' && values.database && values.output) {
+    const { config, target } = values;
+    assert.equal(config !== undefined, target !== undefined, 'Supply both --config and --target to sign the capture');
+    const scope = config === undefined ? null : loadConfig(config).targets.get(target);
+    assert.notEqual(scope, undefined, 'Unknown coordinator target');
+    return snapshotDatabase(values.database, values.output, scope);
+  }
+  if (command === 'verify-capture') {
+    assert.ok(values.snapshot && values.capture && values.verification,
+      'Supply --snapshot, --capture and --verification to verify the signed capture');
+    const capture = verifyBackupCapture(readJson(values.capture), verificationScope(readJson(values.verification)));
+    const snapshot = await verifySnapshot(values.snapshot, capture.snapshotSha256, { immutable: true });
+    assert.equal(snapshot.bytes, capture.snapshotBytes, 'Backup capture size differs from the verified snapshot');
+    assert.equal(await fileDigest(values.snapshot), capture.snapshotSha256, 'Snapshot changed during capture verification');
+    return { ...capture, snapshotVerified: true };
+  }
   if (command === 'verify' && values.snapshot && values.sha256) return verifySnapshot(values.snapshot, values.sha256);
   if (command === 'archive' && values.snapshot && values.sha256 && values.directory) return archiveSnapshot(values.snapshot, values.sha256, values.directory);
   if (command === 'restore' && values.snapshot && values.sha256 && values.output) return restoreDatabase(values.snapshot, values.sha256, values.output);
-  throw new Error('Choose snapshot --database FILE --output FILE, verify --snapshot FILE --sha256 DIGEST, archive --snapshot FILE --sha256 DIGEST --directory DIR, or restore --snapshot FILE --sha256 DIGEST --output FILE');
+  throw new Error('Choose snapshot --database FILE --output FILE, verify --snapshot FILE --sha256 DIGEST, verify-capture --snapshot FILE --capture FILE --verification FILE, archive --snapshot FILE --sha256 DIGEST --directory DIR, or restore --snapshot FILE --sha256 DIGEST --output FILE');
 }

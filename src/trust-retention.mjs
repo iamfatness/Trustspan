@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
-import { fileDigest, verifySnapshot } from './release-backup.mjs';
+import { fileDigest, verifyBackupCapture, verifySnapshot } from './release-backup.mjs';
 import { loadConfig } from './release-config.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
@@ -177,6 +177,23 @@ export function compareEvidenceRetention(earlier, later, scope, now = Date.now()
     storedPayloadBytesDelta: sameTables ? end.storedPayloadBytes - start.storedPayloadBytes : null };
 }
 
+export function measureFootprintCaptureWindow(earlier, later, scope, now = Date.now()) {
+  const check = ({ footprint, capture }) => {
+    assert.equal(footprint.snapshotVerified, true, 'A backup capture requires a verified snapshot');
+    const verified = verifyBackupCapture(capture, scope, now);
+    assert.ok(verified.snapshotSha256 === footprint.snapshotSha256 && verified.snapshotBytes === footprint.snapshotBytes,
+      'Backup capture differs from the verified footprint snapshot');
+    assert.ok(verified.completedAt <= footprint.at, 'A footprint must be measured after backup capture');
+    return { ...verified, receiptSha256: hash(capture) };
+  };
+  const from = check(earlier);
+  const to = check(later);
+  assert.ok(from.completedAt <= to.startedAt && from.completedAt < to.completedAt,
+    'Backup captures must be in order without overlap');
+  const times = ({ startedAt, completedAt, receiptSha256 }) => ({ startedAt, completedAt, receiptSha256 });
+  return { earlier: times(from), later: times(to), elapsedMs: Date.parse(to.completedAt) - Date.parse(from.completedAt) };
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const [mode, ...args] = process.argv.slice(2);
@@ -185,6 +202,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       config: { type: 'string' }, target: { type: 'string' }, workflow: { type: 'string' }, report: { type: 'string' }, verification: { type: 'string' },
       earlier: { type: 'string' }, later: { type: 'string' },
       'earlier-snapshot': { type: 'string' }, 'later-snapshot': { type: 'string' },
+      'earlier-capture': { type: 'string' }, 'later-capture': { type: 'string' },
     } });
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     let result;
@@ -196,7 +214,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       result = await profileEvidenceRetention(input, scope);
     } else if (mode === 'compare') {
       const withSnapshots = values['earlier-snapshot'] !== undefined || values['later-snapshot'] !== undefined;
-      requireShape(values, ['earlier', 'later', 'verification', ...(withSnapshots ? ['earlier-snapshot', 'later-snapshot'] : [])]);
+      const withCaptures = values['earlier-capture'] !== undefined || values['later-capture'] !== undefined;
+      assert.ok(!withCaptures || withSnapshots, 'Supply both snapshots with their signed backup captures');
+      requireShape(values, ['earlier', 'later', 'verification', ...(withSnapshots ? ['earlier-snapshot', 'later-snapshot'] : []),
+        ...(withCaptures ? ['earlier-capture', 'later-capture'] : [])]);
       const earlier = read(values.earlier);
       const later = read(values.later);
       const scope = verificationScope(read(values.verification));
@@ -207,6 +228,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
           verifyEvidenceRetentionSnapshot(later, scope, values['later-snapshot']),
         ]);
         result = { ...result, snapshotsVerified: true, snapshotBytesDelta: end.snapshotBytes - start.snapshotBytes };
+        if (withCaptures) result.captureWindow = measureFootprintCaptureWindow(
+          { footprint: start, capture: read(values['earlier-capture']) },
+          { footprint: end, capture: read(values['later-capture']) }, scope);
       }
     } else {
       assert.equal(mode, 'verify', 'Choose profile, verify, or compare');

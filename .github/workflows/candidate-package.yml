@@ -357,7 +357,8 @@ jobs:
                 --earlier-snapshot /proof/workflow-footprint/earlier.sqlite --later-snapshot /proof/workflow-footprint/later.sqlite
               node src/trust-retention.mjs compare --verification /proof/workflow-footprint/verification.json \
                 --earlier /proof/workflow-footprint/earlier-checkout.json --later /proof/workflow-footprint/later-checkout.json \
-                --earlier-snapshot /proof/workflow-footprint/earlier.sqlite --later-snapshot /proof/workflow-footprint/later.sqlite
+                --earlier-snapshot /proof/workflow-footprint/earlier.sqlite --later-snapshot /proof/workflow-footprint/later.sqlite \
+                --earlier-capture /proof/workflow-footprint/earlier-capture.json --later-capture /proof/workflow-footprint/later-capture.json
               node test/control/verify-delegated-action.mjs /proof/delegated-agent-action.json "$1" --require-verifier-receipts --require-delegated-scope --require-identity-impact --require-delegated-cbom
               node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1" --require-ca-impact --require-workflow-outcome
               node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1" --require-ca-impact --require-workflow-outcome
@@ -436,7 +437,7 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/installed-pvc-restore,dst=/proof,readonly" \
             --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
-            test/control/staging-monitoring-restore.mjs verify-footprint /proof "$GITHUB_SHA"
+            test/control/staging-monitoring-restore.mjs verify-footprint /proof "$GITHUB_SHA" --require-captures
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-installed-pvc-restore
