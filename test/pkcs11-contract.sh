@@ -43,3 +43,10 @@ fi
 grep -Fq 'Token signature does not match the selected certificate' "$work/wrong.log"
 test ! -e "$work/wrong.der"
 echo 'PKCS #11 command contract, CMS interoperability, and certificate mismatch checks passed'
+
+if [[ -n "${TRUSTSPAN_PKCS11_FIXTURE_EVIDENCE:-}" ]]; then
+  cp fixtures/payment.xml "$work/payment.xml"
+  revision="${GITHUB_SHA:-}"
+  if [[ -z "$revision" ]]; then revision="$(git rev-parse HEAD)"; fi
+  node src/pkcs11-fixture-evidence.mjs capture "$work" "$revision" "$TRUSTSPAN_PKCS11_FIXTURE_EVIDENCE"
+fi

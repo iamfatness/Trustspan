@@ -50,10 +50,14 @@ jobs:
           node src/interop.mjs --output artifacts/interop.json --junit artifacts/interop.xml --summary artifacts/summary.md
       - name: Check website and authenticated data transfer profiles
         run: node src/transport-profiles.mjs --output artifacts/transport-profiles.json
-      - name: Validate the PKCS #11 signer contract
+      - name: 'Validate the PKCS #11 signer contract'
+        env:
+          TRUSTSPAN_PKCS11_FIXTURE_EVIDENCE: artifacts/pkcs11-fixture
         run: |
           export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"
           bash test/pkcs11-contract.sh
+      - name: Replay the detached payment fixture
+        run: node src/pkcs11-fixture-evidence.mjs verify artifacts/pkcs11-fixture "$GITHUB_SHA"
       - name: Exercise sustained payment traffic and receiver restart
         run: |
           export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"
@@ -75,4 +79,5 @@ jobs:
             artifacts/traffic.json
             artifacts/adapter.json
             artifacts/transport-profiles.json
+            artifacts/pkcs11-fixture/
           if-no-files-found: error

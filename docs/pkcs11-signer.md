@@ -28,4 +28,16 @@ java -cp "artifacts/classes:$TRUSTSPAN_BC_CLASSPATH" Peer verify \
   fixtures/payment.xml artifacts/hsm-signature.der signing-certificate.pem issuer.pem
 ```
 
-CI uses a software command double to check the OpenSC argument contract. The emitted CMS is verified by both OpenSSL and Bouncy Castle. The negative case rejects a valid signature from a token command whose key differs from the certificate. Vendor firmware, PIN handling, key attributes, throughput, and hardware custody need validation on the selected pilot module. [OASIS PKCS #11 v3.2](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/pkcs11-spec-v3.2.html) · [OpenSC release](https://github.com/OpenSC/OpenSC/releases/tag/0.27.1)
+## Replay the software fixture
+
+The Interop Lab workflow uses a software command double to check the OpenSC argument contract. OpenSSL and Bouncy Castle verify the emitted CMS. The contract test also checks that the adapter rejects a token-command signature whose key differs from the selected certificate.
+
+Download the `interop-evidence` artifact from a successful Interop Lab run and check out the source commit recorded for that run. Use OpenSSL 3.5 or later to replay the detached signature offline. Pass the checked-out revision independently of the artifact.
+
+```sh
+node src/pkcs11-fixture-evidence.mjs verify /path/to/interop-evidence/pkcs11-fixture "$(git rev-parse HEAD)"
+```
+
+The verifier checks the recorded file digests and verifies the signed ISO 20022 payment at the recorded fixture time against the included lab certificate chain. It repeats verification with a changed amount and with the other certificate, and requires both to fail. The artifact contains synthetic payment bytes, public certificates, and the detached signature. The CI run supplies the provenance for the fixture time, software command contract, and source revision.
+
+Vendor firmware, PIN handling, key attributes, throughput, and hardware custody need validation on the selected pilot module. [Interop Lab profiles](profiles.md) · [Trust Observability priorities](must-have-features.md) · [OASIS PKCS #11 v3.2](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/pkcs11-spec-v3.2.html) · [OpenSC release](https://github.com/OpenSC/OpenSC/releases/tag/0.27.1)
