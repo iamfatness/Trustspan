@@ -2139,11 +2139,25 @@ try {
   const completion = seal({ kind: 'certificate-renewal-completion', jobId: completedJobId, at: completedAt }, coordinator.privateKey);
   const renewalProgress = seal({ kind: 'certificate-renewal-progress', jobId: currentJobId, at: completedAt }, coordinator.privateKey);
   let renewalEvidenceAttempts = 0;
+  let renewalReviewRequests = 0;
+  let rawProgressRequests = 0;
   await page.route('**/api/v1/trust-settings/*/issuer-renewal?*', async route => {
     const url = new URL(route.request().url());
     assert.equal(route.request().method(), 'GET');
     if (url.searchParams.get('operation') === 'progress') {
       assert.equal(url.searchParams.get('id'), currentJobId);
+      if (url.searchParams.get('format') === 'review') {
+        renewalReviewRequests++;
+        return route.fulfill({ json: { evidence: renewalProgress, review: { at: completedAt,
+          replacementValiditySeconds: 24 * 3600, maximumReplacementLifetimeHours: 12, replacementLifetimeLimitMet: false,
+          clientChecks: [
+            { workflow: 'checkout', observer: 'east-client', supportGroup: 'payments', blocker: 'probe-receipt-time-unknown',
+              replacementObserved: true, probeReceivedAt: null, applicationOutcome: 'passed', operationSha256: hash('east order') },
+            { workflow: 'checkout', observer: 'west-client', supportGroup: 'settlement', blocker: 'application-outcome-missing',
+              replacementObserved: true, probeReceivedAt: completedAt, applicationOutcome: 'missing', operationSha256: hash('west order') },
+          ] } } });
+      }
+      rawProgressRequests++;
       return route.fulfill({ json: renewalProgress });
     }
     assert.equal(url.searchParams.get('operation'), 'evidence');
@@ -2210,12 +2224,23 @@ try {
   const renewalSummary = page.getByText(renewalLineage + ' · urgent · issued awaiting client', { exact: true });
   await renewalSummary.click();
   const renewalRow = renewalSummary.locator('..');
+  await renewalRow.getByRole('button', { name: 'Review client checks' }).click();
+  await renewalRow.getByRole('status').getByText('Client checks loaded.', { exact: true }).waitFor();
+  await renewalRow.getByText('Issued validity · 24 hours · approved limit 12 hours · Limit exceeded', { exact: true }).waitFor();
+  const eastRenewalCheck = renewalRow.getByRole('listitem').filter({ hasText: 'checkout · east-client' });
+  await eastRenewalCheck.getByText('Probe receipt time is Unknown', { exact: true }).waitFor();
+  await eastRenewalCheck.getByText('Current replacement observation · Verified', { exact: true }).waitFor();
+  const westRenewalCheck = renewalRow.getByRole('listitem').filter({ hasText: 'checkout · west-client' });
+  await westRenewalCheck.getByText('Awaiting acknowledgment for this operation', { exact: true }).waitFor();
+  await westRenewalCheck.getByText('Approved support group · settlement', { exact: true }).waitFor();
   const downloadProgress = renewalRow.getByRole('button', { name: 'Download signed renewal progress' });
   const progressDownload = page.waitForEvent('download');
   await downloadProgress.press('Enter');
   const progressFile = await progressDownload;
   assert.equal(progressFile.suggestedFilename(), 'renewal-progress-' + currentJobId.slice(0, 12) + '.json');
   assert.deepEqual(JSON.parse(readFileSync(await progressFile.path(), 'utf8')), renewalProgress);
+  assert.equal(renewalReviewRequests, 1);
+  assert.equal(rawProgressRequests, 0);
   await renewalRow.getByRole('status').filter({ hasText: 'Downloaded.' }).waitFor();
   const downloadRenewal = renewalRow.getByRole('button', { name: /^Download signed completion/ });
   assert.equal(await downloadRenewal.count(), 1);

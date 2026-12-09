@@ -1290,6 +1290,38 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       });
     }
 
+    function paintRenewalChecks(output, review) {
+      output.replaceChildren();
+      node(output, 'p', 'Captured ' + new Date(review.at).toLocaleString(), 'meta');
+      if (review.maximumReplacementLifetimeHours !== undefined) {
+        const issued = (review.replacementValiditySeconds / 3600).toLocaleString();
+        node(output, 'p', 'Issued validity · ' + issued + ' hours · approved limit ' + review.maximumReplacementLifetimeHours +
+          ' hours · ' + (review.replacementLifetimeLimitMet ? 'Within limit' : 'Limit exceeded'));
+      }
+      if (review.clientBlocker) node(output, 'p', 'The approved client scope is unavailable.');
+      const labels = {
+        'approved-scope-unavailable': 'Approved client scope is unavailable',
+        'probe-missing': 'Awaiting a signed probe',
+        'probe-stale': 'Probe evidence has expired',
+        'replacement-not-observed': 'Probe did not see the issued leaf',
+        'probe-receipt-time-unknown': 'Probe receipt time is Unknown',
+        'application-outcome-missing': 'Awaiting acknowledgment for this operation',
+        'application-outcome-unverified': 'Application outcome is unverified',
+        'application-outcome-failed': 'Application outcome failed',
+      };
+      const list = node(output, 'ul', '', 'trust-paths');
+      for (const check of review.clientChecks) {
+        const row = node(list, 'li', '', 'trust-path');
+        node(row, 'strong', [check.workflow, check.observer ?? 'Workflow observer'].join(' · '));
+        node(row, 'p', 'Approved support group · ' + (check.supportGroup ?? 'Unknown'), 'meta');
+        node(row, 'p', check.blocker ? labels[check.blocker] ?? words(check.blocker) : 'Client check verified');
+        node(row, 'p', 'Current replacement observation · ' + (check.replacementObserved ? 'Verified' : 'Unknown'), 'meta');
+        node(row, 'p', 'Probe received · ' + (check.probeReceivedAt ? new Date(check.probeReceivedAt).toLocaleString() : 'Unknown'), 'meta');
+        if (check.applicationOutcome) node(row, 'p', 'Application outcome · ' + words(check.applicationOutcome));
+        if (check.operationSha256) node(node(row, 'p', 'Operation ', 'meta'), 'code', check.operationSha256, 'trust-fingerprint');
+      }
+    }
+
     function renewalQueue() {
       if (!renewalPolicies.length) return;
       const block = section(parent, 'Scheduled certificate renewals');
@@ -1309,9 +1341,17 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (job?.actionId) node(row, 'p', 'Issuer request · ' + job.actionId.slice(0, 12), 'meta');
         if (job?.status === 'issuer-review-required') node(row, 'p', 'Refresh the issuer inventory and check the enrolled permissions.', 'meta');
         if (job && ['issued-awaiting-client', 'replacement-lifetime-exceeded', 'client-verified'].includes(job.status)) {
+          const route = 'issuer-renewal?operation=progress&id=' + job.id;
+          let reviewedEvidence;
           const form = node(row, 'form', '', 'trust-form');
-          perform(form, 'Download signed renewal progress', async () => {
-            const evidence = await api('issuer-renewal?operation=progress&id=' + job.id);
+          const checks = node(form, 'div');
+          perform(form, 'Review client checks', async () => {
+            const { evidence, review } = await api(route + '&format=review');
+            paintRenewalChecks(checks, review);
+            reviewedEvidence = evidence;
+          }, { pending: 'Reading evidence…', success: 'Client checks loaded.' });
+          perform(node(row, 'form', '', 'trust-form'), 'Download signed renewal progress', async () => {
+            const evidence = reviewedEvidence ?? await api(route);
             downloadTrustRecord('renewal-progress-' + job.id.slice(0, 12), evidence);
           }, { pending: 'Reading evidence…', success: 'Downloaded.' });
         }
