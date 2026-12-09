@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { digest, evidenceKeyId, openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { gitCommit, hash, requireShape } from '../../src/release-state.mjs';
+import { issuerImpactCheck } from '../../src/trust-issuer-actions.mjs';
 import { pathChecks } from '../../src/trust-vantages.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
@@ -18,8 +19,15 @@ export function verifyStagingVaultRenewal(packet, revision) {
   const authority = createPublicKey(packet.authority);
   assert.ok(![scope.coordinator, ...scope.trust.evidenceKeys, ...scope.trust.approvalKeys].map(evidenceKeyId).includes(evidenceKeyId(authority)));
   const { payload: stage } = openSignedEnvelope(packet.attestation, 'staging-vault-renewal', [authority]);
+  const multiObserver = Object.hasOwn(stage, 'requiredObservers');
+  if (multiObserver) {
+    assert.ok(hasProgress);
+    assert.deepEqual(stage.requiredObservers, ['east-client', 'west-client']);
+  }
+  const observers = multiObserver ? stage.requiredObservers : [null];
   requireShape(stage, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'vaultVersion', 'mount', 'actionRole', 'limitedSchedule',
-    'issuedSha256', 'pendingSha256', 'completionSha256', 'healthSha256', 'checkedAt', ...(hasProgress ? ['progressSha256'] : [])]);
+    'issuedSha256', 'pendingSha256', 'completionSha256', 'healthSha256', 'checkedAt', ...(hasProgress ? ['progressSha256'] : []),
+    ...(multiObserver ? ['requiredObservers'] : [])]);
   assert.equal(stage.evidenceClass, 'owned-staging');
   assert.equal(stage.sourceRevision, revision);
   assert.match(stage.vaultVersion, /^\d+\.\d+\.\d+$/);
@@ -44,7 +52,7 @@ export function verifyStagingVaultRenewal(packet, revision) {
 
   const issuer = new X509Certificate(packet.issuer);
   assert.ok(issuer.ca);
-  const checkpoints = [packet.issued, packet.pending, completion.issuerEvidence].map(document => {
+  const checkpoint = document => {
     const result = verifyTrustExport(document, 'issuer-action-report', scope);
     assert.equal(result.issuer, 'provider-applied');
     const { payload: report } = openSignedEnvelope(document, 'issuer-action-report', [scope.coordinator]);
@@ -55,69 +63,129 @@ export function verifyStagingVaultRenewal(packet, revision) {
     assert.ok(leaf.checkIssued(issuer) && leaf.verify(issuer.publicKey));
     assert.equal(digest(issuer.raw), report.proposal.issuerFingerprint);
     assert.equal(digest(leaf.raw), verified.replacementFingerprint);
-    const match = report.proposal.impact[0];
-    assert.equal(report.proposal.impact.length, 1);
-    const observed = report.observations.find(item => item.workflow === match.workflow && item.version === match.version &&
-      (!match.policy || item.policy === match.policy));
-    const path = observed?.paths.find(item => item.path.id === match.path);
-    assert.ok(path, 'Issuer action omits the enrolled checkout');
-    const check = pathChecks(path).find(item => (item.vantage ?? null) === match.vantage);
-    assert.ok(check, 'Issuer action omits the enrolled observer');
-    return { match, policy: observed.policy, client: result.client, at: report.at, check };
-  });
+    const { impact } = report.proposal;
+    assert.equal(impact.length, observers.length);
+    const matches = observers.map(observer => {
+      const match = impact.find(item => item.vantage === observer);
+      assert.ok(match, 'Issuer action omits the enrolled observer');
+      const proof = report.observations.find(item => item.workflow === match.workflow && item.version === match.version &&
+        (!match.policy || item.policy === match.policy));
+      const check = issuerImpactCheck(match, report.observations);
+      assert.ok(check, 'Issuer action omits the observer result');
+      return { match, policy: proof.policy, check };
+    });
+    for (const { match, policy } of matches) {
+      for (const field of ['workflow', 'version', 'path']) assert.equal(match[field], matches[0].match[field]);
+      assert.equal(policy, matches[0].policy);
+    }
+    return { matches, proposal: report.proposal, client: result.client, at: report.at };
+  };
+  const checkpoints = [packet.issued, packet.pending, completion.issuerEvidence].map(checkpoint);
   const [issued, pending, recovered] = checkpoints;
   assert.deepEqual(checkpoints.map(item => item.client), ['unverified', 'unverified', 'verified']);
   assert.ok(issued.at < pending.at && pending.at < recovered.at);
-  assert.equal(issued.check.evidence, null);
-  assert.equal(pending.check.outcome?.status, 'missing');
-  assert.equal(recovered.check.outcome?.status, 'passed');
+  assert.ok(checkpoints.every(item => hash(item.proposal) === hash(issued.proposal)));
+  assert.ok(issued.matches.every(({ check }) => check.evidence === null));
+  const pendingStatuses = multiObserver ? ['passed', 'missing'] : ['missing'];
+  assert.deepEqual(pending.matches.map(({ check }) => check.outcome?.status), pendingStatuses);
+  const readProbe = check => openSignedEnvelope(check.evidence, 'workflow-check', scope.trust.evidenceKeys);
+  const readAcknowledgedOrder = (check, fingerprint) => {
+    assert.equal(check.outcome?.status, 'passed');
+    const { payload: probe, signer } = readProbe(check);
+    const { payload: outcome, signer: outcomeSigner } = openSignedEnvelope(check.outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
+    assert.notEqual(signer, outcomeSigner);
+    assert.equal(probe.trust, 'accepted');
+    assert.equal(probe.operation, 'passed');
+    assert.equal(probe.identitySha256, fingerprint);
+    assert.equal(outcome.operationSha256, probe.operationSha256);
+    assert.equal(outcome.assertion, 'order-recorded');
+    assert.equal(outcome.result, 'passed');
+    return { probe, outcome, signer, outcomeSigner };
+  };
+  const completedOrders = recovered.matches.map(({ check }, index) => {
+    const waiting = pending.matches[index].check;
+    assert.deepEqual(waiting.evidence, check.evidence, 'The acknowledgment must belong to the pending checkout order');
+    const result = readAcknowledgedOrder(check, verified.replacementFingerprint);
+    if (pendingStatuses[index] === 'missing') assert.ok(result.outcome.observedAt > pending.at);
+    else assert.deepEqual(waiting.outcome, check.outcome);
+    return result;
+  });
   if (hasProgress) {
     assert.equal(stage.progressSha256, hash(packet.progress));
-    requireShape(packet.progress, ['pending', 'lifetime', 'ready']);
-    const progress = ['pending', 'lifetime', 'ready'].map(name => {
+    const names = ['pending', 'lifetime', 'ready'];
+    requireShape(packet.progress, multiObserver ? ['lagging', ...names] : names);
+    const readProgress = name => {
       const checked = verifyTrustExport(packet.progress[name], 'certificate-renewal-progress', scope);
       assert.equal(checked.jobId, verified.jobId);
       assert.equal(checked.issuerActionId, verified.issuerActionId);
       assert.equal(checked.replacementFingerprint, verified.replacementFingerprint);
       assert.equal(checked.replacementValiditySeconds, verified.replacementValiditySeconds);
-      assert.equal(checked.clientChecks[0].replacementObserved, true);
-      return checked;
-    });
+      const { payload } = openSignedEnvelope(packet.progress[name], 'certificate-renewal-progress', [scope.coordinator]);
+      const capture = checkpoint(payload.issuerEvidence);
+      assert.equal(hash(capture.proposal), hash(issued.proposal));
+      const checks = observers.map(observer => checked.clientChecks.find(row => row.observer === observer));
+      assert.equal(checked.clientChecks.length, observers.length);
+      return { ...checked, checks, capture };
+    };
+    const progress = names.map(readProgress);
+    assert.ok(progress.every(item => item.checks.every(row => row.replacementObserved)));
     const [awaitingOutcome, overLimit, ready] = progress;
     assert.ok(pending.at <= awaitingOutcome.at && awaitingOutcome.at < overLimit.at && overLimit.at <= ready.at && ready.at <= recovered.at);
     assert.deepEqual(progress.map(item => item.status), ['issued-awaiting-client', 'replacement-lifetime-exceeded', 'client-verified']);
-    assert.equal(awaitingOutcome.clientChecks[0].applicationOutcome, 'missing');
-    assert.equal(awaitingOutcome.clientChecks[0].probeSha256, hash(pending.check.evidence));
-    assert.equal(overLimit.clientChecks[0].applicationOutcome, 'passed');
+    assert.deepEqual(awaitingOutcome.checks.map(row => row.applicationOutcome), pendingStatuses);
+    assert.deepEqual(awaitingOutcome.checks.map(row => row.probeSha256), pending.matches.map(({ check }) => hash(check.evidence)));
+    assert.ok([overLimit, ready].every(item => item.checks.every((row, index) => row.applicationOutcome === 'passed' &&
+      row.probeSha256 === hash(recovered.matches[index].check.evidence))));
+    for (const item of [overLimit, ready]) {
+      assert.deepEqual(item.capture.matches.map(({ check }) => check.outcome), recovered.matches.map(({ check }) => check.outcome));
+    }
     assert.equal(overLimit.client, 'verified');
     assert.equal(overLimit.replacementLifetimeLimitMet, false);
     assert.equal(overLimit.scheduleRevision, stage.limitedSchedule.revision);
     assert.equal(ready.scheduleRevision, priorSchedule.revision);
+    if (multiObserver) {
+      const lagging = readProgress('lagging');
+      assert.ok(issued.at < lagging.at && lagging.at < pending.at);
+      assert.equal(lagging.status, 'issued-awaiting-client');
+      assert.equal(lagging.client, 'unverified');
+      assert.deepEqual(lagging.checks.map(row => row.replacementObserved), [true, false]);
+      const [first, second] = lagging.capture.matches.map(({ check }) => check);
+      assert.deepEqual(first.evidence, recovered.matches[0].check.evidence);
+      assert.deepEqual(first.outcome, recovered.matches[0].check.outcome);
+      const older = readAcknowledgedOrder(second, verified.predecessorFingerprint);
+      const [east, west] = completedOrders;
+      assert.notEqual(east.signer, west.signer);
+      assert.equal(older.signer, west.signer);
+      assert.equal(east.outcomeSigner, west.outcomeSigner);
+      assert.equal(older.outcomeSigner, west.outcomeSigner);
+      const orders = [east, west, older];
+      assert.equal(new Set(orders.map(({ probe }) => probe.operationSha256)).size, orders.length);
+      assert.deepEqual(east.probe.endpoint, west.probe.endpoint);
+      assert.deepEqual(older.probe.endpoint, west.probe.endpoint);
+      assert.equal(east.probe.endpoint.requestTargetSha256, digest('/checkout'));
+      assert.deepEqual(orders.map(({ probe }) => probe.dns?.addresses), [['127.0.0.1'], ['127.0.0.2'], ['127.0.0.2']]);
+    }
   }
-  assert.deepEqual(pending.check.evidence, recovered.check.evidence, 'The acknowledgment must belong to the pending checkout order');
-  const { payload: probe, signer } = openSignedEnvelope(pending.check.evidence, 'workflow-check', scope.trust.evidenceKeys);
-  const { payload: outcome, signer: outcomeSigner } = openSignedEnvelope(recovered.check.outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
-  assert.notEqual(signer, outcomeSigner);
-  assert.equal(probe.trust, 'accepted');
-  assert.equal(probe.operation, 'passed');
-  assert.equal(probe.identitySha256, verified.replacementFingerprint);
-  assert.equal(outcome.operationSha256, probe.operationSha256);
-  assert.equal(outcome.assertion, 'order-recorded');
-  assert.equal(outcome.result, 'passed');
-  assert.ok(outcome.observedAt > pending.at);
   verifyTrustExport(packet.recoveredHealth, 'workflow-health', scope);
   const { payload: health } = openSignedEnvelope(packet.recoveredHealth, 'workflow-health', [scope.coordinator]);
+  const { match } = recovered.matches[0];
   assert.equal(health.coordinatorBuild?.sourceRevision, revision);
-  assert.equal(health.workflow, recovered.match.workflow);
-  assert.equal(health.version, recovered.match.version);
-  assert.ok(checkpoints.every(item => item.policy === health.policy));
+  assert.equal(health.workflow, match.workflow);
+  assert.equal(health.version, match.version);
+  assert.ok(checkpoints.every(item => item.matches.every(row => row.policy === health.policy)));
   assert.ok(health.at >= completion.at && health.at <= stage.checkedAt);
-  assert.deepEqual(pathChecks(health.paths.find(item => item.path.id === recovered.match.path))[0].outcome.evidence, recovered.check.outcome.evidence);
+  const healthChecks = pathChecks(health.paths.find(item => item.path.id === match.path));
+  assert.equal(healthChecks.length, observers.length);
+  for (const { match, check } of recovered.matches) {
+    const observed = healthChecks.find(item => (item.vantage ?? null) === match.vantage);
+    assert.deepEqual(observed?.evidence, check.evidence);
+    assert.deepEqual(observed?.outcome.evidence, check.outcome.evidence);
+  }
   const { timing } = verified;
-  assert.equal(timing.requiredClientChecks, 1);
-  assert.equal(timing.requiredApplicationReceipts, 1);
-  assert.equal(timing.firstRetainedProbeAt, probe.observedAt);
-  assert.equal(timing.lastRequiredApplicationReceiptAt, recovered.check.outcome.receivedAt);
+  assert.equal(timing.requiredClientChecks, observers.length);
+  assert.equal(timing.requiredApplicationReceipts, observers.length);
+  assert.equal(timing.firstRetainedProbeAt, completedOrders.map(({ probe }) => probe.observedAt).sort()[0]);
+  assert.equal(timing.lastRequiredApplicationReceiptAt, recovered.matches.map(({ check }) => check.outcome.receivedAt).sort().at(-1));
   assert.equal(timing.latestRequiredEvidenceAt, timing.lastRequiredApplicationReceiptAt);
   assert.ok(timing.issuerToFirstRetainedProbeMs < timing.issuerToLatestRequiredEvidenceMs &&
     timing.issuerToLatestRequiredEvidenceMs <= timing.issuerToScheduleAdvancementMs);
@@ -125,7 +193,8 @@ export function verifyStagingVaultRenewal(packet, revision) {
     predecessorValiditySeconds: verified.predecessorValiditySeconds, replacementValiditySeconds: verified.replacementValiditySeconds,
     maximumReplacementLifetimeHours: verified.maximumReplacementLifetimeHours, rejectedLifetimeLimitHours: limit,
     replacementFingerprint: verified.replacementFingerprint, sameOrderAcknowledged: true, deadlineMet: true, timing,
-    ...(hasProgress && { signedProgressVerified: true }) };
+    ...(hasProgress && { signedProgressVerified: true }),
+    ...(multiObserver && { verifiedObservers: observers, heldOnOlderLeaf: true, heldOnMissingObserverOutcome: true }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
