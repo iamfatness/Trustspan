@@ -303,6 +303,13 @@ export function probeAlgorithms(transport) {
     .filter(([, name]) => name).map(([purpose, name]) => added('algorithm', purpose + ':' + name, name + ' · ' + purpose));
 }
 
+function probeReceiptTimingGaps(edges, receiptTimes) {
+  return edges.filter(edge => edge.relation === 'calls').flatMap(edge => edge.sources
+    .filter(source => source.kind === 'probe' && receiptTimes?.[source.reference] === null)
+    .map(source => ({ node: edge.to, source: 'workflow-probe receipt timing', path: source.path, vantage: source.vantage,
+      evidenceSha256: source.reference, reason: 'Probe receipt time is Unknown' })));
+}
+
 function tlsCoverageGaps(edges, httpsLocations, ldapsLocations, readProbe) {
   const algorithms = [];
   const anchors = [];
@@ -534,10 +541,11 @@ function targetCoverageGaps(graph, subject, scope) {
       if ((ssh && !existing) || (existing?.at && existing.at >= source.at)) continue;
       const { payload } = openSignedEnvelope(graph.documents[source.reference], 'workflow-check', scope.trust.evidenceKeys);
       if (!ssh && !payload.transport && !existing) continue;
-      const current = ssh ? payload.ssh?.hostTrust === 'verified' &&
+      const receiptTimeUnknown = graph.workflowEvidenceReceiptTimes?.[source.reference] === null;
+      const current = ssh ? !receiptTimeUnknown && payload.ssh?.hostTrust === 'verified' &&
         Date.parse(source.at) + graph.maxAgeSeconds * 1000 > Date.parse(graph.at) : source.status === 'observed';
       const selection = ssh ? payload.ssh?.keyExchange : tlsSelectionKnown(payload.transport, subject);
-      const reason = !current ? missing : selection ? null : unknownSelection;
+      const reason = receiptTimeUnknown ? 'Probe receipt time is Unknown' : !current ? missing : selection ? null : unknownSelection;
       byObserver(path).set(source.vantage, { node: to.id, path, vantage: source.vantage, at: source.at,
         evidenceSha256: source.reference, reason });
     }
@@ -731,6 +739,7 @@ export class TrustGraph {
     const edges = new Map();
     const proof = new Map();
     const clientObservations = new Map();
+    const workflowEvidenceReceiptTimes = new Map();
     const delegatedEnrollments = {};
     const federatedEnrollments = {};
     const retirementEnrollments = {};
@@ -814,7 +823,8 @@ export class TrustGraph {
         for (const edge of delegatedIdentityEdges(identityVerifier, rule)) attach(edge, { ...enrollment, status: 'unknown' });
       }
       for (const check of pathChecks(item)) {
-        const current = Date.parse(check.expiresAt) > now;
+        const fresh = Date.parse(check.expiresAt) > now;
+        const current = fresh && typeof check.probeReceivedAt === 'string';
         const status = current && check.trust === 'accepted' ? 'observed' : 'unknown';
         const origin = { name: 'workflow-probe', kind: 'probe', status, at: check.observedAt, vantage: check.vantage ?? null, path: path.id,
           fromRef: path.from.id, toRef: path.to.id };
@@ -822,8 +832,9 @@ export class TrustGraph {
           const reference = attach({ from: service(paths.get(path.id).from), to: destination, relation: 'calls' }, origin,
             [paths.get(path.id).from.ci?.support ?? null, owner], check.evidence);
           clientObservations.set(reference, check);
+          workflowEvidenceReceiptTimes.set(reference, check.probeReceivedAt ?? null);
         }
-        if (!current || check.trust !== 'accepted') gaps.push({ node: node(destination, owner), source: 'workflow-probe',
+        if (!fresh || check.trust !== 'accepted') gaps.push({ node: node(destination, owner), source: 'workflow-probe',
           vantage: check.vantage ?? null, reason: 'No current accepted client observation' });
         if (check.identitySha256 && !check.ssh) attach({ from: destination, to: added('certificate', check.identitySha256, 'TLS certificate'), relation: 'authenticates-with' },
           origin, [owner], check.evidence);
@@ -856,6 +867,7 @@ export class TrustGraph {
         }
         for (const record of check.decisions ?? []) {
           const event = record.decision;
+          if (record.evidence) workflowEvidenceReceiptTimes.set(hash(record.evidence), record.receivedAt);
           if (predecessor && event?.credentialSha256 === predecessor.ref &&
             (record.purpose === 'retirement' || event.result === 'accepted')) {
             const outcome = credentialControlStatus(record.status, record.purpose, current);
@@ -1023,7 +1035,11 @@ export class TrustGraph {
     const hiddenRequired = (topology.corrections ?? []).filter(({ kind, value }) => kind === 'path' && value.workflow === id && value.hidden)
       .map(({ value }) => hash({ from: value.from, to: value.to })).filter(path => required.has(path)).sort();
     const workflowPathReview = { required: [...required].sort(), reviewed: reviewedWorkflowPaths(workflow), hiddenRequired };
+    const retained = new Set([...sources.flatMap(source => [source.receipt, source.completeReceipt]),
+      ...selected.flatMap(edge => edge.sources.flatMap(source => [source.reference, source.probe]))]);
+    const receiptTimes = Object.fromEntries([...workflowEvidenceReceiptTimes].filter(([reference]) => retained.has(reference)));
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
+      workflowEvidenceReceiptTimes: receiptTimes,
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
       ...(Object.keys(httpsLocations).length && { requiredHttpsLocations: httpsLocations }),
       ...(Object.keys(ldapsLocations).length && { requiredLdapsLocations: ldapsLocations }),
@@ -1037,7 +1053,8 @@ export class TrustGraph {
       owner: draft?.entry.ci?.support ?? workflow.entry.ci.support,
       nodes: graphNodes, edges: selected, sources: sources.map(({ receipt, completeReceipt, ...state }) => state),
       gaps: [...gaps.filter(gap => !gap.node || nodeIds.has(gap.node)), ...algorithms, ...anchors,
-        ...delegatedIdentityGaps(delegatedEnrollments, selected), ...graphNodes.filter(node => node.ownershipIssue).map(ownershipGap)],
+        ...delegatedIdentityGaps(delegatedEnrollments, selected), ...graphNodes.filter(node => node.ownershipIssue).map(ownershipGap),
+        ...probeReceiptTimingGaps(selected, receiptTimes)],
       tlsAlgorithmGaps: algorithms, tlsTrustAnchorGaps: anchors, workflowPathReview,
       ...(hasConsumerCoverage && { consumerCoverageSha256: hash(consumerState) }),
       truncated: selected.length !== edges.size || peers.some(source => source.truncated) };
@@ -1046,8 +1063,6 @@ export class TrustGraph {
     }
     published.gaps.push(...graphPathReviewGaps(published));
     const revision = hash(published);
-    const retained = new Set([...sources.flatMap(source => [source.receipt, source.completeReceipt]),
-      ...selected.flatMap(edge => edge.sources.flatMap(source => [source.reference, source.probe]))]);
     return { ...published, revision, at: context.at, name: workflow.name, configuration: config,
       ...(includeEvidence && hasConsumerCoverage && { consumerCoverageEvidence: this.trust.consumerReport(target, id, now).evidence }),
       ...(includeEvidence && { evidenceSources: sources, documents: Object.fromEntries([...proof].filter(([id]) => retained.has(id))) }) };
@@ -1168,6 +1183,7 @@ export function verifyTargetGraphImpact(payload, scope) {
   const workflowDependencies = [];
   const observedAlternatives = [];
   const tlsGaps = [];
+  const receiptTimingGaps = [];
   const ownershipGaps = [];
   const coverageWorkflows = [];
   const retirementControls = [];
@@ -1184,6 +1200,7 @@ export function verifyTargetGraphImpact(payload, scope) {
     const valid = verifyGraphImpact({ ...item, kind: 'trust-graph-impact', at: payload.at }, scope);
     if (valid.truncated) assert.ok(payload.truncated);
     for (const gap of valid.ownershipGaps ?? []) ownershipGaps.push({ workflow: valid.workflow, ...gap });
+    for (const gap of valid.probeReceiptTimingGaps ?? []) receiptTimingGaps.push({ workflow: valid.workflow, ...gap });
     return valid;
   }
   function recordCoverage(graph) {
@@ -1215,6 +1232,7 @@ export function verifyTargetGraphImpact(payload, scope) {
     ...(ownershipGaps.length && { ownershipGaps }),
     workflowDependencies, observedAlternatives,
     ...(tlsGaps.length && { tlsAlgorithmGaps: tlsGaps }),
+    ...(receiptTimingGaps.length && { probeReceiptTimingGaps: receiptTimingGaps }),
     ...(subject && { coverageWorkflows }),
     ...(coverageProtocol && { coverageProtocol }),
     ...(retirementControls.length && { retirementControls }),
@@ -1241,6 +1259,10 @@ export function verifyGraphImpact(payload, scope) {
   assert.match(graph.version, sha256);
   const now = Date.parse(at);
   assert.ok(validTime(at) && graph.edges.length <= limits.collected);
+  const receiptTimes = graph.workflowEvidenceReceiptTimes;
+  if (receiptTimes !== undefined) assert.ok(receiptTimes && typeof receiptTimes === 'object' && !Array.isArray(receiptTimes),
+    'Invalid graph receipt times');
+  const verifiedReceiptReferences = new Set();
   const httpsLocations = graph.requiredHttpsLocations ?? {};
   const httpsPaths = Object.keys(httpsLocations);
   assert.ok(httpsPaths.length <= 100 && httpsPaths.every(path => sha256.test(path)), 'Invalid graph HTTPS enrollment paths');
@@ -1398,6 +1420,15 @@ export function verifyGraphImpact(payload, scope) {
     assert.equal(parsed.payload.workflow, graph.workflow);
     assert.equal(parsed.payload.version, graph.version);
     assert.ok(validTime(parsed.payload.observedAt) && Date.parse(parsed.payload.observedAt) <= now + 5000);
+    if (receiptTimes && (kind === 'workflow-check' || kind === 'workflow-verifier')) {
+      assert.ok(Object.hasOwn(receiptTimes, id), 'Graph omitted workflow evidence receipt timing');
+      const receivedAt = receiptTimes[id];
+      assert.ok(parsed.payload.observedAt <= at, 'Workflow evidence observation is after the graph cutoff');
+      assert.ok(kind === 'workflow-check' && receivedAt === null ||
+        validTime(receivedAt) && receivedAt <= at && Date.parse(parsed.payload.observedAt) <= Date.parse(receivedAt) + 5000,
+      'Workflow evidence receipt is outside the graph cutoff');
+      verifiedReceiptReferences.add(id);
+    }
     opened.set(cache, parsed);
     return parsed;
   };
@@ -1421,8 +1452,8 @@ export function verifyGraphImpact(payload, scope) {
     }
     return parsed.payload;
   }
-  function probeCurrent(check) {
-    return Date.parse(check.observedAt) + graph.maxAgeSeconds * 1000 > now;
+  function probeCurrent(check, reference) {
+    return receiptTimes?.[reference] !== null && Date.parse(check.observedAt) + graph.maxAgeSeconds * 1000 > now;
   }
   validateSources(configuration.sources.map(({ enrollment, ...rule }) => rule), scope.trust.evidenceKeys);
   validateEdges(configuration.declared, limits.declarations);
@@ -1478,7 +1509,7 @@ export function verifyGraphImpact(payload, scope) {
         assert.equal(event.path, source.path);
         assert.equal(event.vantage ?? null, source.vantage);
         assert.equal(event.observedAt, source.at);
-        assert.equal(source.status, probeCurrent(event) && event.trust === 'accepted' ? 'observed' : 'unknown');
+        assert.equal(source.status, probeCurrent(event, source.reference) && event.trust === 'accepted' ? 'observed' : 'unknown');
         if (edge.relation === 'calls') assert.ok(from.kind === 'service' && from.ref === source.fromRef && to.kind === 'service' && to.ref === source.toRef);
         else if (edge.relation === 'trusts') {
           assert.ok(from.kind === 'service' && from.ref === source.fromRef && to.kind === 'certificate' &&
@@ -1529,7 +1560,7 @@ export function verifyGraphImpact(payload, scope) {
           assert.deepEqual(event.endpoint, location.endpoint);
           validateSshObservation(event);
         }
-        assert.ok(sshDependencies(location.endpoint, event?.ssh, event && probeCurrent(event), now).some(link =>
+        assert.ok(sshDependencies(location.endpoint, event?.ssh, event && probeCurrent(event, source.reference), now).some(link =>
           link.subject.kind === to.kind && link.subject.ref === to.ref && link.relation === edge.relation &&
           link.name === source.name && link.status === source.status), 'SSH dependency differs from the enrolled observation');
       } else if (['credential-retirement-enrollment', 'retired-credential-check'].includes(source.kind)) {
@@ -1573,7 +1604,7 @@ export function verifyGraphImpact(payload, scope) {
             assert.deepEqual(probe.endpoint, location.endpoint);
           } else assert.equal(event.vantage, undefined, 'Use the default credential control observer');
           const decision = evaluateDecision(rule, event, now, graph.maxAgeSeconds);
-          assert.equal(source.outcome, credentialControlStatus(decision, event.purpose, probeCurrent(probe)), 'Credential control outcome differs from its receipt');
+          assert.equal(source.outcome, credentialControlStatus(decision, event.purpose, probeCurrent(probe, source.probe)), 'Credential control outcome differs from its receipt');
           assert.equal(source.status, source.outcome === 'still-accepted' ? 'observed' : 'unknown');
           if (!graph.truncated) {
             const call = { from: added('service', enrollment.fromRef), to: from, relation: 'calls' };
@@ -1593,7 +1624,7 @@ export function verifyGraphImpact(payload, scope) {
         assert.equal(source.name, event.source);
         assert.equal(source.at, event.observedAt);
         assert.equal(event.purpose, 'operation');
-        assert.equal(source.status, probeCurrent(probe) && evaluateDecision(source.rule, event, now, graph.maxAgeSeconds) === 'accepted' ? 'observed' : 'unknown',
+        assert.equal(source.status, probeCurrent(probe, source.probe) && evaluateDecision(source.rule, event, now, graph.maxAgeSeconds) === 'accepted' ? 'observed' : 'unknown',
           'Verifier coverage differs from the signed decision');
         const federation = event.profile === 'federated-session' && (scopedFederation || graph.tokenSignatureEnrollments);
         const verifier = scopedFederation && federation ? federatedVerifier(event.path, event.source) : added('verifier', event.source);
@@ -1884,6 +1915,12 @@ export function verifyGraphImpact(payload, scope) {
     for (const edge of configuration.declared) assert.ok(reported.get(edgeId(edge))?.some(source => source.name === 'operator' && source.kind === 'manual'),
       'Graph omitted a declared relationship');
   }
+  const receiptTimingGaps = probeReceiptTimingGaps(graph.edges, receiptTimes);
+  if (receiptTimes) {
+    assert.equal(verifiedReceiptReferences.size, Object.keys(receiptTimes).length, 'Graph includes unrelated receipt times');
+    assert.deepEqual(graph.gaps.filter(gap => gap.source === 'workflow-probe receipt timing'), receiptTimingGaps,
+      'Probe receipt timing gaps differ from the signed graph evidence');
+  }
   assert.deepEqual(result, traverseGraph(graph, input), 'Graph traversal differs from the signed dependency snapshot');
   const consumerReport = graphConsumerReport(graph, scope);
   const consumerGaps = input.direction === 'consumers' ?
@@ -1910,6 +1947,7 @@ export function verifyGraphImpact(payload, scope) {
   return { kind: payload.kind, workflow: graph.workflow, revision, direction: input.direction, affected: result.matches.length,
     rootAffected: result.rootAffected, matchesByConfidence, workflowDependency, observedAlternatives, truncated: result.truncated, at,
     ...(graph.tlsAlgorithmGaps && { tlsAlgorithmGaps: graph.tlsAlgorithmGaps }),
+    ...(receiptTimingGaps.length && { probeReceiptTimingGaps: receiptTimingGaps }),
     ...(graph.reviewedGraphPathStates && { reviewedGraphPathStates: graph.reviewedGraphPathStates }),
     ...(graph.tlsTrustAnchorGaps && { tlsTrustAnchorGaps: graph.tlsTrustAnchorGaps }),
     ...(ownershipGaps.length && { ownershipGaps }),

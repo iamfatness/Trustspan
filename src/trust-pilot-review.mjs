@@ -826,6 +826,10 @@ export function verifyPilotReview(plan, {
     const internal = pilotPathCheck(health, paths.internal);
     assert.equal(internal.evidence ? hash(internal.evidence) : undefined, internalObserverGap.graphProbeSha256,
       'Post-recovery health and the graph use different internal observer evidence');
+    if (internal.evidence && graph.workflowEvidenceReceiptTimes && Object.hasOwn(internal, 'probeReceivedAt')) {
+      assert.equal(graph.workflowEvidenceReceiptTimes[hash(internal.evidence)], internal.probeReceivedAt,
+        'Post-recovery health and the graph disagree on the internal probe receipt time');
+    }
     assert.equal(internal.status, 'unverified', 'Post-recovery health does not confirm the internal observer gap');
     if (internalObserverGap.status === 'stale') {
       assert.ok(internalObserverGap.expiresAt <= health.at, 'The internal observer was still current at the health checkpoint');
@@ -871,9 +875,19 @@ export function verifyPilotReview(plan, {
       return openSignedEnvelope(impactGraph.documents[source.reference], 'workflow-check', scope.trust.evidenceKeys).signer === partnerSigner;
     });
     assert.ok(partnerProbe, 'Reverse impact requires the post-recovery partner probe or a newer check from the same observer');
+    const probeReceivedAt = impactGraph.workflowEvidenceReceiptTimes?.[partnerProbe.reference];
+    if (probeReceivedAt !== undefined && Object.hasOwn(partnerHealthCheck, 'probeReceivedAt')) {
+      if (partnerProbe.reference === hash(partnerHealthCheck.evidence)) {
+        assert.equal(probeReceivedAt, partnerHealthCheck.probeReceivedAt, 'Reverse impact and workflow health disagree on the partner probe receipt time');
+      } else {
+        // A probe can arrive in the same millisecond after the coordinator signs workflow health.
+        assert.ok(partnerProbe.at > cbomCoverage.healthAt || probeReceivedAt >= cbomCoverage.healthAt,
+          'A newer reverse-impact probe was already available at the workflow health checkpoint');
+      }
+    }
     certificateImpact = { at: impactGraph.at, graphRevision: impactGraph.revision, path: paths.partner.path,
       observer: paths.partner.observer, certificateSha256: result.subject.ref, action: input.action,
-      probeSha256: partnerProbe.reference,
+      probeSha256: partnerProbe.reference, ...(probeReceivedAt !== undefined && { probeReceivedAt }),
       matches: result.matches, alternatives: result.alternatives, gaps: result.gaps, truncated: impactGraph.truncated || result.truncated };
   }
 
