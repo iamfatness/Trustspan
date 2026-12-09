@@ -171,6 +171,7 @@ assert.throws(() => verifyTrustExport(seal(wrongCoverage, coordinator.privateKey
   /outside the report scope/);
 const legacy = openSignedEnvelope(report.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
 delete legacy.windowEvidenceVersion;
+delete legacy.heartbeatEvidenceVersion;
 delete legacy.correlationEvidence;
 delete legacy.sourceEvidenceVersion;
 delete legacy.signalEvidenceVersion;
@@ -198,7 +199,7 @@ assert.equal(partialTls.status, 'partial');
 assert.deepEqual(partialTls.coverageEvidence.incomplete, unavailableTls.coverageEvidence.latest);
 assert.equal(verifyTrustExport(partial.evidence, 'trust-runtime-report', scope).sourcesWithReceipts, 5);
 trust.tick(target, start + 30_020);
-const sourceOutage = trust.runtimeReport(target, workflow.id, start + 30_020);
+const sourceOutage = trust.runtimeReport(target, workflow.id, start + 30_020, { includeWindowReceipts: true });
 const expiredToken = sourceOutage.sources.find(row => row.rule.profile === 'token');
 assert.equal(expiredToken.status, 'stale');
 assert.deepEqual(expiredToken.coverageEvidence.latest, tokenRow.coverageEvidence.latest);
@@ -206,7 +207,7 @@ const verifiedOutage = verifyTrustExport(sourceOutage.evidence, 'trust-runtime-r
 assert.equal(verifiedOutage.sourcesWithReceipts, 5);
 assert.deepEqual(verifiedOutage.signalLatency.find(item => item.source === 'token-east'), tokenLatency);
 ingest('tls', [], 30_021);
-const resumed = trust.runtimeReport(target, workflow.id, start + 30_021);
+const resumed = trust.runtimeReport(target, workflow.id, start + 30_021, { includeWindowReceipts: true });
 const resumedTls = resumed.sources.find(row => row.rule.profile === 'tls');
 assert.equal(resumedTls.status, 'partial');
 assert.deepEqual(resumedTls.coverageEvidence.gap, { previousAt: at(17), nextAt: at(30_021) });
@@ -214,6 +215,10 @@ assert.equal(verifyTrustExport(resumed.evidence, 'trust-runtime-report', scope).
 const wrongGap = openSignedEnvelope(resumed.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
 wrongGap.sources.find(row => row.rule.profile === 'tls').coverageEvidence.gap.previousAt = at(21);
 assert.throws(() => verifyTrustExport(seal(wrongGap, coordinator.privateKey), 'trust-runtime-report', scope), /Invalid runtime heartbeat gap/);
+const hiddenGap = openSignedEnvelope(resumed.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+hiddenGap.sources.find(row => row.rule.profile === 'tls').coverageEvidence.gap = null;
+assert.throws(() => verifyTrustExport(seal(hiddenGap, coordinator.privateKey), 'trust-runtime-report', scope),
+  /Runtime heartbeat gap differs from the signed window/);
 const queued = db.prepare('SELECT document FROM trust_notifications ORDER BY rowid').all().map(row => JSON.parse(row.document));
 assert.equal(queued.filter(item => item.kind === 'trust-runtime-anomaly').length, 5);
 assert.ok(queued.some(item => item.kind === 'trust-runtime-coverage-gap' && item.findings[0].status === 'stale'));
@@ -269,6 +274,7 @@ if (process.env.TRUSTSPAN_COMPROMISE_EVIDENCE) {
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
   const evidence = seal({ schemaVersion: 1, kind: 'runtime-compromise-fixture', evidenceClass: 'fixture', sourceRevision,
     anomaly: report.evidence, compromise: reported.evidence, health: trust.healthReport(target, workflow.id, start + 30_034),
+    outage: sourceOutage.evidence, resumed: resumed.evidence,
   }, coordinator.privateKey);
   writeFileSync(process.env.TRUSTSPAN_COMPROMISE_EVIDENCE, JSON.stringify({ verification, evidence }) + '\n');
 }
@@ -443,7 +449,11 @@ ingest('artifact', [item('failed during coverage gap', {
 ingest('artifact', [], 100_000);
 ingest('artifact', [], 130_000);
 trust.tick(target, start + 130_001);
-const afterGap = trust.runtimeReport(target, workflow.id, start + 130_001);
+ingest('federation', [], 38_000);
+ingest('federation', [], 71_000);
+ingest('federation', [], 100_000);
+ingest('federation', [item('federation ready after a late heartbeat', { at: at(129_000) })], 129_000);
+const afterGap = trust.runtimeReport(target, workflow.id, start + 130_001, { includeWindowReceipts: true });
 const artifactAfterGap = afterGap.sources.find(row => row.rule.profile === 'artifact');
 assert.equal(artifactAfterGap.status, 'degraded');
 assert.equal(artifactAfterGap.latestAnomaly.queuedAt, at(130_001));
@@ -451,6 +461,19 @@ assert.equal(artifactAfterGap.latestAnomaly.measurement, null, 'A timer-triggere
 const verifiedAfterGap = verifyTrustExport(afterGap.evidence, 'trust-runtime-report', scope, new Map(), start + 130_001);
 assert.ok(!verifiedAfterGap.signalLatency.some(item => item.source === 'artifact-east'));
 assert.equal(verifiedAfterGap.unmeasuredAnomalies, 1);
+const boundary = afterGap.sources.find(row => row.rule.profile === 'federation');
+assert.equal(boundary.status, 'partial');
+assert.deepEqual(boundary.coverageEvidence.gap, { previousAt: at(38_000), nextAt: at(71_000) });
+assert.deepEqual(verifiedAfterGap.heartbeatCoverage.find(row => row.source === 'federation-east'),
+  { source: 'federation-east', status: 'receipt-verified', receipts: 4 });
+const omittedHeartbeat = openSignedEnvelope(afterGap.evidence, 'trust-runtime-report', [coordinator.publicKey]).payload;
+const heartbeats = omittedHeartbeat.sources.find(row => row.rule.profile === 'artifact').coverageEvidence.heartbeatWindow.batches;
+const receiptIndex = heartbeats.findIndex(receipt =>
+  openSignedEnvelope(receipt, 'workflow-telemetry', [adapter.publicKey]).payload.observedAt === at(100_000));
+assert.ok(receiptIndex >= 0);
+heartbeats.splice(receiptIndex, 1);
+assert.throws(() => verifyTrustExport(seal(omittedHeartbeat, coordinator.privateKey), 'trust-runtime-report', scope, new Map(), start + 130_001),
+  /Runtime heartbeat gap differs from the signed window/);
 const overlapping = item('overlapping runtime event', { at: at(130_010) });
 ingest('webhook', [overlapping], 130_010);
 ingest('webhook', [overlapping, item('second accepted event', { at: at(130_011) })], 130_011);
@@ -465,6 +488,11 @@ const truncated = trust.runtimeReport(target, workflow.id, start + 130_031, { in
 assert.equal(truncated.sources.find(row => row.rule.source === 'webhook-east').counts.passed, 21);
 assert.deepEqual(verifyTrustExport(truncated.evidence, 'trust-runtime-report', scope, new Map(), start + 130_031)
   .windowCoverage.find(row => row.source === 'webhook-east'), { source: 'webhook-east', status: 'truncated' });
+for (let offset = 130_033; offset <= 130_162; offset++) ingest('tls', [], offset);
+const capped = trust.runtimeReport(target, workflow.id, start + 130_163, { includeWindowReceipts: true });
+const verifiedCapped = verifyTrustExport(capped.evidence, 'trust-runtime-report', scope, new Map(), start + 130_163);
+assert.deepEqual(verifiedCapped.heartbeatCoverage.find(row => row.source === 'tls-east'), { source: 'tls-east', status: 'truncated' });
+assert.deepEqual(verifiedCapped.windowCoverage.find(row => row.source === 'tls-east'), { source: 'tls-east', status: 'no-receipts' });
 if (process.env.TRUSTSPAN_RUNTIME_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_RUNTIME_EVIDENCE, JSON.stringify({
   scope: 'Synthetic checkout activity, fixture Grail queries, and isolated Teams receiver',
   verification, anomaly: report.evidence, sourceOutage: sourceOutage.evidence, inventory: cbom, health: inventoryHealth,

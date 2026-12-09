@@ -17,6 +17,8 @@ const compromiseResult = 'compromise-reported';
 const compromiseLimit = 20;
 const windowBatchLimit = 20;
 const windowByteLimit = 1024 * 1024;
+const heartbeatBatchLimit = 128;
+const heartbeatByteLimit = 512 * 1024;
 const algorithm = /^[a-z0-9][a-z0-9_.+-]{0,63}$/;
 const date = time => new Date(time).toISOString();
 const validTime = value => Number.isFinite(Date.parse(value)) && value === date(Date.parse(value));
@@ -177,6 +179,7 @@ export class TrustTelemetry {
     if (!policy) return [];
     const at = date(now);
     const budget = { remaining: windowByteLimit };
+    const heartbeatBudget = { remaining: heartbeatByteLimit };
     return (workflow.telemetry ?? []).filter(rule => !source || rule.source === source).map(rule => {
       const start = date(Math.max(Date.parse(since), now - rule.windowSeconds * 1000));
       const stream = checkStream(policy, lane, rule.vantage);
@@ -187,11 +190,13 @@ export class TrustTelemetry {
       const last = this.db.prepare(batchFields + batchFilter + ' ORDER BY observed_at DESC LIMIT 1').get(...keys, since, at, at);
       const tainted = this.db.prepare(batchFields + batchFilter + " AND coverage<>'complete' ORDER BY observed_at DESC LIMIT 1")
         .get(...keys, start, at, at);
-      const oldest = date(Math.max(Date.parse(since), Date.parse(start) - rule.heartbeatSeconds * 1000));
+      const anchor = this.db.prepare('SELECT observed_at' + batchFilter + ' AND observed_at<? ORDER BY observed_at DESC LIMIT 1')
+        .get(...keys, since, at, at, start);
+      const oldest = anchor?.observed_at ?? start;
       const gap = this.db.prepare("SELECT prior AS previousAt, observed_at AS nextAt FROM (SELECT observed_at, " +
         "lag(observed_at, 1, ?) OVER (ORDER BY observed_at) AS prior" +
         batchFilter + ") WHERE observed_at>=? AND observed_at>strftime('%Y-%m-%dT%H:%M:%fZ',prior,?) ORDER BY observed_at LIMIT 1")
-        .get(start, ...keys, oldest, at, at, start, '+' + rule.heartbeatSeconds + ' seconds');
+        .get(since, ...keys, oldest, at, at, start, '+' + rule.heartbeatSeconds + ' seconds');
       const eventFilter = ' FROM trust_runtime_events WHERE scope=? AND workflow=? AND version=? AND source=? AND stream=? AND occurred_at>=?' +
         ' AND occurred_at<=? AND received_at<=?';
       const params = [...keys, start, at, at];
@@ -220,6 +225,19 @@ export class TrustTelemetry {
         incomplete: tainted && tainted.observed_at !== last.observed_at ? JSON.parse(tainted.document) : null,
         gap: gap ? { ...gap } : null,
       } : null;
+      if (coverageEvidence && windowReceipts) {
+        const included = new Set([last?.document, tainted?.document, ...windowReceipts.batches.map(batch => JSON.stringify(batch))]);
+        const rows = this.db.prepare('SELECT document' + batchFilter + ' ORDER BY observed_at LIMIT ?')
+          .all(...keys, oldest, at, at, heartbeatBatchLimit + 1);
+        const extra = rows.filter(row => !included.has(row.document));
+        const bytes = extra.reduce((sum, row) => sum + Buffer.byteLength(row.document), 0);
+        if (rows.length > heartbeatBatchLimit || bytes > heartbeatBudget.remaining) {
+          coverageEvidence.heartbeatWindow = { status: 'truncated', batches: [] };
+        } else {
+          heartbeatBudget.remaining -= bytes;
+          coverageEvidence.heartbeatWindow = { status: 'replayable', batches: extra.map(row => JSON.parse(row.document)) };
+        }
+      }
       return { rule, path: workflow.paths.find(item => item.id === rule.path), status, start, counts, findings, failurePercent: rate,
         lastHeartbeat: last?.observed_at ?? null, expiresAt,
         ...(detail && { recent, coverageEvidence, latestAnomaly: this.latestAnomaly(keys, since, at) }),
@@ -508,6 +526,52 @@ function verifyWindowReceipts(row, report, scope, budget) {
   return { source: rule.source, status: 'receipt-verified', receipts: batches.length };
 }
 
+function verifyHeartbeatWindow(row, report, scope, budget) {
+  const { rule, start, coverageEvidence, windowReceipts } = row;
+  const { latest, incomplete, gap, heartbeatWindow } = coverageEvidence;
+  requireShape(heartbeatWindow, ['status', 'batches']);
+  const { status, batches } = heartbeatWindow;
+  assert.ok(Array.isArray(batches) && batches.length <= heartbeatBatchLimit && batches.every(Boolean),
+    'Invalid runtime heartbeat receipt count');
+  if (status === 'truncated') {
+    assert.equal(batches.length, 0);
+    return { source: rule.source, status };
+  }
+  assert.equal(status, 'replayable', 'Invalid runtime heartbeat evidence status');
+  const bytes = batches.reduce((sum, batch) => sum + Buffer.byteLength(JSON.stringify(batch)), 0);
+  assert.ok(bytes <= budget.remaining, 'Runtime heartbeat receipts exceed the report limit');
+  budget.remaining -= bytes;
+
+  const receipts = new Map();
+  for (const document of [...batches, ...windowReceipts.batches, latest, incomplete].filter(item => item !== null)) {
+    const heartbeat = verifyCoverageReceipt(document, report, rule, scope);
+    const fingerprint = hash(document);
+    const prior = receipts.get(heartbeat.observedAt);
+    assert.ok(!prior || prior.fingerprint === fingerprint, 'Conflicting signed runtime heartbeats at the same time');
+    receipts.set(heartbeat.observedAt, { heartbeat, fingerprint });
+  }
+  const ordered = [...receipts.values()].map(item => item.heartbeat).sort((a, b) => a.observedAt.localeCompare(b.observedAt));
+  assert.ok(ordered.length <= heartbeatBatchLimit && ordered.filter(item => item.observedAt < start).length <= 1,
+    'Unexpected signed runtime heartbeat outside the decision window');
+  const newest = ordered.at(-1);
+  assert.equal(newest?.observedAt ?? null, row.lastHeartbeat, 'Latest runtime heartbeat differs from the signed window');
+  const lastIncomplete = ordered.findLast(item => item.observedAt >= start && item.coverage !== 'complete');
+  const expectedIncomplete = lastIncomplete?.observedAt === newest?.observedAt ? null : lastIncomplete?.observedAt ?? null;
+  const reportedIncomplete = incomplete === null ? null : verifyCoverageReceipt(incomplete, report, rule, scope).observedAt;
+  assert.equal(reportedIncomplete, expectedIncomplete, 'Incomplete runtime heartbeat differs from the signed window');
+  let previousAt = report.since;
+  let expectedGap = null;
+  for (const { observedAt } of ordered) {
+    if (observedAt >= start && Date.parse(observedAt) - Date.parse(previousAt) > rule.heartbeatSeconds * 1000) {
+      expectedGap = { previousAt, nextAt: observedAt };
+      break;
+    }
+    previousAt = observedAt;
+  }
+  assert.deepEqual(gap, expectedGap, 'Runtime heartbeat gap differs from the signed window');
+  return { source: rule.source, status: ordered.length ? 'receipt-verified' : 'no-receipts', receipts: ordered.length };
+}
+
 export function verifyRuntimeReport(report, scope) {
   assert.equal(report.targetSha256, scope.selected.targetSha256);
   assert.match(report.workflow, identifier);
@@ -526,8 +590,13 @@ export function verifyRuntimeReport(report, scope) {
   if (includesSignalLatency) assert.ok(includesCoverage && report.signalEvidenceVersion === 1, 'Unsupported runtime signal evidence version');
   const includesWindow = Object.hasOwn(report, 'windowEvidenceVersion');
   if (includesWindow) assert.equal(report.windowEvidenceVersion, 1, 'Unsupported runtime window evidence version');
+  const includesHeartbeatWindow = Object.hasOwn(report, 'heartbeatEvidenceVersion');
+  if (includesHeartbeatWindow) assert.ok(includesWindow && includesCoverage && report.heartbeatEvidenceVersion === 1,
+    'Unsupported runtime heartbeat evidence version');
   const windowBudget = { remaining: windowByteLimit };
+  const heartbeatBudget = { remaining: heartbeatByteLimit };
   const windowCoverage = [];
+  const heartbeatCoverage = [];
   const signalLatency = [];
   const sourceCompromises = [];
   let unmeasuredAnomalies = 0;
@@ -550,7 +619,7 @@ export function verifyRuntimeReport(report, scope) {
     assert.equal(row.failurePercent, known ? counts.failed * 100 / known : null);
     if (includesCoverage) {
       const evidence = row.coverageEvidence;
-      requireShape(evidence, ['latest', 'incomplete', 'gap']);
+      requireShape(evidence, ['latest', 'incomplete', 'gap', ...(includesHeartbeatWindow ? ['heartbeatWindow'] : [])]);
       assert.ok(bounded(rule.heartbeatSeconds, 30, 3600) && bounded(rule.windowSeconds, rule.heartbeatSeconds, 3600) &&
         bounded(rule.minSamples, 1, 10_000) && bounded(rule.maxFailurePercent, 0, 100));
       const latest = verifyCoverageReceipt(evidence.latest, report, rule, scope);
@@ -604,6 +673,7 @@ export function verifyRuntimeReport(report, scope) {
       assert.ok(!Object.hasOwn(row, 'compromises') && !Object.hasOwn(row, 'compromiseCount'), 'Compromise reports require explicit source enrollment');
     }
     if (includesWindow) windowCoverage.push(verifyWindowReceipts(row, report, scope, windowBudget));
+    if (includesHeartbeatWindow) heartbeatCoverage.push(verifyHeartbeatWindow(row, report, scope, heartbeatBudget));
     if (includesSignalLatency) {
       const sample = verifyAnomaly(row.latestAnomaly, report, rule, scope);
       if (sample) signalLatency.push(sample);
@@ -616,5 +686,5 @@ export function verifyRuntimeReport(report, scope) {
   return { kind: report.kind, workflow: report.workflow, cohorts: sources.size,
     degraded: report.sources.filter(row => row.status === 'degraded').length, at: report.at, sourceCompromises,
     ...(includesCoverage && { sourcesWithReceipts }), ...(includesSignalLatency && { signalLatency, unmeasuredAnomalies }),
-    ...(includesWindow && { windowCoverage }), ...correlations };
+    ...(includesWindow && { windowCoverage }), ...(includesHeartbeatWindow && { heartbeatCoverage }), ...correlations };
 }

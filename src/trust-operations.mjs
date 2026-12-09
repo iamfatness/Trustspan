@@ -547,7 +547,7 @@ export class TrustOperations {
     };
     const report = { schemaVersion: 1, kind: 'trust-runtime-report', targetSha256: scope.selected.targetSha256, workflow: id, version: workflow.version,
       policy: policy ?? null, since: since ?? null, at: date(now), sourceEvidenceVersion: 1, signalEvidenceVersion: 1,
-      ...(includeWindowReceipts && { windowEvidenceVersion: 1, correlationEvidence }), sources };
+      ...(includeWindowReceipts && { windowEvidenceVersion: 1, heartbeatEvidenceVersion: 1, correlationEvidence }), sources };
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 

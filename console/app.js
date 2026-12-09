@@ -1790,6 +1790,9 @@ function paintRuntime(parent, target, workflow) {
     output.replaceChildren();
     for (const cohort of report.sources) {
       put(output, 'h4', cohort.rule.source);
+      const gap = cohort.coverageEvidence?.gap;
+      if (gap) put(output, 'p', 'Missed heartbeat between ' + new Date(gap.previousAt).toLocaleString() +
+        ' and ' + new Date(gap.nextAt).toLocaleString() + '.', 'meta');
       if (!cohort.recent.length) put(output, 'p', 'No telemetry results in the decision window.', 'meta');
       const list = put(output, 'ul', '', 'trust-paths');
       for (const item of cohort.recent) {
