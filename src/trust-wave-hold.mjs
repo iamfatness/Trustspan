@@ -1,6 +1,6 @@
 import { hash } from './release-state.mjs';
 import { consumerOutcome } from './trust-consumers.mjs';
-import { rotationExposures } from './trust-emergency.mjs';
+import { rolloutProbeReceiptHoldReason, rotationExposures } from './trust-emergency.mjs';
 import { pathChecks, verifiedPathRetirement } from './trust-vantages.mjs';
 
 const latestTime = times => times.filter(Boolean).sort().at(-1) ?? null;
@@ -10,13 +10,17 @@ export function measureWavePaths(proof, binding) {
     const path = item.path.id;
     const observer = check.vantage ?? null;
     const approved = binding.retiredCaControls?.find(control => control.path === path && control.observer === observer);
-    const retired = binding.retiredIdentity !== null && (!binding.retiredCaControls || approved) &&
+    const receiptRequired = proof.evidence.probeReceiptTimingRequired === true;
+    const unknownReceipt = receiptRequired && check.evidence && typeof check.probeReceivedAt !== 'string';
+    const retired = !unknownReceipt && binding.retiredIdentity !== null && (!binding.retiredCaControls || approved) &&
       verifiedPathRetirement(check, binding.retiredIdentity, approved);
     let status = check.status;
-    if (retired) status = 'verified';
+    if (unknownReceipt && status === 'healthy') status = 'probe-receipt-unknown';
+    else if (retired) status = 'verified';
     else if (binding.retiredIdentity !== null && status === 'healthy') status = 'retirement-unverified';
     return { path, observer, status, supportGroup: item.owner ?? null, ownerSource: item.ownerSource ?? null,
       observedAt: check.observedAt ?? null, retirementControl: check.retirement?.outcome ?? null,
+      ...(receiptRequired && { probeReceivedAt: check.probeReceivedAt ?? null }),
       requiredEvidenceAt: retired ? latestTime([check.observedAt, check.outcome?.observedAt,
         ...(check.decisions ?? []).map(receipt => receipt.observedAt)]) : null };
   }));
@@ -39,16 +43,19 @@ export function unresolvedWaveConsumers(proof, binding, requireOutcomes, scope) 
 }
 
 export function measureWaveHold(rollout, waveScopes) {
-  const hold = rollout.waveEvidenceHold ?? rollout.consumerOutcomeHold;
-  if (!hold) return null;
-  const { proof } = hold;
-  const waiting = rollout.waves.find(wave => wave.id === hold.release);
+  const current = rollout.waveEvidenceHold ?? rollout.consumerOutcomeHold;
+  const completion = !current && rollout.status === 'held' && rollout.waves.every(wave => wave.status === 'verified') &&
+    (rollout.rotationLive ?? rollout.waveLive)?.find(proof => rolloutProbeReceiptHoldReason(proof.target, proof.evidence) === rollout.blockedReason);
+  if (!current && !completion) return null;
+  const proof = current?.proof ?? completion;
+  const waiting = rollout.waves.find(wave => current ? wave.id === current.release : wave.target === proof.target);
   const observed = rollout.waves.find(wave => wave.target === proof.target);
-  const binding = observed.rotation ?? observed.workflowBinding;
+  const binding = current?.criterion === 'baseline-live' ? { retiredIdentity: null, consumerTargets: {} } :
+    observed.rotation ?? observed.workflowBinding;
   return {
     release: waiting.id, destination: waiting.target,
-    gate: rollout.queuedWithdrawal?.release === waiting.id ? 'dispatch' : 'promotion',
-    criterion: hold.criterion ?? 'consumer-outcome', target: observed.target, lane: proof.lane, at: proof.at,
+    gate: completion ? 'completion' : rollout.queuedWithdrawal?.release === waiting.id ? 'dispatch' : 'promotion',
+    criterion: completion ? 'probe-receipt-timing' : current.criterion ?? 'consumer-outcome', target: observed.target, lane: proof.lane, at: proof.at,
     reason: rollout.blockedReason, proofSha256: hash(proof), pairs: measureWavePaths(proof, binding),
     unresolvedConsumers: unresolvedWaveConsumers(proof, binding, rollout.requireConsumerOutcomes, waveScopes.get(observed.target)),
   };

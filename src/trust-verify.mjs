@@ -23,7 +23,7 @@ import { verifyIncidentActions, verifyOpeningOwnership } from './trust-incident-
 import { verifyCbom } from './trust-cbom.mjs';
 import { consumerAssociation, consumerOutcomeBlocker, unknownConsumerImpact, verifyConsumerProof, verifyConsumerReport } from './trust-consumers.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, rotationExposures,
-  verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
+  rolloutProbeReceiptHoldReason, verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
 import { measureWaveHold } from './trust-wave-hold.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
@@ -823,7 +823,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   assert.equal(payload.scope, scope.selected.targetSha256);
   const scopedWaves = payload.waves.some(wave => wave.workflowBinding);
   const caControlRollout = payload.waves.some(wave => Object.hasOwn(wave.rotation ?? wave.workflowBinding ?? {}, 'retiredCaControls'));
-  const { requireConsumerOutcomes, requireLatestTransition } = payload;
+  const { requireConsumerOutcomes, requireLatestTransition, probeReceiptTimingRequired } = payload;
+  if (probeReceiptTimingRequired !== undefined) assert.equal(probeReceiptTimingRequired, true, 'Invalid rollout probe receipt requirement');
   if (requireLatestTransition !== undefined) {
     assert.ok(requireLatestTransition === true && scopedWaves && !payload.emergency && payload.dispatchApprovalRequired === true,
       'Latest transition checks require scoped planned waves and signed dispatch rechecks');
@@ -877,6 +878,12 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     return monitoringSince > deploymentAt ? monitoringSince : deploymentAt;
   }
 
+  function verifyRolloutReceiptPolicy(evidence) {
+    if (probeReceiptTimingRequired || Object.hasOwn(evidence, 'probeReceiptTimingRequired')) {
+      assert.equal(evidence.probeReceiptTimingRequired, true, 'Wave evidence omits the rollout probe receipt requirement');
+      assert.equal(evidence.probeReceiptCutoff, true, 'Rollout requires signed probe receipt coverage');
+    }
+  }
   function verifyWaveProof(proof, wave, at, lane, since, baseline = false) {
     const binding = wave.rotation ?? wave.workflowBinding;
     const enrolled = waveScopes.get(wave.target);
@@ -896,6 +903,11 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     } else assert.equal(proof.since, since);
     assert.ok(Number.isSafeInteger(proof.maxAgeSeconds) && proof.maxAgeSeconds >= 60 && proof.maxAgeSeconds <= 86400);
     const { evidence, consumerProof } = proof;
+    verifyRolloutReceiptPolicy(evidence);
+    if (baseline && evidence.probeReceiptTimingRequired) {
+      assert.equal(proof.since, liveEvidenceSince(proof.monitoringSince, proof.monitoringSince, at),
+        'Baseline evidence must bind the live monitoring session');
+    }
     const context = { ...proof, requiredLocations: evidence.requiredLocations,
       requiredDecisions: evidence.requiredDecisions, requiredOutcomes: evidence.requiredOutcomes,
       ...(Object.hasOwn(evidence, 'probeReceiptCutoff') && { probeReceiptCutoff: evidence.probeReceiptCutoff }) };
@@ -921,6 +933,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, payload.since);
     verifyWaveProof(decision.shadow, wave, decision.at, 'rehearsal', since);
     assert.equal(decision.shadow.evidence.state, 'healthy', 'Destination rehearsal failed');
+    const shadowReceiptHold = rolloutProbeReceiptHoldReason(decision.shadow.target, decision.shadow.evidence);
+    assert.ok(!shadowReceiptHold, shadowReceiptHold);
     verifyConsumerOutcomes(decision.shadow);
     const { retiredIdentity, retiredCaControls } = wave.rotation ?? wave.workflowBinding;
     if (retiredCaControls) {
@@ -933,6 +947,8 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     if (decision.baseline) {
       verifyWaveProof(decision.baseline, wave, decision.at, 'live', decision.baseline.since, true);
       assert.equal(decision.baseline.evidence.state, 'healthy', 'Destination baseline workflow failed');
+      const baselineReceiptHold = rolloutProbeReceiptHoldReason(decision.baseline.target, decision.baseline.evidence);
+      assert.ok(!baselineReceiptHold, baselineReceiptHold);
     }
     assert.equal(decision.preceding.length, wave.position, 'Preceding live evidence is missing');
     for (const [index, proof] of decision.preceding.entries()) {
@@ -1033,8 +1049,11 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     assert.equal(decision.policy, payload.policy);
     assert.equal(decision.targetSha256, payload.scope);
     assert.equal(decision.lane, wave.position === 0 ? 'rehearsal' : 'live');
+    verifyRolloutReceiptPolicy(decision);
     verifyPaths(decision.paths, scope, decision);
     assert.ok(decision.paths.every(path => path.status === 'healthy'), 'A required wave check did not pass');
+    const receiptHold = rolloutProbeReceiptHoldReason(wave.target, { ...decision, state: 'healthy' });
+    assert.ok(!receiptHold, receiptHold);
     assert.ok(payload.retiredIdentity === null || !decision.paths.some(item => pathChecks(item).some(check =>
       check.retirement?.identitySha256 === payload.retiredIdentity && check.retirement?.anchorControl)),
     'Typed CA retirement requires approved controls in a scoped wave');
@@ -1088,8 +1107,10 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     const since = index < next ? released[index].timeline.at(-1).at :
       (payload.recoveries ?? []).filter(item => item.position === next)
         .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, payload.since);
-    const lane = index < next ? 'live' : 'rehearsal';
-    const transitionReason = verifyWaveProof(proof, wave, payload.at, lane, since);
+    const baseline = hold.criterion === 'baseline-live';
+    assert.ok(!baseline || index === next, 'Baseline hold must belong to the destination awaiting promotion');
+    const lane = index < next || baseline ? 'live' : 'rehearsal';
+    const transitionReason = verifyWaveProof(proof, wave, payload.at, lane, baseline ? proof.since : since, baseline);
     return { proof, wave, lane, transitionReason };
   }
   const consumerOutcomeHoldVerified = Object.hasOwn(payload, 'consumerOutcomeHold');
@@ -1110,7 +1131,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     const hold = payload.waveEvidenceHold;
     requireShape(hold, ['release', 'criterion', 'proof']);
     const { proof, wave, lane } = verifyActiveHold(hold);
-    assert.equal(hold.criterion === 'preceding-live', lane === 'live', 'Rollout hold criterion differs from its evidence lane');
+    assert.equal(['preceding-live', 'baseline-live'].includes(hold.criterion), lane === 'live', 'Rollout hold criterion differs from its evidence lane');
     assert.ok(hold.criterion !== 'shadow-consumers' || scopedWaves && !payload.emergency,
       'This rollout uses an emergency exception for rehearsal consumer exposures');
     const reason = waveEvidenceHoldReason(hold.criterion, proof, wave.rotation ?? wave.workflowBinding);
@@ -1177,15 +1198,18 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       const { proof, criterion } = entry;
       const affected = payload.waves.findIndex(item => item.target === proof.target);
       assert.ok(affected >= 0 && affected <= position, 'Dispatch hold evidence is outside the pending wave and its predecessors');
-      const lane = affected < position ? 'live' : 'rehearsal';
+      const baseline = criterion === 'baseline-live';
+      assert.ok(!baseline || affected === position, 'Recorded baseline hold must use the destination workflow');
+      const preceding = affected < position;
+      const lane = preceding || baseline ? 'live' : 'rehearsal';
       const predecessor = released[affected];
-      const affectedWave = lane === 'live' ? payload.waves[affected] : wave;
-      if (lane === 'live') assert.ok(predecessor.status === 'verified' && predecessor.timeline.at(-1).at <= entry.at,
+      const affectedWave = preceding ? payload.waves[affected] : wave;
+      if (preceding) assert.ok(predecessor.status === 'verified' && predecessor.timeline.at(-1).at <= entry.at,
         'The affected predecessor had not verified deployment when dispatch was held');
-      const since = lane === 'live' ? predecessor.timeline.at(-1).at : recoveries
+      const since = preceding ? predecessor.timeline.at(-1).at : recoveries
         .filter(item => item.position === position && item.replacedAt <= entry.at)
         .reduce((latest, item) => item.recoveredAt > latest ? item.recoveredAt : latest, payload.since);
-      const transitionReason = verifyWaveProof(proof, affectedWave, entry.at, lane, since);
+      const transitionReason = verifyWaveProof(proof, affectedWave, entry.at, lane, baseline ? proof.since : since, baseline);
       const binding = affectedWave.rotation ?? affectedWave.workflowBinding;
       let reason;
       if (criterion === 'latest-transition') {
@@ -1197,7 +1221,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         const blocker = consumerOutcomeBlocker(proof, waveScopes.get(proof.target));
         reason = blocker && 'Rollout held: ' + proof.target + ' · ' + blocker;
       } else {
-        assert.equal(criterion === 'preceding-live', lane === 'live', 'Dispatch hold criterion differs from its evidence lane');
+        assert.equal(['preceding-live', 'baseline-live'].includes(criterion), lane === 'live', 'Dispatch hold criterion differs from its evidence lane');
         assert.ok(criterion !== 'shadow-consumers' || scopedWaves && !payload.emergency,
           'This rollout uses an emergency exception for rehearsal consumer exposures');
         reason = waveEvidenceHoldReason(criterion, proof, binding);
@@ -1211,6 +1235,14 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     }
   }
   const dispatchHistory = dispatchHoldHistory.length ? { dispatchHoldHistory } : {};
+  function verifyCompletionReceiptHold(proofs) {
+    if (!released.every(release => release.status === 'verified')) return;
+    const reason = proofs?.map(proof => rolloutProbeReceiptHoldReason(proof.target, proof.evidence)).find(Boolean);
+    if (reason) {
+      assert.equal(payload.status, 'held', 'Completion requires known probe receipt times');
+      assert.equal(payload.blockedReason, reason, 'Completion receipt hold differs from signed live evidence');
+    }
+  }
   if (payload.emergency) {
     const byRelease = rows => [...rows].sort((a, b) => a.release.localeCompare(b.release));
     assert.deepEqual(byRelease(payload.usedExceptions), byRelease(usedExceptions), 'Emergency exception summary differs from signed wave evidence');
@@ -1242,6 +1274,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         'Emergency retirement requires current verified live evidence in every wave target');
       payload.rotationLive.forEach(verifyConsumerOutcomes);
     } else assert.equal(payload.retired, false, 'Emergency retirement is unverified');
+    verifyCompletionReceiptHold(payload.rotationLive);
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
       ...dispatchHistory, ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
       ...(waveEvidenceHoldVerified && { waveEvidenceHoldVerified }),
@@ -1270,6 +1303,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       payload.waveLive.forEach(verifyConsumerOutcomes);
     }
     assert.equal(payload.retired, payload.status === 'verified' && payload.retiredIdentity !== null);
+    verifyCompletionReceiptHold(payload.waveLive);
     return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at,
       ...dispatchHistory, ...(consumerOutcomeHoldVerified && { consumerOutcomeHoldVerified }),
       ...(waveEvidenceHoldVerified && { waveEvidenceHoldVerified }), ...(transitionHoldVerified && { transitionHoldVerified }),
@@ -1281,6 +1315,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
         ...(payload.dispatchEvidence && { waveDispatchesVerified: payload.waves.length }) }) };
   }
   if (payload.evidence) {
+    verifyRolloutReceiptPolicy(payload.evidence);
     const deploymentAt = released.at(-1).timeline.at(-1).at;
     const since = Object.hasOwn(payload, 'monitoringSince') ? liveEvidenceSince(payload.monitoringSince, deploymentAt, payload.at) : deploymentAt;
     const context = { ...payload, requiredLocations: payload.evidence.requiredLocations,
@@ -1298,6 +1333,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     if (payload.consumerTargets) assert.ok(payload.consumerReadiness?.every(row => row.status === 'ready'),
       'Required consumer retirement evidence is incomplete');
   }
+  verifyCompletionReceiptHold([{ target: payload.target, evidence: payload.evidence }]);
   if (payload.retired) assert.equal(payload.status, 'verified', 'Retirement requires a verified rollout');
   return { kind, workflow: payload.workflowId, status: payload.status, retired: payload.retired, at: payload.at };
 }

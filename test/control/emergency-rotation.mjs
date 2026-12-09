@@ -128,11 +128,11 @@ function checkout(ctx, lane, { correlate = true, retirement = 'rejected', group 
   probeBeforeLoad = false } = {}) {
   const operationSha256 = hash({ lane, at: at(), target: ctx.id });
   const observe = () => probe(ctx, lane, retirement, group, operationSha256, anchorControl);
-  if (probeBeforeLoad) observe();
+  let observation = probeBeforeLoad ? observe() : null;
   if (correlate) {
     for (const consumer of ctx.names) stages(ctx, lane, consumer, ctx.replacement, operationSha256);
   }
-  if (!probeBeforeLoad) observe();
+  if (!probeBeforeLoad) observation = observe();
   if (result) {
     const { assertion, source, provenance } = ctx.outcome;
     now++;
@@ -141,6 +141,7 @@ function checkout(ctx, lane, { correlate = true, retirement = 'rejected', group 
       assertion, source, provenance, operationSha256, eventSha256: hash({ operationSha256, result }),
       observedAt: at(), result }, ctx.application.privateKey), now);
   }
+  return observation;
 }
 
 function authorize(request, reason, duration) {
@@ -341,6 +342,10 @@ function exerciseApprovedCaRollout(emergency = false) {
     anchorControl: { ...controls.get(ctx.id), ...overrides } });
   const exported = () => rollouts.export(plan.id, operator, now);
   const verify = document => verifyTrustExport(document, 'trust-rollout', east.scope, targets, now);
+  const clearProbeReceipt = store.db.prepare('UPDATE trust_checks SET received_at=NULL WHERE scope=? AND workflow=? AND version=? AND path=? AND observed_at=?');
+  const simulateLegacyProbe = ({ targetSha256, workflow, version, path, observedAt }) =>
+    assert.equal(clearProbeReceipt.run(targetSha256, workflow, version, path, observedAt).changes, 1);
+  const receiptTiming = {};
 
   proof(east, 'rehearsal');
   assert.throws(() => submit(east, 'promote', {}), /independent, current CA control approval/);
@@ -366,6 +371,14 @@ function exerciseApprovedCaRollout(emergency = false) {
   assert.equal(dispatchMetrics.hold.criterion, 'shadow-retirement');
   assert.equal(dispatchMetrics.hold.gate, 'dispatch');
   assert.equal(dispatchMetrics.hold.pairs[0].status, 'retirement-unverified');
+  simulateLegacyProbe(proof(east, 'rehearsal'));
+  assert.throws(() => store.assertDispatch(queued(), now), /Probe receipt time is Unknown/);
+  receiptTiming.dispatch = exported();
+  const receiptDispatch = verify(receiptTiming.dispatch);
+  assert.equal(receiptDispatch.hold.gate, 'dispatch');
+  assert.equal(receiptDispatch.hold.pairs[0].status, 'probe-receipt-unknown');
+  assert.ok(receiptDispatch.dispatchHoldHistory.some(hold => hold.criterion === 'shadow-paths' &&
+    hold.reason.includes('Probe receipt time is Unknown')));
   proof(east, 'rehearsal');
   apply(east);
   assert.throws(() => rollouts.authorizeRotation(plan.id, approver,
@@ -389,12 +402,46 @@ function exerciseApprovedCaRollout(emergency = false) {
     const added = seal({ ...openHold, waveLive: [...openHold.waveLive, openHold.waveLive[0]] }, east.scope.privateKey);
     assert.throws(() => verify(added), /Planned live evidence must cover the deployed wave prefix/);
   }
+  simulateLegacyProbe(proof(east, 'live'));
+  assert.throws(() => submit(west, 'promote', {}), /rotation-east.*Probe receipt time is Unknown/);
+  receiptTiming.preceding = exported();
+  const receiptPredecessor = verify(receiptTiming.preceding).hold;
+  assert.equal(receiptPredecessor.target, east.id);
+  assert.equal(receiptPredecessor.destination, west.id);
   proof(east, 'live');
+  simulateLegacyProbe(proof(west, 'rehearsal'));
+  assert.throws(() => submit(west, 'promote', {}), /rotation-west.*Probe receipt time is Unknown/);
+  receiptTiming.promotion = exported();
+  assert.equal(verify(receiptTiming.promotion).hold.pairs[0].status, 'probe-receipt-unknown');
+  proof(west, 'rehearsal');
+  if (!emergency) {
+    const oldPolicy = hash('live incumbent policy');
+    trust.monitor(west.id, 'checkout', operator.id, { version: west.workflow.version, policy: oldPolicy }, now);
+    west.policy = oldPolicy;
+    simulateLegacyProbe(checkout(west, 'live', { correlate: false, retirement: 'unverified' }));
+    west.policy = policy;
+    assert.throws(() => submit(west, 'promote', {}), /rotation-west.*Probe receipt time is Unknown/);
+    receiptTiming.baseline = exported();
+    const baselineReceipt = verify(receiptTiming.baseline).hold;
+    assert.equal(baselineReceipt.criterion, 'baseline-live');
+    assert.equal(baselineReceipt.lane, 'live');
+    west.policy = oldPolicy;
+    checkout(west, 'live', { correlate: false, retirement: 'unverified' });
+    west.policy = policy;
+  }
   submit(west, 'promote', {});
   apply(west);
+  trust.monitor(west.id, 'checkout', operator.id, { version: west.workflow.version, policy }, now);
   proof(west, 'live', { endpointSha256: hash('other retired endpoint during live checks') });
   assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover and retirement evidence is required/);
   const completionHold = exported();
+  simulateLegacyProbe(proof(west, 'live'));
+  assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover and retirement evidence is required/);
+  receiptTiming.completion = exported();
+  const receiptCompletion = verify(receiptTiming.completion);
+  assert.equal(receiptCompletion.hold.gate, 'completion');
+  assert.equal(receiptCompletion.hold.pairs[0].status, 'probe-receipt-unknown');
+  assert.equal(receiptCompletion.retired, false);
   proof(west, 'live');
   assert.equal(rollouts.complete(plan.id, operator, now).status, 'complete');
   const completed = exported();
@@ -405,7 +452,10 @@ function exerciseApprovedCaRollout(emergency = false) {
   dispatch.approvedCaControl = openSignedEnvelope(altered.waveDispatches[0], 'trust-wave-dispatch', [east.scope.coordinator]).payload.approvedCaControl;
   altered.waveDispatches[1] = seal(dispatch, east.scope.privateKey);
   assert.throws(() => verify(seal(altered, east.scope.privateKey)), /different CA control or release/);
-  return { evidenceClass: 'fixture', endpointHold, dispatchHold, precedingHold, completionHold, completed };
+  const missingGate = openSignedEnvelope(completed, 'trust-rollout', [east.scope.coordinator]).payload;
+  delete missingGate[liveField][1].evidence.probeReceiptTimingRequired;
+  assert.throws(() => verify(seal(missingGate, east.scope.privateKey)), /omits the rollout probe receipt requirement/);
+  return { evidenceClass: 'fixture', endpointHold, dispatchHold, precedingHold, completionHold, completed, receiptTiming };
 }
 
 try {
@@ -706,7 +756,7 @@ try {
   rotation.latestTransitionRollout = exerciseLatestTransitionRollout();
   verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true,
     requireDispatchEvidence: true, requireQueuedWithdrawal: true, requireEmergencyDispatch: true, requireCaRetirementControls: true,
-    requireLatestTransitionRollout: true, requireRecordedDispatchHolds: true });
+    requireLatestTransitionRollout: true, requireRecordedDispatchHolds: true, requireRolloutProbeReceipts: true });
   if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify(rotation, null, 2) + '\n');
   console.log('Emergency and planned rotation verified destination gates, signed dispatch rechecks, post-cutover checks, and offline retirement.');
 } finally {
