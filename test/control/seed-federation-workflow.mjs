@@ -22,7 +22,7 @@ try {
   const unaffected = edge(entry, control);
   trust.discover(target, { workflows: [{ id: workflow, name: 'Federated checkout', entry,
     edges: [affected, unaffected] }], services: [entry], unmatched: [] });
-  console.log(JSON.stringify({ workflow, affected: affected.id, control: unaffected.id, snapshot: hash(trust.snapshot(target)) }));
+  console.log(JSON.stringify({ workflow, affected: affected.id, control: unaffected.id }));
 } finally {
   database.close();
 }

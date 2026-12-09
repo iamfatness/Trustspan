@@ -295,6 +295,8 @@ The signed fixture `federated-verifier-refresh.json` records a checkout blocked 
 node test/control/verify-federated-refresh.mjs /path/to/federated-verifier-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition
 ```
 
+### Verify the installed HTTPS issuer refresh
+
 The `staging-federation-refresh.json` packet comes from an **owned staging** Helm install with a disposable HTTPS issuer and checkout gateway. The gateway first rejects a valid successor token while its cached key set lacks the successor. After the configured cache lifetime, it retrieves the replacement JWKS over HTTPS. The coordinator keeps the incident open after successor acceptance and after the ledger records the order. It closes after the gateway rejects the enrolled predecessor on that same operation. Signed health checkpoints preserve the healthy control path throughout.
 
 ```sh

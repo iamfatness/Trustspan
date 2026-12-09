@@ -37,7 +37,7 @@ function verify(packet, revision) {
   const incident = signed(packet.recovered, 'trust-incident');
   assert.equal(incident.coordinatorBuild?.sourceRevision, revision);
   assert.equal(verifyTrustExport(packet.recovered, 'trust-incident', scope).recoveryVerified, true);
-  const recovery = incident.checks.at(-1);
+  const recovery = { ...incident.checks.at(-1), workflow: incident.workflow, at: incident.events.at(-1).at };
   const [[affected], [control]] = Object.values(sources).map(source => {
     const paths = Object.entries(baseline.requiredDecisions).filter(([, rule]) => rule.source === source);
     assert.equal(paths.length, 1);
@@ -107,7 +107,7 @@ async function capture(state) {
   const { createFederatedAccessVerifier } = await import('../../src/trust-federated-access.mjs');
   const read = name => readFileSync(join(state, name), 'utf8');
   const { verification } = readJSON(join(state, 'config.json')).targets[0];
-  const { workflow, affected, control, snapshot } = readJSON(join(state, 'federation-workflow.json'));
+  const { workflow, affected, control } = readJSON(join(state, 'federation-workflow.json'));
   assert.equal(workflow, workflowId);
   const scope = verificationScope(verification);
   const verifierKey = read('federation-verifier.key');
@@ -165,10 +165,13 @@ async function capture(state) {
   }
   try {
     const session = await request('reviewer', '/session/evidence?target=' + target);
+    const { snapshot, snapshotHash } = await request('reviewer', '/trust-workflows/' + target);
+    assert.deepEqual(snapshot.workflows.find(draft => draft.id === workflow)?.edges.map(edge => edge.id).sort(),
+      [affected, control].sort());
     const rule = { profile: 'federated-session', action: 'submit-order', source: sources.affected,
       signer: evidenceKeyId(verifierKey), issuerSha256: hash(issuer), audienceSha256: hash(audience), retiredCredentialSha256: retired.id };
     const ledger = { ...outcome, signer: evidenceKeyId(applicationKey) };
-    const enrollment = await request('operator', base + '/confirm', { snapshot, requiredPaths: [affected, control],
+    const enrollment = await request('operator', base + '/confirm', { snapshot: snapshotHash, requiredPaths: [affected, control],
       successCriterion: 'Record the checkout order', maxAgeSeconds: 60, outcomes: { [affected]: ledger, [control]: ledger },
       decisions: { [affected]: rule, [control]: { ...rule, source: sources.control, retiredCredentialSha256: null } } });
     const policy = hash('Installed federated checkout policy');
@@ -243,6 +246,4 @@ async function capture(state) {
 const [mode, input, revision, ...extra] = process.argv.slice(2);
 assert.ok(['capture', 'verify'].includes(mode) && input && !extra.length);
 assert.match(revision, gitCommit);
-const packet = mode === 'capture' ? await capture(input) : readJSON(input);
-const result = verify(packet, revision);
-console.log(JSON.stringify(mode === 'capture' ? packet : result));
+console.log(JSON.stringify(mode === 'capture' ? await capture(input) : verify(readJSON(input), revision)));
