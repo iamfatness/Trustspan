@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
   <link rel="stylesheet" href="/demo/workspace.css?v=certificate-lifecycle">
-  <script type="module" src="/demo/workspace.mjs?v=staging-manual-reload"></script>
+  <script type="module" src="/demo/workspace.mjs?v=staging-vault-renewal"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -339,6 +339,26 @@
               <summary>Explore the signed component fixtures</summary>
               <p class="notice">These independently signed fixtures exercise issuance and deployment separately. Progress and downloads for this walkthrough are simulated.</p>
               <ul id="case-supporting-links"></ul>
+            </details>
+            <details id="vault-renewal-rehearsal" class="workspace-history" hidden>
+              <summary>Review the installed Vault rehearsal</summary>
+              <p>Trustspan-owned staging used a real Vault issuer, two TLS observers, and synthetic checkout orders.</p>
+              <p id="vault-renewal-status" class="notice" role="status"></p>
+              <div id="vault-renewal-results" hidden>
+                <div class="trust-field">
+                  <label for="vault-renewal-checkpoint">Renewal evidence checkpoint</label>
+                  <select id="vault-renewal-checkpoint">
+                    <option value="lagging">West still sees the previous leaf</option>
+                    <option value="pending">West sees the replacement · order pending</option>
+                    <option value="restarted">Coordinator restarts · order still pending</option>
+                    <option value="lifetime">Approved 12-hour limit blocks advancement</option>
+                    <option value="ready">Both orders verified within the revised limit</option>
+                    <option value="completed">Schedule advanced before expiry</option>
+                  </select>
+                </div>
+                <dl id="vault-renewal-facts" class="incident-facts" aria-live="polite"></dl>
+              </div>
+              <p><a href="/evidence/staging-vault-renewal.json" download>Download the signed Vault rehearsal</a></p>
             </details>
             <section class="workspace-history" id="case-history" aria-labelledby="case-history-title" hidden>
               <h3 id="case-history-title">Response history</h3>
