@@ -103,7 +103,7 @@ function reviewReadiness(report, health, criteria, assessedAt, scope) {
     criteria, criteriaSha256: hash(criteria), aggregate, reasons, cohorts };
 }
 
-function openTransitionApproval(document, scope) {
+export function openTransitionApproval(document, scope) {
   const { payload, signer } = openSignedEnvelope(document, approvalKind, scope.trust.approvalKeys);
   requireShape(payload, [...approvalFields, 'kind', 'targetSha256', 'approvedAt']);
   assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Transition approval targets another environment');
@@ -191,6 +191,42 @@ export function verifyApprovedTransitionCoverage(transition, workflowHealth, app
   assert.ok(Date.parse(review.to) <= now, 'The approved transition observation window has not closed');
   assert.deepEqual(review.selections, plan.selections, 'Transition evidence uses different approved selections');
   return { ...review, approval: { signer, approvedAt: plan.approvedAt, evidenceClass: plan.evidenceClass, sha256: hash(approval) } };
+}
+
+export function rolloutTransitionWindow(approval, proof, scope) {
+  requireShape(approval, ['actor', 'receivedAt', 'document']);
+  const { payload: plan } = openTransitionApproval(approval.document, scope);
+  assert.match(approval.actor, identifier);
+  assert.ok(isoTime(approval.receivedAt) && plan.approvedAt <= approval.receivedAt && approval.receivedAt <= proof.at,
+    'Transition approval is outside the rollout decision time');
+  assert.equal(plan.criteria.requireLatestAcceptedSelection, true, 'Rollout transition criteria must require the latest accepted selection');
+  return plan.workflow === proof.workflow && plan.version === proof.version && plan.policy === proof.policy &&
+    plan.monitoringSince === proof.monitoringSince && plan.from >= proof.since ? plan : null;
+}
+
+export function rolloutTransitionBlocker(proof, scope, planner) {
+  const transition = proof.transition;
+  const prefix = 'Rollout held: ' + proof.target + ' · ';
+  if (!transition) return prefix + 'signed transition approval is required';
+  const { approval } = transition;
+  assert.notEqual(approval.actor, planner, 'Transition approval must be independent');
+  const window = rolloutTransitionWindow(approval, proof, scope);
+  const closed = window && window.to <= proof.at;
+  requireShape(transition, ['approval', ...(closed ? ['report', 'health'] : [])]);
+  if (!window) return prefix + 'transition approval does not match the current live monitoring session';
+  if (!closed) return prefix + 'approved transition observation window is still open';
+  const { readiness, freshnessSeconds, at } = verifyApprovedTransitionCoverage(transition.report, transition.health, approval.document, scope,
+    Date.parse(proof.at));
+  assert.equal(at, proof.at, 'Transition report is outside this rollout decision');
+  const { payload: signedHealth } = openSignedEnvelope(transition.health, 'workflow-health', [scope.coordinator]);
+  assert.deepEqual(signedHealth.paths.map(item => item.path.id).sort(), proof.evidence.paths.map(item => item.path.id).sort(),
+    'Transition health omits required rollout paths');
+  assert.deepEqual(signedHealth.requiredLocations, proof.evidence.requiredLocations, 'Transition health uses different rollout observers');
+  assert.equal(freshnessSeconds, proof.maxAgeSeconds, 'Transition freshness differs from the rollout evidence');
+  assert.equal(readiness.assessedAt, proof.at, 'Transition health is outside this rollout decision');
+  if (readiness.status === 'meets-criteria') return null;
+  const blockers = readiness.cohorts.flatMap(cohort => cohort.reasons.map(reason => (cohort.observer ?? cohort.path) + ' · ' + reason));
+  return prefix + (blockers.length ? blockers.join(', ') : 'approved transition criteria are unverified');
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

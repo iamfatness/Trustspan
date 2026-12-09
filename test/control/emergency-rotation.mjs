@@ -18,6 +18,7 @@ import { TrustOperations } from '../../src/trust-operations.mjs';
 import { TrustRollouts } from '../../src/trust-rollouts.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
 import { transitionReport } from '../../src/trust-transitions.mjs';
+import { approveTransitionCriteria, verifyApprovedTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { profileEvidenceRetention, verifyEvidenceRetention } from '../../src/trust-retention.mjs';
 import { verifyRetirementMetrics } from '../../src/trust-retirement-metrics.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
@@ -155,6 +156,106 @@ function apply(ctx) {
   submit(ctx, 'observe', { observation: measurementFor(ctx, 'deployment', nextRevision) });
   now++;
   assert.equal(submit(ctx, 'complete', {}).status, 'verified');
+}
+
+function exerciseLatestTransitionRollout() {
+  const scopes = new Map(fixture.map(ctx => [ctx.id, ctx.scope]));
+  const policy = hash('planned latest TLS selection');
+  for (const ctx of fixture) {
+    ctx.policy = policy;
+    ctx.retired = hash('retirement outside the transition test');
+    prepare(ctx, [], true);
+    now++;
+  }
+  const plan = rollouts.create(east.id, 'checkout', operator, { version: east.workflow.version, policy, since: at(),
+    waves: [east.release, west.release], retiredIdentity: null, requireLatestTransition: true }, now);
+  const selections = { legacy: ['x25519'], successor: [], hybrid: ['x25519mlkem768'] };
+  function approve(ctx, from, to) {
+    const enrolled = trust.workflow(ctx.id, 'checkout');
+    return approveTransitionCriteria({ schemaVersion: 1, evidenceClass: 'fixture', workflow: 'checkout', version: enrolled.version,
+      policy: enrolled.policy, monitoringSince: enrolled.monitoringSince, from, to, selections,
+      criteria: { schemaVersion: 3, purpose: 'tls-key-establishment', minimumAdoptionPercent: 60, minimumAttemptsPerCohort: 1,
+        acceptedSelections: selections.hybrid, requireLatestAcceptedSelection: true, requireApplicationOutcome: true } },
+    ctx.scope, ctx.reviewer.privateKey, now);
+  }
+  const update = (ctx, approval, principal = { ...approver, approvalKeyId: evidenceKeyId(ctx.reviewer.publicKey) }) =>
+    rollouts.authorizeTransition(plan.id, principal, { target: ctx.id, approval }, now);
+
+  checkout(east, 'rehearsal');
+  assert.throws(() => update(east, approve(east, at(1), at(60))), /Verify the wave deployment/);
+  submit(east, 'promote', {});
+  apply(east);
+  checkout(east, 'live');
+  checkout(west, 'rehearsal');
+  assert.throws(() => submit(west, 'promote', {}), /signed transition approval is required/);
+
+  const from = at(1);
+  const ends = [20, 40, 80].map(offset => at(offset));
+  const [first, regression, restored] = ends.map(to => approve(east, from, to));
+  assert.throws(() => update(east, first, operator), /Independent approver access/);
+  assert.throws(() => update(east, first, { ...approver, approvalKeyId: evidenceKeyId(west.reviewer.publicKey) }),
+    /signed by a different approver/);
+  update(east, first);
+  assert.throws(() => submit(west, 'promote', {}), /observation window is still open/);
+  now += 2;
+  checkout(east, 'live');
+  checkout(east, 'live');
+  now = Date.parse(ends[0]) + 1;
+  submit(west, 'promote', {});
+  const queued = store.pending().find(item => item.releaseId === west.release);
+  assert.ok(queued);
+  update(east, regression);
+  checkout(east, 'live', { group: 'X25519' });
+  now = Date.parse(ends[1]) + 1;
+  assert.throws(() => store.assertDispatch(queued, now), /latest-observation-not-accepted/);
+  const dispatchHold = rollouts.export(plan.id, operator, now);
+  const held = verifyTrustExport(dispatchHold, 'trust-rollout', east.scope, scopes, now);
+  assert.equal(held.transitionHoldVerified, true);
+  assert.equal(held.status, 'held');
+  const { payload: hold } = openSignedEnvelope(dispatchHold, 'trust-rollout', [east.scope.coordinator]);
+  assert.equal(hold.transitionHold.proof.evidence.state, 'healthy');
+  const { report, health, approval } = hold.transitionHold.proof.transition;
+  const { readiness } = verifyApprovedTransitionCoverage(report, health, approval.document, east.scope, now);
+  assert.equal(readiness.aggregate.meetsTarget, true);
+  assert.equal(readiness.cohorts[0].latestAccepted, false);
+  assert.equal(hold.waveDispatches[1], null);
+  assert.equal(hold.queuedWithdrawal.release, west.release);
+  assert.throws(() => verifyTrustExport(seal({ ...hold, blockedReason: 'Unrelated hold' }, east.scope.privateKey),
+    'trust-rollout', east.scope, scopes, now), /transition hold does not match/);
+
+  update(east, restored);
+  checkout(east, 'live');
+  now = Date.parse(ends[2]) + 1;
+  apply(west);
+  checkout(west, 'live');
+  assert.throws(() => rollouts.complete(plan.id, operator, now), /Fresh post-cutover/);
+  const completionHold = rollouts.export(plan.id, operator, now);
+  assert.match(verifyTrustExport(completionHold, 'trust-rollout', east.scope, scopes, now).blockedReason,
+    /rotation-west.*signed transition approval is required/);
+  const westEnd = at(30);
+  update(west, approve(west, at(1), westEnd));
+  now += 2;
+  checkout(west, 'live');
+  now = Date.parse(westEnd) + 1;
+  assert.equal(rollouts.view(rollouts.read(plan.id, operator), false, now).blockedReason, null);
+  assert.equal(rollouts.complete(plan.id, operator, now).status, 'complete');
+  const completed = rollouts.export(plan.id, operator, now);
+  const done = verifyTrustExport(completed, 'trust-rollout', east.scope, scopes, now);
+  assert.equal(done.transitionGateVerified, true);
+  assert.equal(done.waveDispatchesVerified, 2);
+  const { payload: changed } = openSignedEnvelope(completed, 'trust-rollout', [east.scope.coordinator]);
+  const { payload: dispatch } = openSignedEnvelope(changed.waveDispatches[1], 'trust-wave-dispatch', [east.scope.coordinator]);
+  const { payload: laterReport } = openSignedEnvelope(dispatch.preceding[0].transition.report, 'trust-transition', [east.scope.coordinator]);
+  laterReport.at = new Date(Date.parse(dispatch.at) + 1).toISOString();
+  dispatch.preceding[0].transition.report = seal(laterReport, east.scope.privateKey);
+  changed.waveDispatches[1] = seal(dispatch, east.scope.privateKey);
+  assert.throws(() => verifyTrustExport(seal(changed, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /Transition report is outside this rollout decision/);
+  delete dispatch.preceding[0].transition;
+  changed.waveDispatches[1] = seal(dispatch, east.scope.privateKey);
+  assert.throws(() => verifyTrustExport(seal(changed, east.scope.privateKey), 'trust-rollout', east.scope, scopes, now),
+    /signed transition approval is required/);
+  return { evidenceClass: 'fixture', dispatchHold, completionHold, completed };
 }
 
 function verifySingleTargetRollout() {
@@ -574,8 +675,10 @@ try {
   }
   verifySingleTargetRollout();
   rotation.caRetirementRollouts = { planned: exerciseApprovedCaRollout(), emergency: exerciseApprovedCaRollout(true) };
+  rotation.latestTransitionRollout = exerciseLatestTransitionRollout();
   verifyEmergencyRotation(rotation, source, { requireSignedCbom: true, requireScopedWaves: true,
-    requireDispatchEvidence: true, requireQueuedWithdrawal: true, requireEmergencyDispatch: true, requireCaRetirementControls: true });
+    requireDispatchEvidence: true, requireQueuedWithdrawal: true, requireEmergencyDispatch: true, requireCaRetirementControls: true,
+    requireLatestTransitionRollout: true });
   if (process.env.TRUSTSPAN_ROTATION_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_ROTATION_EVIDENCE, JSON.stringify(rotation, null, 2) + '\n');
   console.log('Emergency and planned rotation verified destination gates, signed dispatch rechecks, post-cutover checks, and offline retirement.');
 } finally {

@@ -3,6 +3,8 @@ import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, releaseId, requireShape, sha256, validateApproval } from './release-state.mjs';
 import { pathChecks, validateRetiredCaControls, verifiedRetirement } from './trust-vantages.mjs';
 import { consumerOutcomeBlocker, consumerTargets } from './trust-consumers.mjs';
+import { openTransitionApproval, rolloutTransitionBlocker, rolloutTransitionWindow } from './trust-transition-coverage.mjs';
+import { transitionReport } from './trust-transitions.mjs';
 import { caControlRequest, compliantRotationLive, exceptionRequest, orderRequest, RotationApprovals, rotationExposures,
   verifyRotationAuthorization, waveEvidenceHoldReason } from './trust-emergency.mjs';
 
@@ -42,7 +44,7 @@ export class TrustRollouts {
 
   create(target, workflowId, principal, input, now = Date.now()) {
     requireShape(input, ['version', 'policy', 'since', 'waves', 'retiredIdentity',
-      ...['consumerTargets', 'waveConsumerTargets', 'waveRetiredCaControls', 'emergency', 'requireConsumerOutcomes']
+      ...['consumerTargets', 'waveConsumerTargets', 'waveRetiredCaControls', 'emergency', 'requireConsumerOutcomes', 'requireLatestTransition']
         .filter(field => Object.hasOwn(input, field))]);
     assert.match(input.policy, sha256);
     if (input.retiredIdentity !== null) assert.match(input.retiredIdentity, sha256);
@@ -54,7 +56,11 @@ export class TrustRollouts {
     assert.ok(requireConsumerOutcomes === undefined || requireConsumerOutcomes === true, 'Consumer outcomes must be explicitly required');
     assert.ok(waveRetiredCaControls === undefined || (waveRetiredCaControls && typeof waveRetiredCaControls === 'object' &&
       !Array.isArray(waveRetiredCaControls) && input.retiredIdentity !== null), 'CA retirement controls require per-wave approvals and a retired CA');
-    const scopedWaves = (input.waves.length > 1 || requireConsumerOutcomes || waveRetiredCaControls) && input.emergency === undefined;
+    const { requireLatestTransition } = input;
+    assert.ok(requireLatestTransition === undefined || (requireLatestTransition === true && input.emergency === undefined),
+      'Latest transition gates require a planned rollout');
+    const scopedWaves = (input.waves.length > 1 || requireConsumerOutcomes || waveRetiredCaControls || requireLatestTransition) &&
+      input.emergency === undefined;
     assert.ok(input.waveConsumerTargets === undefined || (input.waves.length > 1 && scopedWaves && input.consumerTargets === undefined),
       'Choose per-target replacement digests for a planned multi-target rollout');
     return this.trust.transaction(() => {
@@ -140,6 +146,7 @@ export class TrustRollouts {
         ...(targets && { consumerTargets: targets }),
         ...(input.emergency && { emergency: true }),
         ...(requireConsumerOutcomes && { requireConsumerOutcomes }),
+        ...(requireLatestTransition && { requireLatestTransition, transitionApprovals: {} }),
         ...((scopedWaves || input.emergency) && { dispatchEvidence: true, dispatchApprovalRequired: true }),
         createdAt: new Date(now).toISOString(), actor: principal.id };
       this.db.prepare('INSERT INTO trust_rollouts VALUES (?,?,?)').run(id, hashOfScope, JSON.stringify(plan));
@@ -211,6 +218,35 @@ export class TrustRollouts {
     return workflow;
   }
 
+  authorizeTransition(id, principal, input, now = Date.now()) {
+    requireShape(input, ['target', 'approval']);
+    return this.trust.transaction(() => {
+      const plan = this.read(id, principal);
+      assert.ok(plan.requireLatestTransition && !this.db.prepare('SELECT 1 FROM trust_rollout_completions WHERE id=?').get(id),
+        'Transition approval requires an active planned rollout with the latest transition gate');
+      assert.ok(principal.role === 'approver' && principal.id !== plan.actor, 'Independent approver access is required');
+      const wave = plan.waves.find(wave => wave.target === input.target);
+      assert.ok(wave, 'Choose a wave in this rollout');
+      const history = this.store.read(wave.id);
+      assert.equal(history.state.status, 'verified', 'Verify the wave deployment before enrolling its transition approval');
+      const scope = this.trust.scope(wave.target);
+      const { signer } = openTransitionApproval(input.approval, scope);
+      assert.equal(signer, principal.approvalKeyId, 'Transition evidence was signed by a different approver');
+      const workflow = this.workflow({ ...plan, target: wave.target, scope: wave.workflowBinding.targetSha256,
+        version: wave.workflowBinding.version }, now);
+      assert.equal(workflow.policy, wave.workflowBinding.policy, 'Enable the approved candidate policy before enrolling its transition');
+      const at = new Date(now).toISOString();
+      const since = [history.timeline.at(-1).at, workflow.monitoringSince].sort().at(-1);
+      const entry = { actor: principal.id, receivedAt: at, document: input.approval };
+      assert.ok(rolloutTransitionWindow(entry, { workflow: workflow.id, version: workflow.version, policy: workflow.policy,
+        monitoringSince: workflow.monitoringSince, since, at }, scope),
+      'Approve a transition window in the current post-deployment monitoring session');
+      plan.transitionApprovals[wave.target] = entry;
+      this.db.prepare('UPDATE trust_rollouts SET document=? WHERE id=?').run(JSON.stringify(plan), id);
+      return this.view(plan, false, now);
+    });
+  }
+
   #waveProof(plan, wave, lane, since, now, includeEvidence) {
     const { target } = wave;
     const binding = wave.rotation ?? wave.workflowBinding ?? { targetSha256: plan.scope, version: plan.version, policy: plan.policy,
@@ -224,9 +260,25 @@ export class TrustRollouts {
     const evidence = this.trust.evaluate(target, workflow, binding.policy, now, since, lane);
     const consumerProof = Object.keys(binding.consumerTargets).length ? this.trust.consumers.assess(workflow, scope,
       binding.policy, lane, now, since, binding.consumerTargets, includeEvidence) : null;
-    return { target, targetSha256: binding.targetSha256, workflow: plan.workflowId, version: binding.version,
+    const proof = { target, targetSha256: binding.targetSha256, workflow: plan.workflowId, version: binding.version,
       policy: binding.policy, maxAgeSeconds: workflow.maxAgeSeconds, at: new Date(now).toISOString(), lane, since, evidence, consumerProof,
       ...(lane === 'live' && { monitoringSince: workflow.monitoringSince }) };
+    const approval = lane === 'live' && plan.requireLatestTransition && Object.hasOwn(plan.transitionApprovals, target) &&
+      plan.transitionApprovals[target];
+    if (approval) {
+      proof.transition = { approval };
+      const window = rolloutTransitionWindow(approval, proof, scope);
+      if (window && window.to <= proof.at) {
+        const { evidence: report } = transitionReport(this.trust, target, { workflow: proof.workflow, policy: proof.policy, lane,
+          purpose: window.criteria.purpose, from: window.from, to: window.to, selections: window.selections, includeReceipts: true }, now);
+        Object.assign(proof.transition, { report, health: this.trust.healthReport(target, proof.workflow, now) });
+      }
+    }
+    return proof;
+  }
+
+  #transitionBlocker(plan, proof) {
+    return plan.requireLatestTransition ? rolloutTransitionBlocker(proof, this.trust.scope(proof.target), plan.actor) : null;
   }
 
   #consumerOutcomeBlocker(plan, proof) {
@@ -272,6 +324,12 @@ export class TrustRollouts {
       const proof = this.#waveProof(plan, wave, 'live', history.timeline.at(-1).at, now, capture);
       assertWaveEvidence('preceding-live', proof, binding);
       this.#assertConsumerOutcomes(plan, proof);
+      const transitionReason = this.#transitionBlocker(plan, proof);
+      if (transitionReason) {
+        const error = new assert.AssertionError({ message: transitionReason });
+        error.transitionProof = proof;
+        throw error;
+      }
       return proof;
     });
     const since = (plan.recoveries ?? []).filter(item => item.position === position)
@@ -368,7 +426,8 @@ export class TrustRollouts {
       const decision = seal({ schemaVersion: 1, kind: dispatch ? 'trust-wave-dispatch' : 'trust-wave-decision',
         at: new Date(now).toISOString(), rollout: plan.id, release: wave.id, proposalSha256: wave.proposalSha256,
         position: membership.position, ...(dispatch && { operationId: release.intent.operationId }),
-        ...(plan.requireConsumerOutcomes && { requireConsumerOutcomes: true }), ...gate },
+        ...(plan.requireConsumerOutcomes && { requireConsumerOutcomes: true }),
+        ...(plan.requireLatestTransition && { requireLatestTransition: true }), ...gate },
       this.trust.scope(plan.target).privateKey);
       if (dispatch) {
         this.db.prepare('INSERT INTO trust_wave_dispatches VALUES (?,?) ON CONFLICT(release_id) DO UPDATE SET document=excluded.document')
@@ -448,6 +507,7 @@ export class TrustRollouts {
       waves[next].status === 'deploying' && histories[next].state.intent?.direction === 'promotion';
     let consumerOutcomeHold;
     let waveEvidenceHold;
+    let transitionHold;
     if (next !== -1 && (waves[next].status === 'approved' || pendingDispatch)) {
       try {
         const { state, scope } = histories[next];
@@ -460,6 +520,7 @@ export class TrustRollouts {
           release: waves[next].id, proof: error.consumerOutcomeProof,
         };
         if (includeEvidence && error.waveEvidenceHold) waveEvidenceHold = { release: waves[next].id, ...error.waveEvidenceHold };
+        if (includeEvidence && error.transitionProof) transitionHold = { release: waves[next].id, proof: error.transitionProof };
       }
     }
     const last = histories.at(-1).timeline.at(-1);
@@ -484,8 +545,11 @@ export class TrustRollouts {
           waveLive = plan.waves.map((wave, index) => this.#waveProof(plan, wave, 'live', histories[index].timeline.at(-1).at, now, includeEvidence));
           const blocked = waveLive.find((proof, index) => !compliantRotationLive(proof, plan.waves[index].workflowBinding));
           const blockedOutcome = waveLive.map(proof => this.#consumerOutcomeBlocker(plan, proof)).find(Boolean);
-          if (blocked || blockedOutcome) blockedReason = blockedOutcome ?? 'Fresh post-cutover evidence is required in ' + blocked.target;
-          else {
+          const blockedTransition = waveLive.map(proof => this.#transitionBlocker(plan, proof)).find(Boolean);
+          if (blocked || blockedOutcome || blockedTransition) {
+            blockedReason = blockedOutcome ?? (blocked ? 'Fresh post-cutover evidence is required in ' + blocked.target : blockedTransition);
+            if (!blocked && !blockedOutcome) status = 'held';
+          } else {
             retired = plan.retiredIdentity !== null;
             status = 'verified';
           }
@@ -539,7 +603,7 @@ export class TrustRollouts {
       return row ? JSON.parse(row.document) : null;
     };
     return includeEvidence ? { ...result, evidence, maxAgeSeconds, ...(consumerOutcomeHold && { consumerOutcomeHold }),
-      ...(waveEvidenceHold && { waveEvidenceHold }),
+      ...(waveEvidenceHold && { waveEvidenceHold }), ...(transitionHold && { transitionHold }),
       ...(dispatches && { waveDispatches: dispatches, recoveryDispatches: (plan.recoveries ?? []).map(wave => dispatch(wave.id)) }),
       promotionDecisions: plan.waves.map(wave => decision(wave.id)),
       recoveryDecisions: (plan.recoveries ?? []).map(wave => decision(wave.id)),
