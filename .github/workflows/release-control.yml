@@ -137,7 +137,7 @@ jobs:
         run: |
           node test/control/trust-connected.mjs
           node test/control/verify-partner-outage.mjs "$TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE" "$GITHUB_SHA" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints
-          node test/control/verify-delegated-action.mjs "$TRUSTSPAN_DELEGATED_ACTION_EVIDENCE" "$GITHUB_SHA" --require-verifier-receipts
+          node test/control/verify-delegated-action.mjs "$TRUSTSPAN_DELEGATED_ACTION_EVIDENCE" "$GITHUB_SHA" --require-verifier-receipts --require-delegated-scope
           node src/trust-graph-source-review.mjs --verify-qualification "$TRUSTSPAN_GRAPH_QUALIFICATION_EVIDENCE/verification.json" "$TRUSTSPAN_GRAPH_QUALIFICATION_EVIDENCE/qualification.json"
           for milestone in baseline partial before-failure failed restarted restored storage-key-unavailable storage-key-restored credential-rotation; do
             node src/trust-verify.mjs trust-discovery-health "$TRUSTSPAN_DISCOVERY_HEALTH_EVIDENCE/$milestone.json" "$TRUSTSPAN_DISCOVERY_HEALTH_EVIDENCE/verification.json"

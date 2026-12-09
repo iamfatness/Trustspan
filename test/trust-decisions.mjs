@@ -244,5 +244,34 @@ assert.equal(eastAt(121004).incident.open, true);
 assert.deepEqual(eastAt(121004).health.paths[0].decisions.map(row => row.status), ['missing', 'missing']);
 trust.tick(target, now + 121005);
 assert.equal(eastAt(121005).incident.open, false);
+
+const pinnedRule = { ...rule, actorSha256: hash('agent'), principalSha256: hash('customer') };
+const enrollDecisions = decision => trust.confirm(target, workflow.id, 'operator',
+  { ...initial, decisions: { [path.id]: decision } }, now + 121006);
+assert.throws(() => enrollDecisions({ ...rule, actorSha256: pinnedRule.actorSha256 }), /missing fields/);
+assert.throws(() => enrollDecisions({ ...webhook, actorSha256: pinnedRule.actorSha256, principalSha256: pinnedRule.principalSha256 }),
+  /Unexpected or missing fields/);
+const pinnedWorkflow = enrollDecisions(pinnedRule);
+assert.notEqual(pinnedWorkflow.version, webhookWorkflow.version);
+const pinned = { ...binding, version: pinnedWorkflow.version };
+const scopedHealth = offset => verifyTrustExport(trust.healthReport(target, workflow.id, now + offset), 'workflow-health', scope,
+  new Map(), now + offset);
+for (const [field, label, offset] of [['actorSha256', 'Acting agent', 121007], ['principalSha256', 'Represented principal', 121010]]) {
+  check(field, offset, 'live', offset, pinned);
+  publish(field, offset + 1, { [field]: hash('Unexpected ' + label) }, verifier.privateKey, pinned);
+  assert.equal(scopedHealth(offset + 1).status, 'policy-violation');
+  assert.match(health(offset + 1).health.paths[0].detail, new RegExp(label + ' differs from enrollment'));
+}
+check('wrong-retirement-principal', 121013, 'live', 121013, pinned);
+publish('wrong-retirement-principal', 121014, {}, verifier.privateKey, pinned);
+publish('wrong-retirement-principal', 121015, { ...rejection, principalSha256: hash('other customer') }, verifier.privateKey, pinned);
+assert.equal(health(121015).health.paths[0].decisions[1].status, 'unverified');
+const scopedIncident = scopedHealth(121015).incident;
+assert.equal(scopedIncident.open, true);
+check('scoped-recovery', 121016, 'live', 121016, pinned);
+publish('scoped-recovery', 121017, {}, verifier.privateKey, pinned);
+publish('scoped-recovery', 121018, rejection, verifier.privateKey, pinned);
+const scopedRecovery = trust.exportIncident(target, workflow.id, scopedIncident.id, now + 121018);
+assert.equal(verifyTrustExport(scopedRecovery, 'trust-incident', scope, new Map(), now + 121018).recoveryVerified, true);
 db.close();
-console.log('Verified signed decisions, current shared causes across upgrade and changed denials, rollout holds, recovery, and verifier staleness.');
+console.log('Verified signed decisions, delegated identity scope, current shared causes across upgrade, rollout holds, recovery, and verifier staleness.');

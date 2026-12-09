@@ -6,7 +6,7 @@ import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { checkStream, hasHttpsEndpointPin, pathChecks, summaryState, validateHttpsEndpointPin, validateVantages,
   verifyHttpsEndpointPin } from './trust-vantages.mjs';
 import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequirements } from './trust-outcomes.mjs';
-import { matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
+import { delegatedIdentityMismatch, matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
 import { prepareConsumerBundles, validateTlsAnchorObservation } from './trust-bundles.mjs';
 import { runtimeCorrelationByteLimit } from './trust-runtime-correlation.mjs';
@@ -654,8 +654,10 @@ export class TrustOperations {
         const verifierStatus = decisions ? summarizeDecisions(decisions) : 'healthy';
         const status = summaryState([{ status: transportStatus }, ...(outcome ? [{ status: outcomeStatus }] : []), { status: verifierStatus }]);
         const failedDecision = decisions?.find(item => item.status === 'policy-violation' || item.status === 'denied');
-        const verifierDetail = failedDecision ? 'Verifier ' + (failedDecision.status === 'policy-violation' ? 'policy violation' : 'denied') +
-          ' · ' + failedDecision.decision.source + ' · ' + failedDecision.decision.action + ' · ' + failedDecision.decision.reason : null;
+        const policyViolation = failedDecision?.status === 'policy-violation';
+        const verifierDetail = failedDecision ? 'Verifier ' + (policyViolation ? 'policy violation' : 'denied') +
+          ' · ' + failedDecision.decision.source + ' · ' + failedDecision.decision.action + ' · ' +
+          ((policyViolation && delegatedIdentityMismatch(decisionRule, failedDecision.decision)) || failedDecision.decision.reason) : null;
         const outcomeDetail = outcome && outcome.status !== 'passed' && ['healthy', 'unverified'].includes(transportStatus) ?
           (outcome.status === 'failed' ? 'Application assertion failed: ' : 'Application outcome unverified: ') + outcome.assertion : null;
         const deadline = Date.parse(latest?.observedAt ?? since) + workflow.maxAgeSeconds * 1000;

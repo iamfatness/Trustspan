@@ -1793,6 +1793,10 @@ try {
   await page.getByLabel('Verifier source ID').filter({ visible: true }).fill('checkout-verifier');
   await page.getByLabel('Verifier signing key digest').filter({ visible: true }).fill(signer(verifierObserver.publicKey));
   await page.getByLabel('Retired credential digest').filter({ visible: true }).fill(hash('fixture-retired-grant'));
+  const delegatedActor = hash('checkout agent');
+  const delegatedPrincipal = hash('checkout principal');
+  await page.getByLabel('Expected acting agent digest').filter({ visible: true }).fill(delegatedActor);
+  await page.getByLabel('Expected represented principal digest').filter({ visible: true }).fill(delegatedPrincipal);
   await page.getByText('Trust consumers for Checkout gateway', { exact: true }).click();
   await page.getByRole('button', { name: 'Add trust consumer' }).click();
   await page.getByLabel('Consumer ID', { exact: true }).fill('checkout-bundle');
@@ -1823,6 +1827,8 @@ try {
   await page.getByText('Awaiting a signed decision for this operation.', { exact: true }).filter({ visible: true }).waitFor();
   const enrolled = await fetch(base + '/api/v1/trust-workflows/' + selected.targetId,
     { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
+  assert.equal(enrolled.workflows[0].decisions[edges[0].id].actorSha256, delegatedActor);
+  assert.equal(enrolled.workflows[0].decisions[edges[0].id].principalSha256, delegatedPrincipal);
   assert.equal(enrolled.workflows[0].consumers[0].id, 'checkout-bundle');
   assert.equal(enrolled.workflows[0].consumers[0].declaredDigest, consoleBundle.digest);
   assert.deepEqual(enrolled.workflows[0].consumers[0].declaredBundle, consoleBundle);

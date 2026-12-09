@@ -9,13 +9,15 @@ import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
-export function verifyDelegatedAction(report, expectedSource, requireReceipts = false) {
+export function verifyDelegatedAction(report, expectedSource, requireReceipts = false, requireScope = false) {
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.scenario, 'delegated-agent-action');
   if (expectedSource !== undefined) assert.equal(report.sourceRevision, expectedSource);
   if (report.sourceRevision !== null) assert.match(report.sourceRevision, /^[a-f0-9]{40}$/);
   const scope = verificationScope(report.verification);
   const { manifest } = report;
+  const hasScopeEvidence = Object.hasOwn(report, 'outOfScopeAcceptance');
+  if (requireScope) assert.ok(hasScopeEvidence, 'Missing signed delegated scope evidence');
   for (const digest of [manifest.affected, manifest.control, manifest.baselineVersion, manifest.version, manifest.retired]) assert.match(digest, sha256);
   assert.notEqual(manifest.affected, manifest.control);
   assert.notEqual(manifest.baselineVersion, manifest.version);
@@ -91,7 +93,32 @@ export function verifyDelegatedAction(report, expectedSource, requireReceipts = 
   assert.equal(retired.reason, 'revoked');
   const controlGrant = decisionFor(check(baseline, manifest.control), 'operation', 'accepted').credentialSha256;
   assert.ok(![manifest.retired, successor.credentialSha256].includes(controlGrant));
-  for (const state of [baseline, denied, awaiting, final]) {
+  const states = [baseline, denied, awaiting, final];
+  if (hasScopeEvidence) {
+    assert.equal(verifyTrustExport(report.outOfScopeAcceptance, 'workflow-health', scope).status, 'policy-violation');
+    const checkpoint = signed(report.outOfScopeAcceptance, 'workflow-health');
+    for (const field of ['workflow', 'policy', 'version', 'since']) assert.equal(checkpoint[field], denied[field]);
+    assert.deepEqual(checkpoint.incident, { id: incident.id, open: true });
+    assert.ok(denied.at <= checkpoint.at && checkpoint.at <= awaiting.at);
+    assert.ok(incident.events.some(event => event.findings.some(item => item.path === manifest.affected && item.status === 'policy-violation')));
+    const mismatch = check(checkpoint, manifest.affected);
+    assert.equal(mismatch.status, 'policy-violation');
+    completed(mismatch);
+    assert.ok(![initialPath, deniedPath, awaitingPath].some(item => item.operationSha256 === mismatch.operationSha256));
+    const decision = mismatch.decisions.find(entry => entry.purpose === 'operation');
+    assert.equal(decision.status, 'policy-violation');
+    assert.equal(decision.decision.result, 'accepted');
+    assert.notEqual(decision.decision.principalSha256, manifest.principalSha256);
+    for (const field of ['action', 'actorSha256', 'issuerSha256', 'audienceSha256']) assert.equal(decision.decision[field], manifest[field]);
+    states.push(checkpoint);
+    for (const state of states) {
+      for (const path of [manifest.affected, manifest.control]) {
+        assert.equal(state.requiredDecisions[path].actorSha256, manifest.actorSha256);
+        assert.equal(state.requiredDecisions[path].principalSha256, manifest.principalSha256);
+      }
+    }
+  }
+  for (const state of states) {
     const control = check(state, manifest.control);
     assert.equal(control.status, 'healthy');
     completed(control);
@@ -115,8 +142,8 @@ export function verifyDelegatedAction(report, expectedSource, requireReceipts = 
   let credentialTransitionVerified;
   if (report.transitionWorkflowHealth) {
     const coverage = verifyTransitionCoverage(report.transition, report.transitionWorkflowHealth, scope);
-    assert.equal(coverage.probeReceiptsVerified, 3);
-    assert.equal(coverage.verifierReceiptsVerified, 3);
+    assert.equal(coverage.probeReceiptsVerified, hasScopeEvidence ? 4 : 3);
+    assert.equal(coverage.verifierReceiptsVerified, hasScopeEvidence ? 4 : 3);
     assert.deepEqual(new Set(coverage.observerCoverage.map(row => row.path)), new Set([manifest.affected, manifest.control]));
     credentialTransitionVerified = true;
   }
@@ -135,13 +162,15 @@ export function verifyDelegatedAction(report, expectedSource, requireReceipts = 
     credentialInventoryVerified = true;
   }
   return { workflow: manifest.workflow, controlStayedHealthy: true, retiredGrantRejected: true, recoveryVerified: true,
+    ...(hasScopeEvidence && { delegatedScopeVerified: true }),
     ...(credentialTransitionVerified && { credentialTransitionVerified }),
     ...(credentialInventoryVerified && { credentialInventoryVerified }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [report, source, flag, ...extra] = process.argv.slice(2);
-  assert.ok(report && (flag === undefined || flag === '--require-verifier-receipts') && !extra.length,
-    'Usage: node test/control/verify-delegated-action.mjs report.json [source-commit] [--require-verifier-receipts]');
-  console.log(JSON.stringify(verifyDelegatedAction(JSON.parse(readFileSync(report, 'utf8')), source, flag === '--require-verifier-receipts')));
+  const [report, source, ...flags] = process.argv.slice(2);
+  assert.ok(report && flags.every(flag => ['--require-verifier-receipts', '--require-delegated-scope'].includes(flag)),
+    'Usage: node test/control/verify-delegated-action.mjs report.json [source-commit] [--require-verifier-receipts] [--require-delegated-scope]');
+  console.log(JSON.stringify(verifyDelegatedAction(JSON.parse(readFileSync(report, 'utf8')), source,
+    flags.includes('--require-verifier-receipts'), flags.includes('--require-delegated-scope'))));
 }
