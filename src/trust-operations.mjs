@@ -1216,6 +1216,7 @@ export class TrustOperations {
       ...(workflow.reviewedGraphPathDetails && { reviewedGraphPathDetailsSha256: hash(workflow.reviewedGraphPathDetails) }),
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
       ...(workflow.telemetry?.length && { requiredTelemetry: workflow.telemetry }),
+      ...(workflow.consumers?.length && { consumerRulesSha256: hash(workflow.consumers) }),
       incident: incident ? { id: incident.id, open: incident.open } : null,
       ...this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince) }, scope.privateKey);
   }

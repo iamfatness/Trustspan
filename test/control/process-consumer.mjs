@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import { readCoordinatorBuild } from '../../src/coordinator-build.mjs';
 import { evidenceKeyId, openSignedEnvelope, seal, target as enrolledTarget } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
@@ -19,7 +20,8 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { currentImpactSubjects, impactReport } from '../../src/trust-impact.mjs';
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { inspectTrustBundle } from '../../src/trust-bundles.mjs';
-import { inventoryCbom } from '../../src/trust-cbom.mjs';
+import { captureWorkflowCbom, cbomReference, inventoryCbom } from '../../src/trust-cbom.mjs';
+import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { TrustGraph, traverseGraph } from '../../src/trust-graph.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
@@ -64,7 +66,7 @@ const verification = { manifest, mode: 'report', deploymentBinding: null, coordi
 } };
 const scope = { ...verificationScope(verification), privateKey: coordinator.privateKey };
 const database = new DatabaseSync(':memory:');
-const trust = new TrustOperations(database, new Map([[target, scope]]));
+const trust = new TrustOperations(database, new Map([[target, scope]]), readCoordinatorBuild());
 const servers = [];
 const start = stamp();
 const group = { id: 'payments-support', name: 'Payments support' };
@@ -95,6 +97,10 @@ const report = ready => {
   const result = trust.consumerReport(target, binding.workflow);
   assert.equal(verifyTrustExport(result.evidence, 'trust-consumer-report', scope).ready, ready);
   return result.evidence;
+};
+const bundleCheckpoint = (now = Date.now()) => {
+  const inventory = inventoryCbom(trust, topology, target, now, undefined, [], true, { workflowId: binding.workflow });
+  return captureWorkflowCbom(trust, target, binding.workflow, inventory, now);
 };
 const collect = async () => {
   const events = await collectRuntimeConsumer(binding, socketPath);
@@ -209,6 +215,30 @@ try {
   assert.equal(assess(newDigest).status, 'loaded-different-digest');
   assert.equal(assess(newDigest).stages.exercised.event.digest, oldDigest);
   const awaitingLoad = report(0);
+  const beforeCbom = bundleCheckpoint();
+  const partnerGap = { consumer: partnerRule.id, path: partnerPath, observer: null, load: 'source-unenrolled', use: 'source-unenrolled' };
+  assert.deepEqual(verifyWorkflowCbomEvidence(beforeCbom, scope).consumerBundles, { verified: 2, current: 1, declaredOnly: 1, gaps: [partnerGap] });
+  const portable = openSignedEnvelope(beforeCbom.inventory, 'trust-cbom', [scope.coordinator]).payload;
+  const partnerRef = cbomReference(binding.targetSha256, 'path', { workflow: binding.workflow, path: partnerPath });
+  const partnerBundle = portable.bom.services.find(service => service['bom-ref'] === partnerRef)
+    .properties.find(item => item.name === 'trustspan:ca-bundle');
+  const declared = JSON.parse(partnerBundle.value);
+  assert.deepEqual(declared.sources, ['declared']);
+  assert.equal(declared.current, false);
+  partnerBundle.value = JSON.stringify({ ...declared, current: true });
+  portable.bom.dependencies.push({ ref: partnerRef, dependsOn: [declared.ref] });
+  assert.throws(() => verifyWorkflowCbomEvidence({ ...beforeCbom, inventory: seal(portable, scope.privateKey) }, scope),
+    /CA bundle provenance differs from signed consumer evidence/);
+  const { consumerEvidence, ...unsignedInventory } = openSignedEnvelope(beforeCbom.inventory, 'trust-cbom', [scope.coordinator]).payload;
+  assert.throws(() => verifyWorkflowCbomEvidence({ ...beforeCbom, inventory: seal(unsignedInventory, scope.privateKey) }, scope),
+    /missing signed workflow consumer evidence/);
+  const consumerReport = openSignedEnvelope(consumerEvidence, 'trust-consumer-report', [scope.coordinator]).payload;
+  consumerReport.consumers = consumerReport.consumers.filter(({ rule }) => rule.path !== partnerPath);
+  const partnerService = unsignedInventory.bom.services.find(service => service['bom-ref'] === partnerRef);
+  partnerService.properties = partnerService.properties.filter(item =>
+    !['trustspan:ca-bundle', 'trustspan:workflow-declared-assets'].includes(item.name));
+  const omitted = seal({ ...unsignedInventory, consumerEvidence: seal(consumerReport, scope.privateKey) }, scope.privateKey);
+  assert.throws(() => verifyWorkflowCbomEvidence({ ...beforeCbom, inventory: omitted }, scope), /consumer enrollment differs from signed workflow health/);
   const subject = { kind: 'consumer-digest', id: oldDigest };
   const beforeImpact = impactReport(trust, topology, target, subject);
   assert.ok(currentImpactSubjects(trust, topology, target).some(item => item.id === oldDigest && item.kind === subject.kind));
@@ -274,6 +304,8 @@ try {
   await collect();
   assert.equal(assess(newDigest).status, 'exercised-different-digest');
   const awaitingUse = report(0);
+  const loadedCbom = bundleCheckpoint();
+  assert.deepEqual(verifyWorkflowCbomEvidence(loadedCbom, scope).consumerBundles, { verified: 3, current: 2, declaredOnly: 1, gaps: [partnerGap] });
   await assert.rejects(checkout('old-client'));
   const operationSha256 = randomBytes(32).toString('hex');
   const checkoutProbe = await probeCheckout(operationSha256);
@@ -294,6 +326,18 @@ try {
   const confirmedReceipt = applicationReceipt;
   trust.observeOutcome(target, binding.workflow, confirmedReceipt);
   const workflowHealth = trust.healthReport(target, binding.workflow);
+  const readyCbom = bundleCheckpoint();
+  const readyBundles = verifyWorkflowCbomEvidence(readyCbom, scope);
+  assert.deepEqual(readyBundles.consumerBundles, { verified: 2, current: 1, declaredOnly: 1, gaps: [partnerGap] });
+  assert.equal(readyBundles.observedPairs, 1);
+  const swappedMember = openSignedEnvelope(readyCbom.inventory, 'trust-cbom', [scope.coordinator]).payload;
+  const oldBundleLink = swappedMember.bom.dependencies.find(link => link.ref === declared.ref);
+  oldBundleLink.dependsOn.push(cbomReference(binding.targetSha256, 'certificate', newCa));
+  assert.throws(() => verifyWorkflowCbomEvidence({ ...readyCbom, inventory: seal(swappedMember, scope.privateKey) }, scope),
+    /CA bundle membership differs from signed consumer evidence/);
+  swappedMember.consumerEvidence = consumerEvidence;
+  assert.throws(() => verifyWorkflowCbomEvidence({ ...readyCbom, inventory: seal(swappedMember, scope.privateKey) }, scope),
+    /consumer evidence have different capture times/);
   const reviewEvidence = { ...stageEvidence, workflowHealth };
   const verified = verifyReloadReview(reviewPlan, reviewEvidence, scope);
   const { payload: receiptHealth } = openSignedEnvelope(workflowHealth, 'workflow-health', [scope.coordinator]);
@@ -351,6 +395,10 @@ try {
   assert.ok(unavailable.every(event => event.digest === null && event.stateAt === null));
   assert.equal(assess(newDigest).status, 'loaded-unknown');
   const lostCollector = report(0);
+  const unknownCbom = bundleCheckpoint();
+  assert.deepEqual(verifyWorkflowCbomEvidence(unknownCbom, scope).consumerBundles, { verified: 1, current: 0, declaredOnly: 1, gaps: [
+    partnerGap, { consumer: rule.id, path: binding.path, observer: binding.vantage, load: 'unknown', use: 'unknown' },
+  ] });
   if (process.env.TRUSTSPAN_RELOAD_DRILL_EVIDENCE) {
     const sourceRevision = process.env.GITHUB_SHA;
     assert.match(sourceRevision, /^[a-f0-9]{40}$/, 'Set GITHUB_SHA to the source revision of the fixture');
@@ -359,6 +407,7 @@ try {
       process: 'Linux Node.js loopback mTLS checkout', workflow: binding.workflow, version: binding.version,
       policy: binding.policy, consumer: rule.id, partner: partnerRule.id, oldDigest, newDigest,
       states: { awaitingLoad, awaitingUse, ready, lostCollector },
+      cbomBundles: { awaitingLoad: beforeCbom, awaitingUse: loadedCbom, ready: readyCbom, lostCollector: unknownCbom },
       impact: { before: beforeImpact.evidence, after: afterImpact.evidence },
       workflowHealth, unknownReceipt,
       caGraph: { before: beforeCaGraph.evidence, after: afterCaGraph.evidence, replacement: replacementCaGraph.evidence,

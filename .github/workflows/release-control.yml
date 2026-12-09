@@ -116,7 +116,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/recovery-scenarios"
           node test/control/process-consumer.mjs
-          node test/control/verify-reload-drill.mjs "$TRUSTSPAN_RELOAD_DRILL_EVIDENCE" "$GITHUB_SHA" --require-ca-impact --require-workflow-outcome --require-reload-receipts
+          node test/control/verify-reload-drill.mjs "$TRUSTSPAN_RELOAD_DRILL_EVIDENCE" "$GITHUB_SHA" --require-ca-impact --require-workflow-outcome --require-reload-receipts --require-cbom-bundles
           node test/control/pinned-consumer.mjs
           node test/control/verify-pinned-consumer.mjs "$TRUSTSPAN_PINNED_RELOAD_EVIDENCE" "$GITHUB_SHA" --require-timing-expiry
           TRUSTSPAN_PINNED_RELOAD_EVIDENCE="$RUNNER_TEMP/recovery-scenarios/pinned-cohort-reload.json" node test/control/pinned-consumer.mjs --cohort-outcomes

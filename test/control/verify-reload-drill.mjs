@@ -3,12 +3,13 @@ import { readFileSync } from 'node:fs';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
+import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
-assert.ok(file && sourceRevision && flags.every(flag => ['--require-ca-impact', '--require-workflow-outcome', '--require-reload-receipts'].includes(flag)),
-  'Usage: node test/control/verify-reload-drill.mjs evidence.json source-commit [--require-ca-impact] [--require-workflow-outcome] [--require-reload-receipts]');
+assert.ok(file && sourceRevision && flags.every(flag => ['--require-ca-impact', '--require-workflow-outcome', '--require-reload-receipts', '--require-cbom-bundles'].includes(flag)),
+  'Usage: node test/control/verify-reload-drill.mjs evidence.json source-commit [--require-ca-impact] [--require-workflow-outcome] [--require-reload-receipts] [--require-cbom-bundles]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -18,6 +19,7 @@ assert.equal(drill.schemaVersion, 1);
 assert.equal(drill.evidenceClass, 'fixture');
 assert.equal(drill.sourceRevision, sourceRevision);
 if (flags.includes('--require-ca-impact')) assert.ok(drill.caGraph, 'Candidate reload evidence must include directed CA impact');
+if (flags.includes('--require-cbom-bundles')) assert.ok(drill.cbomBundles, 'Candidate reload evidence must include bound workflow CBOM bundles');
 if (flags.includes('--require-workflow-outcome')) assert.ok(drill.workflowHealth, 'Candidate reload evidence must include the signed workflow outcome');
 assert.equal(drill.process, 'Linux Node.js loopback mTLS checkout');
 assert.match(drill.oldDigest, /^[a-f0-9]{64}$/);
@@ -62,6 +64,31 @@ const observations = expectedStates.map(([name, status, loaded, exercised]) => {
 });
 
 const [awaitingLoad, awaitingUse, ready, lostCollector] = observations;
+if (drill.cbomBundles) {
+  const states = [
+    ['awaitingLoad', awaitingLoad, 2, 1], ['awaitingUse', awaitingUse, 3, 2], ['ready', ready, 2, 1], ['lostCollector', lostCollector, 1, 0],
+  ];
+  for (const [name, state, count, current] of states) {
+    const packet = drill.cbomBundles[name];
+    const review = verifyWorkflowCbomEvidence(packet, scope);
+    const inventory = signedPayload(packet.inventory, 'trust-cbom');
+    if (inventory.coordinatorBuild) assert.equal(inventory.coordinatorBuild.sourceRevision, sourceRevision);
+    assert.equal(review.workflow, drill.workflow);
+    assert.equal(review.workflowRevision, drill.version);
+    assert.equal(review.policy, drill.policy);
+    assert.ok(state.state.at <= review.at);
+    const membership = review.consumerBundles;
+    assert.equal(membership.verified, count);
+    assert.equal(membership.current, current);
+    assert.equal(membership.declaredOnly, 1);
+    const expectedGaps = [
+      { consumer: drill.partner, path: state.partner.rule.path, observer: null, load: 'source-unenrolled', use: 'source-unenrolled' },
+      ...(name === 'lostCollector' ?
+        [{ consumer: drill.consumer, path: state.consumer.rule.path, observer: state.consumer.rule.vantage, load: 'unknown', use: 'unknown' }] : []),
+    ];
+    assert.deepEqual(membership.gaps, expectedGaps);
+  }
+}
 assert.ok(Date.parse(lostCollector.consumer.stages.loaded.event.observedAt) >
   Date.parse(ready.consumer.stages.loaded.event.observedAt));
 for (const [name, checkpoint, expectedMatches] of [
@@ -173,4 +200,5 @@ console.log(JSON.stringify({
   ...(review.workflowOutcome && { workflowOutcome: review.workflowOutcome }),
   ...(drill.unknownReceipt && { heldOnUnknownProbeReceipt: true }),
   ...(drill.caGraph && { directedCaConsumersVerified: true }),
+  ...(drill.cbomBundles && { consumerBundleReceiptsVerified: true }),
 }));
