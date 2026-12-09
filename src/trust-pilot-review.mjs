@@ -86,6 +86,71 @@ export function verifyPilotConnectorPaths(route, enrollment, connectorReview, ev
   return { connectorEntry, pathOwnership, partnerRelationship };
 }
 
+const service = (graph, ref) => graph.nodes.find(item => item.kind === 'service' && item.ref === ref);
+
+function verifyPilotGraphRoute(graph, { route, enrollment, connectorReview, evidenceClass, pathOwnership, partnerRelationship }) {
+  verifyPilotGraphEndpoints(graph, enrollment);
+  const origins = connectorReview?.connectorOriginSha256;
+  if (evidenceClass === 'live-customer') assert.ok(graph.connectorOriginSha256, 'The signed pilot graph is missing connector origin digests');
+  const connectorOriginsMatched = Boolean(origins && graph.connectorOriginSha256);
+  if (connectorOriginsMatched) assert.deepEqual(graph.connectorOriginSha256, origins,
+    'Signed pilot graph connector origins differ from the reviewed preflights');
+  assert.equal(graph.root, service(graph, route.ingress.from.id)?.id, 'The signed graph must start at the approved workflow entry');
+  const edges = Object.fromEntries(Object.entries(route).map(([role, path]) => {
+    const from = service(graph, path.from.id);
+    const to = service(graph, path.to.id);
+    const edge = graph.edges.find(item => item.from === from?.id && item.to === to?.id && item.relation === 'calls');
+    assert.ok(edge, 'The signed graph is missing the approved ' + role + ' path');
+    if (pathOwnership) assert.equal(to.owner?.id?.toLowerCase(), pathOwnership[role].supportGroupId,
+      'Pilot graph routing differs from ServiceNow for the ' + role + ' path');
+    return [role, edge];
+  }));
+  assert.equal(service(graph, route.partner.to.id).owner?.id, enrollment.supportGroup);
+  if (partnerRelationship && !enrollment.manualDependency) {
+    const { from, to, typeId } = partnerRelationship;
+    const relationshipSha256 = hash({ from, to, typeId });
+    assert.ok(edges.partner.sources.some(source => source.kind === 'cmdb' && source.relationshipSha256?.includes(relationshipSha256)),
+      'The signed graph is missing ServiceNow provenance for the approved partner relationship');
+  }
+  return { edges, connectorOriginsMatched,
+    declaration: edges.partner.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference) };
+}
+
+function reviewDependencyPaths(query, edges) {
+  const matches = new Map(query.result.matches.map(match => [match.node.id, match]));
+  const paths = Object.fromEntries(Object.entries(edges).map(([role, edge]) => {
+    const match = matches.get(edge.to);
+    assert.ok(match, 'The signed dependency query did not return the approved ' + role + ' service');
+    return [role, { service: match.node.ref, confidence: match.confidence }];
+  }));
+  return { at: query.graph.at, graphRevision: query.graph.revision, paths };
+}
+
+export function verifyPilotBaselineGraph(query, initial, { enrollment, connectorReview, evidenceClass, coordinatorBuild }, deadline) {
+  const { graph, input, result } = query;
+  if (coordinatorBuild) assert.deepEqual(query.coordinatorBuild, coordinatorBuild, 'Baseline graph differs from the approved coordinator build');
+  for (const field of ['workflow', 'version', 'policy', 'maxAgeSeconds']) {
+    assert.equal(graph[field], initial[field], 'Baseline graph differs from signed workflow health ' + field);
+  }
+  assert.equal(graph.monitoringSince, initial.since, 'Baseline graph belongs to another monitoring session');
+  assert.ok(graph.at >= initial.at && (!deadline || graph.at <= deadline) && input.subject === graph.root &&
+    input.direction === 'dependencies' && !graph.truncated && !result.truncated,
+  'Supply a complete baseline dependency graph captured from the workflow entry before the pilot failure');
+  for (const pair of Object.values(enrollment.paths)) {
+    const check = pilotPathCheck(initial, pair);
+    assert.ok(check.evidence && check.status === 'healthy' && Date.parse(graph.at) < Date.parse(check.observedAt) + initial.maxAgeSeconds * 1000,
+      'Baseline graph requires current evidence for every approved observer');
+  }
+  const route = pilotWorkflowRoute(initial, enrollment);
+  const ownership = verifyPilotConnectorPaths(route, enrollment, connectorReview, evidenceClass);
+  const { edges, declaration, connectorOriginsMatched } = verifyPilotGraphRoute(graph,
+    { route, enrollment, connectorReview, evidenceClass, ...ownership });
+  if (enrollment.manualDependency) assert.ok(declaration && declaration.at <= initial.at,
+    'Capture the approved partner declaration before the signed baseline');
+  return { ...reviewDependencyPaths(query, edges), connectorOriginsMatched,
+    ...(declaration && { declarationSha256: declaration.reference }) };
+}
+
 function reviewInternalObserverGap(graph, edge, pair, recovery, closedAt, scope) {
   const closing = pilotPathCheck(recovery, pair);
   const lastCurrentUntil = Date.parse(closing.observedAt) + recovery.maxAgeSeconds * 1000;
@@ -333,7 +398,7 @@ function measureApprovedNotice(event, receipts) {
 }
 
 export function verifyPilotReview(plan, {
-  baseline, pending, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights, cbomEvidence, consumerImpact, incidentWindow,
+  baseline, baselineGraph, pending, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights, cbomEvidence, consumerImpact, incidentWindow,
 }, scope, now = Date.now()) {
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
@@ -490,47 +555,24 @@ export function verifyPilotReview(plan, {
   verifyScope(graph);
   assert.ok(graph.at >= closure.at && input.subject === graph.root && input.direction === 'dependencies' && !recoveryResult.truncated,
     'Supply a complete post-recovery dependency graph from the workflow entry');
-  const service = (graph, ref) => graph.nodes.find(item => item.kind === 'service' && item.ref === ref);
-  function verifyGraphRoute(graph) {
-    verifyPilotGraphEndpoints(graph, enrollment);
-    const origins = connectorReview?.connectorOriginSha256;
-    if (live) assert.ok(graph.connectorOriginSha256, 'The signed pilot graph is missing connector origin digests');
-    const connectorOriginsMatched = Boolean(origins && graph.connectorOriginSha256);
-    if (connectorOriginsMatched) assert.deepEqual(graph.connectorOriginSha256, origins,
-      'Signed pilot graph connector origins differ from the reviewed preflights');
-    assert.equal(graph.root, service(graph, route.ingress.from.id)?.id, 'The signed graph must start at the approved workflow entry');
-    const edges = Object.fromEntries(Object.entries(route).map(([role, path]) => {
-      const from = service(graph, path.from.id);
-      const to = service(graph, path.to.id);
-      const edge = graph.edges.find(item => item.from === from?.id && item.to === to?.id && item.relation === 'calls');
-      assert.ok(edge, 'The signed graph is missing the approved ' + role + ' path');
-      if (pathOwnership) assert.equal(to.owner?.id?.toLowerCase(), pathOwnership[role].supportGroupId,
-        'Pilot graph routing differs from ServiceNow for the ' + role + ' path');
-      return [role, edge];
-    }));
-    assert.equal(service(graph, route.partner.to.id).owner?.id, enrollment.supportGroup);
-    if (partnerRelationship && !enrollment.manualDependency) {
-      const relationshipSha256 = hash(approval.partnerRelationship);
-      assert.ok(edges.partner.sources.some(source => source.kind === 'cmdb' && source.relationshipSha256?.includes(relationshipSha256)),
-        'The signed graph is missing ServiceNow provenance for the approved partner relationship');
-    }
-    return { edges, connectorOriginsMatched,
-      declaration: edges.partner.sources.find(source => source.kind === 'manual' && source.status === 'declared' && source.reference) };
-  }
+  const evidenceClass = approval?.evidenceClass;
+  const verifyGraphRoute = value => verifyPilotGraphRoute(value,
+    { route, enrollment, connectorReview, evidenceClass, pathOwnership, partnerRelationship });
   const { edges, declaration: manual, connectorOriginsMatched: recoveryOriginsMatched } = verifyGraphRoute(graph);
-  function reviewDependencyPaths(query, edges) {
-    const matches = new Map(query.result.matches.map(match => [match.node.id, match]));
-    const paths = Object.fromEntries(Object.entries(edges).map(([role, edge]) => {
-      const match = matches.get(edge.to);
-      assert.ok(match, 'The signed dependency query did not return the approved ' + role + ' service');
-      return [role, { service: match.node.ref, confidence: match.confidence }];
-    }));
-    return { at: query.graph.at, graphRevision: query.graph.revision, paths };
-  }
   const dependencyQueries = { recovery: reviewDependencyPaths(recoveryExport, edges) };
   if (enrollment.manualDependency) assert.ok(manual, 'Missing signed operator declaration for the partner dependency');
   if (partnerRelationship && enrollment.manualDependency) assert.ok(manual.at <= initial.at,
     'Declare the partner relationship before the signed baseline');
+  if (baselineGraph) {
+    const baselineExport = signed(baselineGraph, 'trust-graph-impact');
+    verifyExportBuild('baseline-dependencies', baselineExport);
+    const firstFailureAt = [affectedPartner.since, opening.at, openingFailure?.observedAt].filter(Boolean).sort()[0];
+    const baselineDependencies = verifyPilotBaselineGraph(baselineExport, initial,
+      { enrollment, connectorReview, evidenceClass, coordinatorBuild: approval?.coordinatorBuild }, firstFailureAt);
+    if (enrollment.manualDependency) assert.equal(baselineDependencies.declarationSha256, manual.reference,
+      'The same signed partner declaration must cover the baseline and recovery');
+    dependencyQueries.baseline = baselineDependencies;
+  }
   const internalObserverGap = reviewInternalObserverGap(graph, edges.internal, paths.internal, finalCheck, closure.at, scope);
 
   let pendingTraceCoverage;
@@ -643,7 +685,9 @@ export function verifyPilotReview(plan, {
     ...(partnerRelationship && { partnerRelationship: { ...partnerRelationship,
       provenance: enrollment.manualDependency ? 'signed-manual' : 'servicenow',
       ...(enrollment.manualDependency && { declarationSha256: manual.reference }) } }),
-    ...(recoveryOriginsMatched && pendingOriginsMatched && impactOriginsMatched && { connectorOriginsVerified: true }),
+    ...(recoveryOriginsMatched && pendingOriginsMatched && impactOriginsMatched &&
+      (!baselineGraph || dependencyQueries.baseline.connectorOriginsMatched) && { connectorOriginsVerified: true }),
+    ...(baselineGraph && { baselineGraphVerified: true }),
     ...(pathOwnership && { pathOwnership }),
     version: enrollment.version, policy: enrollment.policy, supportGroup: enrollment.supportGroup, incident: incident.id,
     pendingOrder: { operationSha256: partial.operationSha256, checkpointAt: waiting.at,
@@ -663,6 +707,7 @@ export function verifyPilotReview(plan, {
     ...(certificateImpact && { certificateImpact }),
     ...(pendingTraceCoverage && { pendingTraceCoverage }),
     evidenceSha256: { baseline: hash(baseline), pending: hash(pending), recovery: hash(recovery), graph: hash(dependencyGraph),
+      ...(baselineGraph && { baselineGraph: hash(baselineGraph) }),
       ...(pendingGraph && { pendingGraph: hash(pendingGraph) }), ...(reviewedIncidentWindow && { incidentWindow: hash(incidentWindow) }),
       ...(approval && { enrollment: hash(plan) }),
       ...(cbomCoverage && { cbomInventory: hash(cbomEvidence.inventory), cbomHealth: hash(cbomEvidence.health) }),
@@ -687,7 +732,8 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   assert.ok(preflights.dynatrace && preflights.serviceNow && requiredEvidence.every(field => evidence?.[field]) &&
     evidence.cbomEvidence.inventory && evidence.cbomEvidence.health,
   'Pilot bundle requires both preflights, all snapshots, scoped CBOM, and reverse impact evidence');
-  requireShape(evidence, [...requiredEvidence, ...(Object.hasOwn(evidence, 'incidentWindow') ? ['incidentWindow'] : [])]);
+  requireShape(evidence, [...requiredEvidence, ...['incidentWindow', 'baselineGraph'].filter(field => Object.hasOwn(evidence, field))]);
+  if (Object.hasOwn(evidence, 'baselineGraph')) assert.ok(evidence.baselineGraph, 'Supply the signed baseline dependency graph');
   if (!Object.hasOwn(evidence.cbomEvidence, 'kind')) requireShape(evidence.cbomEvidence, ['inventory', 'health']);
   verifyPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
   const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
@@ -711,7 +757,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const { positionals: args, values } = parseArgs({ allowPositionals: true, options: {
       authorization: { type: 'string' }, dynatrace: { type: 'string' }, servicenow: { type: 'string' },
       'require-live-evidence': { type: 'boolean' }, cbom: { type: 'string' }, 'cbom-health': { type: 'string' },
-      'cbom-evidence': { type: 'string' },
+      'cbom-evidence': { type: 'string' }, 'baseline-graph': { type: 'string' }, 'require-baseline-graph': { type: 'boolean' },
       'consumer-impact': { type: 'string' }, 'incident-window': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
@@ -719,6 +765,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const preflights = dynatraceFile === undefined ? undefined :
       { dynatrace: read(dynatraceFile), serviceNow: read(serviceNowFile) };
     const requireLive = values['require-live-evidence'];
+    const requireBaselineGraph = values['require-baseline-graph'];
+    const baselineGraphFile = values['baseline-graph'];
+    assert.ok(!requireBaselineGraph || args[0] === 'verify-bundle',
+      'Use --require-baseline-graph when verifying a pilot bundle');
+    assert.ok(baselineGraphFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle'].includes(args[0]),
+      'Supply --baseline-graph with the individual pilot exports');
     const requireResponse = values['require-incident-response'];
     const cbomHealth = values['cbom-health'];
     const cbomEvidence = values['cbom-evidence'];
@@ -779,9 +831,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       console.log(JSON.stringify(review));
     } else if (args[0] === 'verify-bundle') {
       const [, bundle, verification, ...extra] = args;
-      assert.ok(bundle && verification && !extra.length && Object.keys(values).every(key => key === 'require-live-evidence'),
-        'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json [--require-live-evidence]');
-      console.log(JSON.stringify(verifyPilotReviewBundle(read(bundle), verificationScope(read(verification)), requireLive)));
+      assert.ok(bundle && verification && !extra.length &&
+        Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph'].includes(key)),
+        'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json [--require-live-evidence] [--require-baseline-graph]');
+      const review = verifyPilotReviewBundle(read(bundle), verificationScope(read(verification)), requireLive);
+      if (requireBaselineGraph) assert.equal(review.baselineGraphVerified, true, 'The pilot bundle is missing the signed baseline dependency graph');
+      console.log(JSON.stringify(review));
     } else {
       const createBundle = args[0] === 'create-bundle';
       const [plan, verification, baseline, pending, recovery, graph, pendingGraph, ...extra] = args.slice(createBundle ? 1 : 0);
@@ -793,6 +848,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       if (cbomEvidence !== undefined) assert.equal(cbomPacket?.kind, workflowCbomEvidenceKind, 'Supply a workflow CBOM evidence packet');
       const evidence = {
         baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
+        ...(baselineGraphFile !== undefined && { baselineGraph: read(baselineGraphFile) }),
         ...(pendingGraph && { pendingGraph: read(pendingGraph) }),
         ...(incidentWindowFile && { incidentWindow: read(incidentWindowFile) }),
         ...(values.authorization !== undefined && { authorization: readFileSync(values.authorization) }),
