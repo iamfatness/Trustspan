@@ -6,14 +6,16 @@ import { digest, evidenceKeyId, openSignedEnvelope } from '../../src/operator-ev
 import { verificationScope } from '../../src/release-journal.mjs';
 import { gitCommit, hash, requireShape } from '../../src/release-state.mjs';
 import { issuerImpactCheck } from '../../src/trust-issuer-actions.mjs';
+import { renewalAdvanceReminder } from '../../src/trust-certificate-renewals.mjs';
 import { pathChecks } from '../../src/trust-vantages.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 export function verifyStagingVaultRenewal(packet, revision) {
   assert.match(revision, gitCommit);
   const hasProgress = Object.hasOwn(packet, 'progress');
+  const hasReminder = Object.hasOwn(packet, 'reminder');
   requireShape(packet, ['verification', 'issuer', 'authority', 'attestation', 'issued', 'pending', 'completion', 'recoveredHealth',
-    ...(hasProgress ? ['progress'] : [])]);
+    ...(hasProgress ? ['progress'] : []), ...(hasReminder ? ['reminder'] : [])]);
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'owned-staging');
   const authority = createPublicKey(packet.authority);
@@ -29,7 +31,7 @@ export function verifyStagingVaultRenewal(packet, revision) {
   const observers = multiObserver ? stage.requiredObservers : [null];
   requireShape(stage, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'vaultVersion', 'mount', 'actionRole', 'limitedSchedule',
     'issuedSha256', 'pendingSha256', 'completionSha256', 'healthSha256', 'checkedAt', ...(hasProgress ? ['progressSha256'] : []),
-    ...(multiObserver ? ['requiredObservers'] : []), ...(hasRestart ? ['vaultInventory'] : [])]);
+    ...(multiObserver ? ['requiredObservers'] : []), ...(hasRestart ? ['vaultInventory'] : []), ...(hasReminder ? ['reminderSha256'] : [])]);
   assert.equal(stage.evidenceClass, 'owned-staging');
   assert.equal(stage.sourceRevision, revision);
   assert.match(stage.vaultVersion, /^\d+\.\d+\.\d+$/);
@@ -208,6 +210,42 @@ export function verifyStagingVaultRenewal(packet, revision) {
     assert.deepEqual(observed?.evidence, check.evidence);
     assert.deepEqual(observed?.outcome.evidence, check.outcome.evidence);
   }
+  if (hasReminder) {
+    assert.ok(hasProgress, 'Supply signed prior schedule progress for the reminder');
+    assert.equal(stage.reminderSha256, hash(packet.reminder));
+    requireShape(packet.reminder, ['receiver', 'acceptance']);
+    const receiver = createPublicKey(packet.reminder.receiver);
+    assert.ok(![authority, scope.coordinator, ...scope.trust.evidenceKeys, ...scope.trust.approvalKeys]
+      .map(evidenceKeyId).includes(evidenceKeyId(receiver)), 'Use a separate webhook receiver key');
+    const { payload: accepted } = openSignedEnvelope(packet.reminder.acceptance, 'staging-renewal-reminder-acceptance', [receiver]);
+    requireShape(accepted, ['schemaVersion', 'kind', 'event', 'deliveryId', 'at', 'eventSha256', 'status']);
+    assert.equal(accepted.schemaVersion, 1);
+    assert.equal(accepted.status, 204);
+    assert.equal(accepted.at, new Date(accepted.at).toISOString());
+    const { event } = accepted;
+    assert.equal(accepted.eventSha256, hash(event));
+    assert.equal(accepted.deliveryId, hash({ event: event.id, destination: 'webhook:renewal-owner' }));
+    assert.equal(event.at, new Date(event.at).toISOString());
+    assert.ok(event.at >= priorSchedule.escalationAt && event.at > pending.at && event.at <= accepted.at && accepted.at <= completion.at,
+      'The webhook must accept the reminder before this schedule advances');
+    const ready = verifyTrustExport(packet.progress.ready, 'certificate-renewal-progress', scope);
+    assert.equal(ready.escalation, 'advance-due');
+    assert.equal(event.kind, renewalAdvanceReminder);
+    assert.equal(event.target, scope.selected.targetId);
+    assert.equal(event.workflow, health.workflow);
+    assert.equal(event.lineage, verified.lineage);
+    assert.equal(event.issuer, priorSchedule.provider);
+    assert.equal(event.renewalJob, verified.jobId);
+    assert.equal(event.actionId, verified.issuerActionId);
+    assert.equal(event.expiresAt, verified.predecessorExpiresAt);
+    assert.equal(event.fingerprint, verified.predecessorFingerprint);
+    assert.equal(event.replacementFingerprint, verified.replacementFingerprint);
+    assert.deepEqual(event.recipients, [...new Set(recovered.matches.map(item => item.match.owner))].sort());
+    assert.deepEqual(event.findings.map(item => item.vantage).sort(), observers);
+    assert.ok(event.findings.every(item => item.status === 'client-verified' && event.recipients.includes(item.supportGroup.id)));
+    assert.equal(event.id, hash({ scope: scope.selected.targetSha256, job: verified.jobId, workflow: health.workflow,
+      kind: renewalAdvanceReminder, recipients: event.recipients }));
+  }
   const { timing } = verified;
   assert.equal(timing.requiredClientChecks, observers.length);
   assert.equal(timing.requiredApplicationReceipts, observers.length);
@@ -222,10 +260,13 @@ export function verifyStagingVaultRenewal(packet, revision) {
     replacementFingerprint: verified.replacementFingerprint, sameOrderAcknowledged: true, deadlineMet: true, timing,
     ...(hasProgress && { signedProgressVerified: true }),
     ...(multiObserver && { verifiedObservers: observers, heldOnOlderLeaf: true, heldOnMissingObserverOutcome: true }),
-    ...(hasRestart && { restartReplayVerified: true }) };
+    ...(hasRestart && { restartReplayVerified: true }), ...(hasReminder && { advanceReminderVerified: true }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [file, revision] = process.argv.slice(2);
-  console.log(JSON.stringify(verifyStagingVaultRenewal(JSON.parse(readFileSync(file, 'utf8')), revision)));
+  const [file, revision, flag, ...extra] = process.argv.slice(2);
+  assert.ok((flag === undefined || flag === '--require-advance-reminder') && !extra.length);
+  const result = verifyStagingVaultRenewal(JSON.parse(readFileSync(file, 'utf8')), revision);
+  if (flag) assert.ok(result.advanceReminderVerified, 'Missing verified renewal schedule reminder');
+  console.log(JSON.stringify(result));
 }

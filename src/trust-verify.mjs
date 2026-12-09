@@ -38,7 +38,7 @@ import { validateTlsAnchorObservation } from './trust-bundles.mjs';
 import { sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { incidentWindowKind, verifyIncidentWindow } from './trust-incident-window.mjs';
 import { incidentPairKey, verifyIncidentFailureCutoffs } from './trust-incident-scope.mjs';
-import { certificateLifetimeSeconds, validateRenewalLifetimeLimit } from './trust-certificate-renewals.mjs';
+import { certificateLifetimeSeconds, renewalEscalation, validateRenewalLifetimeLimit } from './trust-certificate-renewals.mjs';
 
 function renewalTiming({ at, approval, providerResult, proposal, observations }) {
   const issuerConfirmedAt = providerResult.at;
@@ -322,6 +322,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
           applicationOutcome: check?.outcome?.status ?? null, blocker: renewalClientBlocker(check, probe, issuance) };
       });
       return { ...summary, status, client: verified.client, at, scheduleRevision: prior.revision, clientChecks,
+        escalation: renewalEscalation(prior, Date.parse(at), status === 'client-verified'),
         ...(clientChecks.length === 0 && { clientBlocker: 'approved-scope-unavailable' }) };
     }
     assert.equal(verified.client, 'verified', 'Renewal completion requires verified replacement use at schedule advancement');

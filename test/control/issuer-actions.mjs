@@ -205,6 +205,7 @@ const fetcher = async (url, request) => {
 };
 const actions = new IssuerActions(trust, lifecycle, setup, topology, () => true, fetcher);
 const renewals = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
+trust.certificateRenewals = renewals;
 const servers = [];
 
 try {
@@ -461,11 +462,21 @@ extendedKeyUsage = serverAuth
   const renewed = actions.report(target, requested.proposal.id);
   const revoked = actions.report(target, revocation.proposal.id);
   assert.equal(renewals.view(target).jobs[0].status, 'client-verified');
-  assert.equal(renewals.view(target).jobs[0].escalation, null);
+  assert.equal(renewals.view(target).jobs[0].escalation, 'advance-due');
   for (const report of [renewed, revoked]) {
     assert.equal(report.client, 'verified');
     assert.equal(verifyTrustExport(report.evidence, 'issuer-action-report', scope).client, 'verified');
   }
+  const checkReminder = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
+  checkReminder.tick([target]);
+  const reminders = () => renewalNotices().filter(item => item.kind === 'certificate-renewal-advance-due');
+  assert.equal(reminders().length, 1);
+  const [advanceReminder] = reminders();
+  assert.deepEqual(advanceReminder.recipients, [group.id]);
+  assert.equal(advanceReminder.replacementFingerprint, successorFingerprint);
+  assert.equal(advanceReminder.actionId, requested.proposal.id);
+  assert.match(advanceReminder.findings[0].detail, /Advance the renewal schedule/);
+  assert.equal(renewals.canSendAdvanceReminder(target, advanceReminder, Date.now()), true);
   if (process.env.TRUSTSPAN_SCHEDULED_RENEWAL_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_SCHEDULED_RENEWAL_EVIDENCE,
     JSON.stringify({ evidenceClass: 'provider-response-fixture', verification,
       schedule: seal({ schemaVersion: 1, kind: 'certificate-renewal-fixture', policy: renewalPolicy, queued: job,
@@ -478,9 +489,20 @@ extendedKeyUsage = serverAuth
   }
   assert.equal(renewals.view(target).jobs[0].status, 'replacement-lifetime-exceeded');
   assert.equal(renewals.view(target).jobs[0].escalation, 'urgent');
+  assert.equal(renewals.canSendAdvanceReminder(target, advanceReminder, Date.now()), false);
+  const readyNotices = [];
+  const deliveryTime = Date.now();
+  const delivery = async (url, options) => {
+    const message = JSON.parse(options.body);
+    if (message.id === advanceReminder.id) readyNotices.push([url.pathname, message.id]);
+    return new Response(null, { status: 204 });
+  };
+  await trust.deliver(target, routes, delivery, deliveryTime);
+  assert.deepEqual(readyNotices, []);
   const limitedProgress = renewals.progress(target, job.id);
   const limitedProgressReview = verifyTrustExport(limitedProgress, 'certificate-renewal-progress', scope);
   assert.equal(limitedProgressReview.status, 'replacement-lifetime-exceeded');
+  assert.equal(limitedProgressReview.escalation, 'urgent');
   assert.equal(limitedProgressReview.client, 'verified');
   assert.equal(limitedProgressReview.maximumReplacementLifetimeHours, 12);
   assert.equal(limitedProgressReview.replacementLifetimeLimitMet, false);
@@ -499,8 +521,13 @@ extendedKeyUsage = serverAuth
   const readyProgress = renewals.progress(target, job.id);
   const readyProgressReview = verifyTrustExport(readyProgress, 'certificate-renewal-progress', scope);
   assert.equal(readyProgressReview.status, 'client-verified');
+  assert.equal(readyProgressReview.escalation, 'advance-due');
   assert.equal(readyProgressReview.replacementLifetimeLimitMet, true);
   assert.equal(readyProgressReview.clientChecks[0].blocker, null);
+  checkReminder.tick([target], deliveryTime + 31_000);
+  await trust.deliver(target, routes, delivery, deliveryTime + 31_000);
+  assert.deepEqual(readyNotices, [['/payments', advanceReminder.id]]);
+  assert.equal(reminders().length, 1);
   const nextSchedule = renewals.configure(target, operator, { ...advance, revision: reviewedPolicy.revision });
   const completion = renewals.evidence(target, job.id);
   assert.throws(() => renewals.progress(target, job.id), /awaiting schedule advancement/);
@@ -529,7 +556,8 @@ extendedKeyUsage = serverAuth
     timing.issuerToScheduleAdvancementMs >= timing.issuerToLatestRequiredEvidenceMs);
   const restartedAfterCompletion = new CertificateRenewals(trust, lifecycle, actions, setup, () => true);
   restartedAfterCompletion.tick([target], pastExpiry + 35_000);
-  assert.equal(renewalNotices().filter(item => item.renewalJob === job.id).length, 2);
+  assert.equal(renewalNotices().filter(item => item.renewalJob === job.id).length, 3);
+  assert.equal(renewals.canSendAdvanceReminder(target, advanceReminder, Date.now()), false);
   const afterProbeExpiry = Date.parse(verifiedCompletion.completedAt) + 5 * 60_000;
   assert.equal(actions.report(target, requested.proposal.id, afterProbeExpiry).client, 'unverified');
   assert.deepEqual(restartedAfterCompletion.evidence(target, job.id), completion);

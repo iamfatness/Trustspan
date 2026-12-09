@@ -304,7 +304,7 @@ jobs:
               node test/control/verify-monitoring-archive.mjs /proof/installed-monitoring-restore.json "$1" \
                 --require-incident-continuity --snapshot /proof/installed-monitoring-backup.sqlite
               node test/control/verify-estate-failover.mjs /proof/estate-failover.json "$1"
-              node test/control/verify-staging-vault-renewal.mjs /proof/staging-vault-renewal.json "$1"
+              node test/control/verify-staging-vault-renewal.mjs /proof/staging-vault-renewal.json "$1" --require-advance-reminder
               node src/trust-retention.mjs compare --verification /proof/workflow-footprint/verification.json \
                 --earlier /proof/workflow-footprint/earlier-footprint.json --later /proof/workflow-footprint/later-footprint.json \
                 --earlier-snapshot /proof/workflow-footprint/earlier.sqlite --later-snapshot /proof/workflow-footprint/later.sqlite
