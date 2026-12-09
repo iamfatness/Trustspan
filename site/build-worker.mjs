@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { transitionReadinessFixture } from './transition-readiness.mjs';
 import { manualReloadRehearsal } from './manual-reload-rehearsal.mjs';
+import { vaultRenewalRehearsal } from './vault-renewal-rehearsal.mjs';
 
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -58,6 +59,7 @@ const files = {
   '/evidence/azure-apim-deployment.json': ['evidence/azure-apim-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/cloudflare-edge-deployment.json': ['evidence/cloudflare-edge-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/scheduled-renewal.json': ['evidence/scheduled-renewal.json', 'application/json; charset=utf-8'],
+  '/evidence/staging-vault-renewal.json': ['evidence/staging-vault-renewal.json', 'application/json; charset=utf-8'],
   '/evidence/vault-initial-issuance.json': ['evidence/vault-initial-issuance.json', 'application/json; charset=utf-8'],
   '/evidence/delegated-agent-action.json': ['evidence/delegated-agent-action.json', 'application/json; charset=utf-8'],
   '/evidence/emergency-rotation.json': ['evidence/emergency-rotation.json', 'application/json; charset=utf-8'],
@@ -105,6 +107,7 @@ const assets = Object.fromEntries(Object.entries(files).map(([route, [name, mime
 for (const [route, evidenceRoute, replay] of [
   ['/demo/transition-readiness.json', '/evidence/tls-transition-order-readiness.json', transitionReadinessFixture],
   ['/demo/manual-reload.json', '/evidence/staging-manual-pin.json', manualReloadRehearsal],
+  ['/demo/vault-renewal.json', '/evidence/staging-vault-renewal.json', vaultRenewalRehearsal],
 ]) {
   const evidence = readFileSync(new URL(files[evidenceRoute][0], import.meta.url), 'utf8');
   const summary = replay(JSON.parse(evidence));

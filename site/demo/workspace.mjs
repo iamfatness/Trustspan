@@ -23,6 +23,7 @@ const transitionObserver = byId('transition-observer');
 let transitionRequest;
 let readinessRequest;
 let manualReloadRequest;
+let vaultRenewalRequest;
 const coverageRequests = new Map();
 
 function add(parent, tag, text, className) {
@@ -491,7 +492,54 @@ function showIntegrations(params) {
   link.href = workflow.href;
 }
 
+const vaultRenewal = byId('vault-renewal-rehearsal');
+vaultRenewal.addEventListener('toggle', () => {
+  if (!vaultRenewal.open || vaultRenewalRequest) return;
+  const status = byId('vault-renewal-status');
+  const checkpoint = byId('vault-renewal-checkpoint');
+  status.textContent = 'Loading the verified staging checkpoints…';
+  vaultRenewalRequest = fetch('/demo/vault-renewal.json').then(response => {
+    if (!response.ok) throw new Error('Unable to load the Vault rehearsal');
+    return response.json();
+  }).then(rehearsal => {
+    const hours = seconds => (seconds / 3600).toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' hours';
+    const stage = { 'issued-awaiting-client': 'Held on client verification', 'replacement-lifetime-exceeded': 'Held on lifetime',
+      'client-verified': 'Ready to advance' };
+    const blockers = { 'replacement-not-observed': 'Previous leaf observed', 'application-outcome-missing': 'Order acknowledgment pending' };
+    const render = () => {
+      const review = rehearsal.checkpoints[checkpoint.value];
+      const facts = [
+        ['Evidence class', 'Trustspan-owned staging · synthetic checkout orders'],
+        ['Certificate validity', 'Predecessor ' + hours(rehearsal.predecessorValiditySeconds) +
+          ' · Replacement ' + hours(rehearsal.replacementValiditySeconds)],
+      ];
+      if (review) {
+        facts.push(['Schedule', stage[review.status]], ['Enrolled lifetime limit', review.lifetimeLimit + ' hours']);
+        for (const check of review.checks) facts.push([check.observer,
+          (check.blocker ? [(check.replacementObserved ? 'Replacement observed' : null),
+            blockers[check.blocker] ?? check.blocker.replaceAll('-', ' ')].filter(Boolean).join(' · ') : 'Replacement and order verified') +
+          ' · ' + check.supportGroup]);
+        facts.push(['Evidence cutoff', review.at]);
+      } else {
+        facts.push(['Schedule', rehearsal.deadlineMet ? 'Advanced before predecessor expiry' : 'Expired before advancement'],
+          ['Owner reminder', rehearsal.ownerReminderVerified ? 'Signed delivery verified' : 'Unknown'],
+          ['Advanced at', rehearsal.advancedAt]);
+      }
+      factList(byId('vault-renewal-facts'), facts);
+    };
+    checkpoint.addEventListener('change', render);
+    render();
+    byId('vault-renewal-results').hidden = false;
+    status.textContent = '';
+  }).catch(() => {
+    vaultRenewalRequest = undefined;
+    status.textContent = 'The staging checkpoints could not load. Reopen this panel to retry.';
+  });
+});
+
 function showCase(feedback = '') {
+  vaultRenewal.hidden = currentCase.id !== 'scheduled-renewal';
+  if (vaultRenewal.hidden) vaultRenewal.open = false;
   const step = caseProgress();
   const complete = step === currentCase.steps.length;
   const { status, tone } = scenarioStatus(currentCase, { [currentCase.id]: step });

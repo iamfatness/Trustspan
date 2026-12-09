@@ -80,6 +80,8 @@ The public TLS transition view filters negotiated group counts by observer. A se
 
 The emergency-rotation fixture connects each target's signed before-and-after cryptographic inventory to the checkout certificate observations used to verify retirement. [Offline rotation evidence](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery)
 
+The public work queue includes a Vault renewal recorded in Trustspan-owned staging. It shows the split TLS rollout, West's pending checkout acknowledgment, the lifetime limit hold, and the signed schedule advancement after both observers passed. [Vault renewal walkthrough](https://trustspan.app/demo/dashboard/#scheduled-renewal) · [Offline replay](candidate-package.md#verify-a-shorter-certificate-lifetime)
+
 The public work queue includes the two-environment retirement hold, artifact rollback, and restore from a customer-managed snapshot archive. [Emergency rotation](https://trustspan.app/demo/dashboard/#emergency-rotation) · [Artifact rollback](https://trustspan.app/demo/dashboard/#artifact-recovery) · [Monitoring restore](https://trustspan.app/demo/dashboard/#monitoring-restore)
 
 ## How to Update This Agenda
