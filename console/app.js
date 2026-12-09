@@ -1876,6 +1876,7 @@ function paintRolloutHold(parent, hold, targets, workflowId) {
   put(details, 'summary', label(hold.gate) + ' · ' + hold.destination + ' · ' + new Date(hold.at).toLocaleString());
   put(details, 'p', 'Evidence target · ' + hold.target + ' · ' + label(hold.lane) + ' · ' + label(hold.criterion), 'meta');
   put(details, 'p', hold.reason);
+  if (hold.actor) put(details, 'p', 'Completion requested by · ' + hold.actor, 'meta');
   const workflow = targets.find(row => row.target === hold.target)?.workflows.find(row => row.id === workflowId);
   const paths = new Map((workflow?.paths ?? []).map(path => [path.id, path.from.name + ' → ' + path.to.name]));
   const list = put(details, 'ul', '', 'trust-paths');
@@ -1907,6 +1908,10 @@ function paintRolloutEvidence(output, review, targets) {
   put(output, 'p', 'Signed checkpoint · ' + label(review.status) + ' · ' + new Date(review.at).toLocaleString(), 'meta');
   if (review.hold) paintRolloutHold(output, review.hold, targets, review.workflow).open = true;
   else if (review.blockedReason) put(output, 'p', review.blockedReason);
+  if (review.completionHoldHistory?.length) {
+    put(output, 'h4', 'Recorded completion holds');
+    for (const entry of review.completionHoldHistory) paintRolloutHold(output, entry, targets, review.workflow);
+  }
   if (review.dispatchHoldHistory?.length) {
     put(output, 'h4', 'Recorded dispatch holds');
     for (const entry of review.dispatchHoldHistory) {

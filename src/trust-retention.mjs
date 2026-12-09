@@ -37,8 +37,10 @@ const sources = {
   'graph-complete-snapshots': ['trust_graph_source', null, null, 'complete'],
 };
 const dispatchHoldSources = { ...sources, 'rollout-dispatch-holds': ['trust_wave_dispatch_holds', 'at', waveScope] };
+const completionHoldSources = { ...dispatchHoldSources,
+  'rollout-completion-holds': ['trust_rollout_completion_holds', 'at', 'JOIN trust_rollouts rollout ON rollout.id=evidence.rollout_id'] };
 const profileSources = new Map([[undefined, observationSources], [2, decisionSources], [3, sources], [4, sources],
-  [5, dispatchHoldSources], [6, dispatchHoldSources]]);
+  [5, dispatchHoldSources], [6, dispatchHoldSources], [7, completionHoldSources], [8, completionHoldSources]]);
 const workflowFilters = {
   'incident-checkpoints': "evidence.event IN (SELECT incident_hash(document) FROM trust_incident_events WHERE scope=:scope AND workflow=:workflow)",
   'incident-actions': "evidence.incident IN (SELECT json_extract(document,'$.id') FROM trust_incident_events WHERE scope=:scope AND workflow=:workflow)",
@@ -106,15 +108,15 @@ export async function profileEvidenceRetention(input, scope, now = Date.now()) {
   if (scoped) assert.match(input.workflow, identifier);
   assert.ok(validTime(input.before) && Date.parse(input.before) <= now, 'Set a UTC cutoff at or before the report time');
   const { targetSha256, environment } = scope.selected;
-  const { counts, workflowRevision } = await countSnapshotEvidence(input, targetSha256, dispatchHoldSources);
-  return seal({ schemaVersion: 1, profileVersion: scoped ? 6 : 5, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
+  const { counts, workflowRevision } = await countSnapshotEvidence(input, targetSha256, completionHoldSources);
+  return seal({ schemaVersion: 1, profileVersion: scoped ? 8 : 7, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
     environment, ...(scoped && { workflow: input.workflow, workflowRevision }),
     snapshotSha256: input.sha256, before: input.before, counts }, scope.privateKey);
 }
 
 export function verifyEvidenceRetention(document, scope, now = Date.now()) {
   const { payload } = openSignedEnvelope(document, 'trust-evidence-footprint', [scope.coordinator]);
-  const scoped = payload.profileVersion === 4 || payload.profileVersion === 6;
+  const scoped = [4, 6, 8].includes(payload.profileVersion);
   requireShape(payload, ['schemaVersion', 'kind', 'at', 'targetSha256', 'environment', 'snapshotSha256', 'before', 'counts',
     ...(Object.hasOwn(payload, 'profileVersion') ? ['profileVersion'] : []), ...(scoped ? ['workflow', 'workflowRevision'] : [])]);
   if (scoped) {

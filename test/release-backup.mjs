@@ -605,7 +605,8 @@ try {
     '--snapshot', settled, '--sha256', settledProof.sha256, '--before', before], { encoding: 'utf8' });
   const report = JSON.parse(result);
   const profile = verifyEvidenceRetention(report, scope);
-  assert.equal(profile.profileVersion, 5);
+  assert.equal(profile.profileVersion, 7);
+  assert.deepEqual(profile.counts['rollout-completion-holds'].all, { records: 0, bytes: 0 });
   assert.equal(profile.counts['workflow-checks'].all.records, 4);
   assert.deepEqual(profile.counts['advisory-decisions'].all, { records: 0, bytes: 0 });
   assert.equal(profile.counts['workflow-checks'].older.records, 3);
@@ -657,7 +658,7 @@ try {
     targets.get(targetId));
   const checkoutProfile = await verifyEvidenceRetentionSnapshot(checkoutLater, scope, settled);
   const returnsProfile = await verifyEvidenceRetentionSnapshot(returnsLater, scope, settled);
-  assert.equal(checkoutProfile.profileVersion, 6);
+  assert.equal(checkoutProfile.profileVersion, 8);
   assert.equal(checkoutProfile.workflowRevision, workflow.version);
   assert.equal(returnsProfile.workflowRevision, returnsWorkflow.version);
   assert.equal(checkoutProfile.counts['workflow-checks'].all.records, 3);
@@ -736,7 +737,9 @@ try {
   assert.equal(differentTables.storedPayloadBytesDelta, null);
   const versionTwo = openSignedEnvelope(earlierReport, 'trust-evidence-footprint', [scope.coordinator]).payload;
   versionTwo.profileVersion = 2;
-  for (const family of ['graph-settings', 'graph-latest-snapshots', 'graph-complete-snapshots', 'rollout-dispatch-holds']) delete versionTwo.counts[family];
+  for (const family of ['graph-settings', 'graph-latest-snapshots', 'graph-complete-snapshots', 'rollout-dispatch-holds', 'rollout-completion-holds']) {
+    delete versionTwo.counts[family];
+  }
   const previousProfile = seal(versionTwo, coordinator.privateKey);
   assert.equal((await verifyEvidenceRetentionSnapshot(previousProfile, scope, earlierBackup)).snapshotVerified, true);
   const mixedNew = compareEvidenceRetention(previousProfile, report, scope);

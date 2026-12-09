@@ -3238,6 +3238,7 @@ try {
     return route.fulfill({ json: { evidence: signedRollout, review: { status: 'held', workflow: 'checkout', at: rolloutCheckpointAt,
       hold: { ...proof, gate: 'promotion', destination: westTarget, target: selected.targetId },
       dispatchHoldHistory: [{ ...proof, target: westTarget, affectedTarget: selected.targetId }],
+      completionHoldHistory: [{ ...proof, gate: 'completion', destination: westTarget, target: westTarget, actor: 'operator-console' }],
     } } });
   });
   await page.route('**/checkout/rollout', async route => {
@@ -3369,6 +3370,9 @@ try {
   await rolloutCard.getByText('checkout-bundle · east-client · application outcome unverified', { exact: true }).filter({ visible: true }).waitFor();
   await rolloutCard.getByText('Probe receipt · Unknown', { exact: true }).filter({ visible: true }).waitFor();
   await rolloutCard.getByText('Recorded dispatch holds', { exact: true }).waitFor();
+  await rolloutCard.getByText('Recorded completion holds', { exact: true }).waitFor();
+  await rolloutCard.locator('summary').filter({ hasText: /^completion · / }).first().click();
+  await rolloutCard.getByText('Completion requested by · operator-console', { exact: true }).waitFor();
   const heldEvidenceDownload = page.waitForEvent('download');
   await rolloutCard.getByRole('button', { name: 'Download rollout evidence' }).click();
   const holdFile = await heldEvidenceDownload;
