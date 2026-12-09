@@ -30,10 +30,13 @@ function measureWave(rollout, wave, index, scope, waveScope) {
   const consumers = unresolvedWaveConsumers(proof, binding, rollout.requireConsumerOutcomes, waveScope);
   const verified = Boolean(proof && compliantRotationLive(proof, binding) && !consumers.length);
   const verifiedAt = verified ? proof.at : null;
+  const stages = verified ? (proof.consumerProof ?? []).flatMap(row => Object.values(row.stages)) : [];
   const latestRequiredObservationAt = verified ? latestTime([
-    ...pairs.map(pair => pair.requiredEvidenceAt),
-    ...(proof.consumerProof ?? []).flatMap(row => Object.values(row.stages).map(stage => stage.event?.observedAt)),
+    ...pairs.map(pair => pair.requiredEvidenceAt), ...stages.map(stage => stage.event?.observedAt),
   ]) : null;
+  const receipts = verified ? [...pairs.map(pair => pair.requiredReceiptAt), ...stages.map(stage => stage.receivedAt)] : [];
+  const latestRequiredReceiptAt = receipts.length && receipts.every(Boolean) ? latestTime(receipts) : null;
+  const evidenceAvailableAt = latestRequiredReceiptAt ? latestTime([latestRequiredObservationAt, latestRequiredReceiptAt]) : null;
   return {
     target: wave.target, environment: waveScope.selected.environment, release: wave.id,
     workflowRevision: binding.version, policy: binding.policy, releaseStatus: wave.status,
@@ -47,9 +50,12 @@ function measureWave(rollout, wave, index, scope, waveScope) {
     unresolvedPairs: pairs?.filter(pair => pair.status !== 'verified') ?? null, unresolvedConsumers: consumers,
     ...(rehearsal && { rehearsal: { at: rehearsal.at, pairs: measureWavePaths(rehearsal, binding),
       unresolvedConsumers: unresolvedWaveConsumers(rehearsal, binding, rollout.requireConsumerOutcomes, waveScope) } }),
-    latestRequiredObservationAt, verifiedAt,
-    timeFromMonitoringToRetirementEvidenceMs: duration(proof?.monitoringSince, latestRequiredObservationAt),
-    timeToRetirementEvidenceMs: duration(proof?.since, latestRequiredObservationAt),
+    latestRequiredObservationAt, latestRequiredReceiptAt, evidenceAvailableAt, verifiedAt,
+    receiptTiming: latestRequiredReceiptAt ? 'known' : 'unknown',
+    timeFromMonitoringToRetirementObservationMs: duration(proof?.monitoringSince, latestRequiredObservationAt),
+    timeToRetirementObservationMs: duration(proof?.since, latestRequiredObservationAt),
+    timeFromMonitoringToRetirementEvidenceMs: duration(proof?.monitoringSince, evidenceAvailableAt),
+    timeToRetirementEvidenceMs: duration(proof?.since, evidenceAvailableAt),
   };
 }
 

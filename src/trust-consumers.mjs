@@ -271,7 +271,7 @@ export class TrustConsumers {
 
   assess(workflow, scope, policy, lane, now, since, targets = {}, includeEvidence = false) {
     const at = iso(now);
-    const rows = this.db.prepare('SELECT document FROM trust_consumer_observations WHERE scope=? AND workflow=? AND version=?' +
+    const rows = this.db.prepare('SELECT document,received_at FROM trust_consumer_observations WHERE scope=? AND workflow=? AND version=?' +
       ' AND consumer=? AND stream=? AND stage=? AND observed_at<=? AND received_at<=? ORDER BY observed_at DESC LIMIT 1');
     return (workflow.consumers ?? []).map(rule => {
       const records = {};
@@ -281,7 +281,7 @@ export class TrustConsumers {
         const evidence = JSON.parse(row.document);
         const { payload: event, signer } = openSignedEnvelope(evidence, 'workflow-consumer', scope.trust.evidenceKeys);
         matchConsumer(event, signer, rule);
-        records[stage] = { event, ...(includeEvidence && { evidence }) };
+        records[stage] = { event, ...(includeEvidence && { evidence, receivedAt: row.received_at }) };
       }
       return summarize(rule, records, Object.hasOwn(targets, rule.id) ? targets[rule.id] : null, at, since, workflow.maxAgeSeconds);
     });
@@ -304,7 +304,12 @@ export function verifyConsumerProof(proof, targets, paths, scope, context, { use
       for (const [key, expected] of Object.entries({ targetSha256: scope.selected.targetSha256, workflow: context.workflow,
         version: context.version, policy: context.policy, lane: context.lane, stage })) assert.equal(event[key], expected);
       assert.ok(event.observedAt <= context.at, 'Consumer evidence postdates the decision');
-      records[stage] = { event, evidence: entry.evidence };
+      const hasReceiptTime = Object.hasOwn(entry, 'receivedAt');
+      if (hasReceiptTime) {
+        assert.ok(validTime(entry.receivedAt) && event.observedAt <= entry.receivedAt && entry.receivedAt <= context.at,
+          'Consumer receipt is outside the signed evidence window');
+      }
+      records[stage] = { event, evidence: entry.evidence, ...(hasReceiptTime && { receivedAt: entry.receivedAt }) };
     }
     const expected = useLatest ? null : targets[row.rule.id];
     assert.deepEqual(row, summarize(row.rule, records, expected, context.at, context.since, context.maxAgeSeconds),

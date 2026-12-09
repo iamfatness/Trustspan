@@ -53,10 +53,27 @@ function verifyRotationInventory(document, scope, path, check, { workflow, versi
     'Inventory path certificate differs from the signed observation');
 }
 
+function verifyRetirementTiming(wave, required) {
+  assert.ok(wave.latestRequiredObservationAt <= wave.verifiedAt && wave.timeToRetirementObservationMs >= 0);
+  assert.equal(wave.timeToRetirementObservationMs, Date.parse(wave.latestRequiredObservationAt) - Date.parse(wave.eligibleSince));
+  if (required) assert.equal(wave.receiptTiming, 'known', 'Current rollout evidence must include all required receipt times');
+  if (wave.receiptTiming === 'known') {
+    assert.equal(wave.evidenceAvailableAt, [wave.latestRequiredObservationAt, wave.latestRequiredReceiptAt].sort().at(-1));
+    assert.ok(wave.evidenceAvailableAt <= wave.verifiedAt);
+    assert.equal(wave.timeToRetirementEvidenceMs, Date.parse(wave.evidenceAvailableAt) - Date.parse(wave.eligibleSince));
+    assert.equal(wave.timeFromMonitoringToRetirementEvidenceMs, Date.parse(wave.evidenceAvailableAt) - Date.parse(wave.monitoringSince));
+    assert.ok(wave.timeToRetirementEvidenceMs >= wave.timeToRetirementObservationMs);
+  } else {
+    assert.equal(wave.receiptTiming, 'unknown');
+    assert.deepEqual([wave.latestRequiredReceiptAt, wave.evidenceAvailableAt, wave.timeToRetirementEvidenceMs,
+      wave.timeFromMonitoringToRetirementEvidenceMs], [null, null, null, null]);
+  }
+}
+
 export function verifyEmergencyRotation(report, expectedSource, { requireSignedCbom = false, requireScopedWaves = false,
   requireDispatchEvidence = false, requireQueuedWithdrawal = false, requireEmergencyDispatch = false, requireCaRetirementControls = false,
   requireLatestTransitionRollout = false, requireRecordedDispatchHolds = false, requireRolloutProbeReceipts = false,
-  requireConsumerReceiptChronology = false } = {}) {
+  requireConsumerReceiptChronology = false, requireRetirementReceiptTiming = false } = {}) {
   checkManifest(report, 'emergency-rotation', expectedSource, requireSignedCbom ? [2] : [1, 2]);
   const { manifest } = report;
   assert.equal(new Set(manifest.targets).size, 2);
@@ -131,9 +148,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
       assert.ok(wave.dispatchedAt && wave.dispatchOrderReceivedAt <= wave.dispatchedAt &&
         wave.promotedAt <= wave.dispatchedAt && wave.dispatchedAt <= wave.releaseVerifiedAt);
     }
-    assert.equal(wave.timeToRetirementEvidenceMs, Date.parse(wave.latestRequiredObservationAt) - Date.parse(wave.eligibleSince));
-    assert.ok(wave.timeFromMonitoringToRetirementEvidenceMs >= wave.timeToRetirementEvidenceMs);
-    assert.ok(wave.timeToRetirementEvidenceMs >= 0);
+    verifyRetirementTiming(wave, requireRetirementReceiptTiming);
   }
   assert.ok(completed.usedExceptions.length && completed.usedExceptions.every(item => item.target === manifest.targets[0]));
   for (const [index, proof] of completed.rotationLive.entries()) {
@@ -352,7 +367,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
         assert.equal(wave.eligibleSince, [wave.monitoringSince, wave.releaseVerifiedAt].sort().at(-1));
         assert.ok(wave.caControlReceivedAt && wave.caControlReceivedAt <= wave.promotedAt);
         assert.ok(wave.dispatchCaControlReceivedAt && wave.dispatchCaControlReceivedAt <= wave.dispatchedAt);
-        assert.ok(wave.latestRequiredObservationAt <= wave.verifiedAt && wave.timeToRetirementEvidenceMs >= 0);
+        verifyRetirementTiming(wave, requireRetirementReceiptTiming);
       }
       if (preceding.rollout.rotationLive || preceding.rollout.waveLive) {
         const interim = verifyRetirementMetrics(precedingHold, first, scopes);
@@ -428,7 +443,25 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
       }
     }
   }
+  if (requireRetirementReceiptTiming) {
+    const emergencyWave = measuredCompletion.waves.at(-1);
+    const useReceipts = completed.rotationLive.at(-1).consumerProof.map(consumer => consumer.stages.exercised.receivedAt);
+    assert.ok(useReceipts.every(time => time === emergencyWave.latestRequiredReceiptAt));
+    assert.equal(emergencyWave.evidenceAvailableAt, emergencyWave.latestRequiredReceiptAt);
+    assert.equal(emergencyWave.timeToRetirementEvidenceMs - emergencyWave.timeToRetirementObservationMs, 700);
+    assert.equal(Date.parse(emergencyWave.verifiedAt) - Date.parse(emergencyWave.latestRequiredReceiptAt), 5,
+      'Duplicate runtime observations must preserve the first receipt time');
+    const planned = verifiedRollout(report.plannedRollout.completed);
+    const plannedMetrics = verifyRetirementMetrics(report.plannedRollout.completed, first, scopes);
+    const plannedWave = plannedMetrics.waves.at(-1);
+    const [check] = pathChecks(planned.rollout.waveLive.at(-1).evidence.paths[0]);
+    assert.equal(plannedWave.latestRequiredReceiptAt, check.outcome.receivedAt);
+    assert.equal(plannedWave.evidenceAvailableAt, check.outcome.receivedAt);
+    assert.equal(plannedWave.timeToRetirementEvidenceMs - plannedWave.timeToRetirementObservationMs, 500);
+    plannedMetrics.waves.forEach(wave => verifyRetirementTiming(wave, true));
+  }
   return { scenario: report.scenario, targets: manifest.targets, retirementVerified: true, externalGapRecorded: true,
+    ...(requireRetirementReceiptTiming && { retirementReceiptTimingVerified: true }),
     ...(report.consumerReceiptTiming && { consumerReceiptChronologyVerified: true }),
     signedInventoriesVerified: report.schemaVersion === 2 ? report.before.length + report.after.length : 0,
     ...(report.expiredException && { emergencyWaveDispatchesVerified: manifest.targets.length, expiredExceptionWithdrawalVerified: true }),
@@ -688,8 +721,8 @@ export function verifyShortCertificateRenewal(report, expectedSource, { requireR
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [directory, source, ...flags] = process.argv.slice(2);
-  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-renewal-routing', '--require-artifact-impact', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls', '--require-latest-transition-rollout', '--require-recorded-dispatch-holds', '--require-rollout-probe-receipts', '--require-renewal-probe-receipts', '--require-consumer-receipt-chronology'].includes(flag)),
-    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-renewal-routing] [--require-artifact-impact] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls] [--require-latest-transition-rollout] [--require-recorded-dispatch-holds] [--require-rollout-probe-receipts] [--require-renewal-probe-receipts] [--require-consumer-receipt-chronology]');
+  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-renewal-routing', '--require-artifact-impact', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls', '--require-latest-transition-rollout', '--require-recorded-dispatch-holds', '--require-rollout-probe-receipts', '--require-renewal-probe-receipts', '--require-consumer-receipt-chronology', '--require-retirement-receipt-timing'].includes(flag)),
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-renewal-routing] [--require-artifact-impact] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls] [--require-latest-transition-rollout] [--require-recorded-dispatch-holds] [--require-rollout-probe-receipts] [--require-renewal-probe-receipts] [--require-consumer-receipt-chronology] [--require-retirement-receipt-timing]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
   const requireSignedCbom = flags.includes('--require-signed-cbom');
   console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom,
@@ -699,7 +732,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     requireLatestTransitionRollout: flags.includes('--require-latest-transition-rollout'),
     requireRecordedDispatchHolds: flags.includes('--require-recorded-dispatch-holds'),
     requireRolloutProbeReceipts: flags.includes('--require-rollout-probe-receipts'),
-    requireConsumerReceiptChronology: flags.includes('--require-consumer-receipt-chronology') })));
+    requireConsumerReceiptChronology: flags.includes('--require-consumer-receipt-chronology'),
+    requireRetirementReceiptTiming: flags.includes('--require-retirement-receipt-timing') })));
   console.log(JSON.stringify(verifyArtifactRecovery(read('artifact-recovery.json'), source,
     { requireArtifactImpact: flags.includes('--require-artifact-impact'), requireMonitoringPolicyChange: flags.includes('--require-monitoring-policy-change') })));
   const renewal = 'short-certificate-renewal.json';
