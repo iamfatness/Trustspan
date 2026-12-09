@@ -10,7 +10,7 @@ import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { verifyIncidentMetrics } from '../src/trust-incident-metrics.mjs';
-import { verifyWorkflowPortfolio } from '../src/trust-portfolio.mjs';
+import { signWorkflowPortfolioReview, verifySignedPortfolioReview, verifyWorkflowPortfolio } from '../src/trust-portfolio.mjs';
 import { verifyWorkflowCoverage } from '../src/trust-workflow-coverage.mjs';
 import { approveTransitionCriteria, verifyApprovedTransitionCoverage } from '../src/trust-transition-coverage.mjs';
 import { transitionReport } from '../src/trust-transitions.mjs';
@@ -419,6 +419,36 @@ try {
   const rosterPath = join(directory, 'reviewer-roster.json');
   writeFileSync(rosterPath, JSON.stringify(roster));
   assert.deepEqual(offlineReview(manifest, '--roster', rosterPath, '--require-earlier-sessions'), scoped);
+  const reviewer = keyPair();
+  const reviewKeyFile = join(directory, 'reviewer-public.pem');
+  const attestationFile = join(directory, 'signed-review.json');
+  writeFileSync(reviewKeyFile, reviewer.publicKey);
+  const signingKeyFile = join(directory, 'reviewer-private.pem');
+  writeFileSync(signingKeyFile, reviewer.privateKey, { mode: 0o600 });
+  const attestation = offlineReview(manifest, '--roster', rosterPath, '--sign-review', signingKeyFile);
+  rmSync(signingKeyFile);
+  writeFileSync(attestationFile, JSON.stringify(attestation));
+  const verifiedAttestation = offlineReview(manifest, '--roster', rosterPath, '--verify-review', attestationFile,
+    '--reviewer-key', reviewKeyFile);
+  assert.deepEqual(verifiedAttestation.review, scoped);
+  assert.equal(verifiedAttestation.packetSha256, hash(input));
+  assert.equal(verifiedAttestation.attestationSha256, hash(attestation));
+  assert.throws(() => verifySignedPortfolioReview(attestation, input, roster, keyPair().publicKey), /Untrusted signer/);
+  assert.throws(() => verifySignedPortfolioReview(attestation, postCutoff, roster, reviewer.publicKey), /inputs differ from the signed review/);
+  assert.throws(() => verifySignedPortfolioReview(attestation, input, { ...roster, workflows: [...roster.workflows].reverse() },
+    reviewer.publicKey), /roster differs from the signed review/);
+  assert.throws(() => verifySignedPortfolioReview(attestation, input, roster, reviewer.publicKey,
+    Date.parse(verifiedAttestation.signedAt) - 1), /dated in the future/);
+  assert.throws(() => signWorkflowPortfolioReview(input, roster, coordinator.privateKey), /requires a separate signing key/);
+  assert.throws(() => signWorkflowPortfolioReview(input, roster, east.privateKey), /requires a separate signing key/);
+  assert.throws(() => signWorkflowPortfolioReview(input, roster, approval.privateKey), /requires a separate signing key/);
+  assert.throws(() => signWorkflowPortfolioReview(input, undefined, reviewer.privateKey), /requires a reviewer roster/);
+  assert.throws(() => signWorkflowPortfolioReview({ ...input, workflows: archivedWindows }, roster, reviewer.privateKey),
+    /requires signed carry-in coverage across monitoring sessions/);
+  const alteredReport = { ...scoped, incidents: { ...scoped.incidents, unresolvedAtWindowEnd: 0 } };
+  const inaccurateAttestation = seal({ schemaVersion: 1, kind: 'workflow-portfolio-review-attestation',
+    signedAt: verifiedAttestation.signedAt, packetSha256: hash(input), review: alteredReport }, reviewer.privateKey);
+  assert.throws(() => verifySignedPortfolioReview(inaccurateAttestation, input, roster, reviewer.publicKey), /recomputed review/);
   const lateNoticeManifest = writePacket(lateNoticePortfolio, 'post-cutoff-notices');
   assert.deepEqual(offlineReview(lateNoticeManifest.manifest, '--require-earlier-sessions'), lateNoticeReview);
   const postCutoffManifest = writePacket(postCutoff, 'post-cutoff-capture');
@@ -433,7 +463,7 @@ try {
   assert.deepEqual(offlineReview(crossSessionOpen.manifest, '--require-earlier-sessions'), carryInAcrossPolicy);
   assert.deepEqual(offlineReview(crossSessionRecovered.manifest, '--require-earlier-sessions'), verifiedAcrossPolicy);
   if (process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE) cpSync(directory, process.env.TRUSTSPAN_PORTFOLIO_EVIDENCE, { recursive: true });
-  console.log('Verified the reviewer roster, cutoff-based coverage and readiness, incident windows, and recovery across monitoring sessions.');
+  console.log('Verified the independent review signature, reviewer roster, cutoff-based coverage and readiness, and recovery across monitoring sessions.');
 } finally {
   store.close();
   rmSync(directory, { recursive: true, force: true });

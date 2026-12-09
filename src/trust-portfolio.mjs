@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { createPublicKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { openSignedEnvelope } from './operator-evidence.mjs';
+import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
@@ -238,14 +239,53 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
     transition, workflows };
 }
 
+const reviewKind = 'workflow-portfolio-review-attestation';
+
+function reviewAttestationPayload(packet, roster, key, signedAt) {
+  assert.ok(roster, 'A signed portfolio review requires a reviewer roster');
+  const review = verifyWorkflowPortfolio(packet, Date.parse(signedAt), { roster, requireEarlierSessions: true });
+  for (const { verification } of packet.workflows) {
+    const { coordinator, trust } = verificationScope(verification);
+    assert.ok(![coordinator, ...trust.evidenceKeys, ...trust.approvalKeys].some(participant => key.equals(participant)),
+      'The portfolio reviewer requires a separate signing key');
+  }
+  return { schemaVersion: 1, kind: reviewKind, signedAt, packetSha256: hash(packet), review };
+}
+
+export function signWorkflowPortfolioReview(packet, roster, privateKey, now = Date.now()) {
+  const key = createPublicKey(privateKey);
+  return seal(reviewAttestationPayload(packet, roster, key, new Date(now).toISOString()), privateKey);
+}
+
+export function verifySignedPortfolioReview(document, packet, roster, reviewerPublicKey, now = Date.now()) {
+  assert.match(reviewerPublicKey, /^-----BEGIN PUBLIC KEY-----\r?\n/, 'Expected the trusted portfolio reviewer public key');
+  const key = createPublicKey(reviewerPublicKey);
+  assert.equal(key.asymmetricKeyType, 'ed25519', 'Expected an Ed25519 portfolio reviewer key');
+  const { payload, signer } = openSignedEnvelope(document, reviewKind, [key]);
+  requireShape(payload, ['schemaVersion', 'kind', 'signedAt', 'packetSha256', 'review']);
+  assert.ok(isoTime(payload.signedAt) && Date.parse(payload.signedAt) <= now, 'Portfolio review signature is dated in the future');
+  assert.equal(payload.packetSha256, hash(packet), 'Portfolio inputs differ from the signed review');
+  assert.ok(roster, 'A signed portfolio review requires a reviewer roster');
+  assert.equal(payload.review?.scope?.rosterSha256, hash(roster), 'Reviewer roster differs from the signed review');
+  const expected = reviewAttestationPayload(packet, roster, key, payload.signedAt);
+  assert.deepEqual(payload, expected, 'Signed portfolio report differs from the recomputed review');
+  return { signer, signedAt: payload.signedAt, attestationSha256: hash(document), packetSha256: expected.packetSha256,
+    review: expected.review };
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const { values, positionals: [filename, ...extra] } = parseArgs({ allowPositionals: true, options: {
       roster: { type: 'string' }, 'require-incident-windows': { type: 'boolean' },
       'require-carry-in': { type: 'boolean' }, 'require-earlier-sessions': { type: 'boolean' },
+      'sign-review': { type: 'string' }, 'verify-review': { type: 'string' }, 'reviewer-key': { type: 'string' },
     } });
     assert.ok(filename && !extra.length, 'Usage: node src/trust-portfolio.mjs portfolio-input.json [--roster reviewer-roster.json] ' +
-      '[--require-incident-windows] [--require-carry-in] [--require-earlier-sessions]');
+      '[--require-incident-windows] [--require-carry-in] [--require-earlier-sessions] ' +
+      '[--sign-review private.pem | --verify-review signed-review.json --reviewer-key public.pem]');
+    const { 'sign-review': signKey, 'verify-review': attestation, 'reviewer-key': reviewerKey } = values;
+    assert.ok(!(signKey && attestation) && Boolean(attestation) === Boolean(reviewerKey),
+      'Choose either signing or verification with a trusted reviewer public key');
     const manifest = resolve(filename);
     const directory = dirname(manifest);
     const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -264,7 +304,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const options = { requireIncidentWindows: values['require-incident-windows'], requireCarryIn: values['require-carry-in'],
       requireEarlierSessions: values['require-earlier-sessions'],
       ...(values.roster !== undefined && { roster: readJson(resolve(values.roster)) }) };
-    console.log(JSON.stringify(verifyWorkflowPortfolio({ ...packet, workflows }, Date.now(), options), null, 2));
+    const resolvedPacket = { ...packet, workflows };
+    const readKey = file => readFileSync(resolve(file), 'utf8');
+    const result = signKey ? signWorkflowPortfolioReview(resolvedPacket, options.roster, readKey(signKey)) :
+      attestation ? verifySignedPortfolioReview(readJson(resolve(attestation)), resolvedPacket, options.roster, readKey(reviewerKey)) :
+        verifyWorkflowPortfolio(resolvedPacket, Date.now(), options);
+    console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;
