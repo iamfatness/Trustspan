@@ -57,7 +57,11 @@ jobs:
           export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"
           bash test/pkcs11-contract.sh
       - name: Replay the detached payment fixture
-        run: node src/pkcs11-fixture-evidence.mjs verify artifacts/pkcs11-fixture "$GITHUB_SHA"
+        run: |
+          node src/pkcs11-fixture-evidence.mjs verify artifacts/pkcs11-fixture "$GITHUB_SHA"
+          folder=artifacts/pkcs11-fixture
+          node src/interop-pkcs11-qualification.mjs verify "$folder/qualification.json" "$folder/qualification-enrollment.json" \
+            "$folder/qualification-operator.pem" "$GITHUB_SHA"
       - name: Exercise sustained payment traffic and receiver restart
         run: |
           export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"

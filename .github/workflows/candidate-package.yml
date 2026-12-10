@@ -317,11 +317,15 @@ jobs:
             node src/interop.mjs --output "$1/interop.json" --junit "$1/interop.xml" --summary "$1/summary.md" > "$1/interop.log"
             TRUSTSPAN_PKCS11_FIXTURE_EVIDENCE="$1/pkcs11-fixture" bash test/pkcs11-contract.sh
             node src/pkcs11-fixture-evidence.mjs verify "$1/pkcs11-fixture" "$2" > "$1/pkcs11-replay.json"
+            signer="$1/pkcs11-fixture"
+            node src/interop-pkcs11-qualification.mjs verify "$signer/qualification.json" "$signer/qualification-enrollment.json" \
+              "$signer/qualification-operator.pem" "$2" > "$1/pkcs11-qualification-replay.json"
             node src/load.mjs --adapter "$(command -v node)" --adapter-arg test/adapter-reference.mjs \
               --adapter-id reference-node --payments-per-stage 10 --output "$1/adapter.json" > "$1/adapter.log"
           ' verify-interop "$output" "$GITHUB_SHA"
           jq -e '.evidenceClass == "fixture" and .scope == "two-stack" and (.kem.cases | length == 3)' "$output/interop.json"
           jq -e '.evidenceClass == "fixture" and .original == "verified" and .changedPayment == "rejected" and .otherCertificate == "rejected"' "$output/pkcs11-replay.json"
+          jq -e '.evidenceClass == "fixture" and (.moduleObservation.hardwareReported == false) and .moduleObservation.neverExtractable and .original == "verified" and .changedPayment == "rejected" and .otherCertificate == "rejected"' "$output/pkcs11-qualification-replay.json"
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-installed-interop
