@@ -40,4 +40,23 @@ node src/pkcs11-fixture-evidence.mjs verify /path/to/interop-evidence/pkcs11-fix
 
 The verifier checks the recorded file digests and verifies the signed ISO 20022 payment at the recorded fixture time against the included lab certificate chain. It repeats verification with a changed amount and with the other certificate, and requires both to fail. The artifact contains synthetic payment bytes, public certificates, and the detached signature. The CI run supplies the provenance for the fixture time, software command contract, and source revision.
 
-Vendor firmware, PIN handling, key attributes, throughput, and hardware custody need validation on the selected pilot module. [Interop Lab profiles](profiles.md) · [Trust Observability priorities](must-have-features.md) · [OASIS PKCS #11 v3.2](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/pkcs11-spec-v3.2.html) · [OpenSC release](https://github.com/OpenSC/OpenSC/releases/tag/0.27.1)
+## Qualify a selected module and replay the signed result
+
+Use the compiled classes from setup and the pilot CA that directly issued both the selected signer certificate and a test certificate for a different key. For qualification, set `TRUSTSPAN_PKCS11_TOOL` to the absolute OpenSC executable path, set `TRUSTSPAN_PKCS11_TOKEN_SERIAL` to the selected token's serial, and set `TRUSTSPAN_PKCS11_JAVA_CLASSPATH` to the compiled classes and pinned Bouncy Castle dependencies. Supply the test PIN through the existing environment variable for capture.
+
+Prepare a fresh enrollment with the reviewed source commit. The enrollment records a random synthetic payment challenge, the module and tool digests, digests of the token label, serial and key ID, and the three certificate fingerprints. Use `fixture`, `owned-staging`, or `live-customer` to identify the actual environment. The reviewer retains the expected enrollment and the operator's Ed25519 public key independently of the evidence export.
+
+```sh
+export TRUSTSPAN_PKCS11_JAVA_CLASSPATH="artifacts/classes:$TRUSTSPAN_BC_CLASSPATH"
+revision="$(git rev-parse HEAD)"
+node src/interop-pkcs11-qualification.mjs prepare owned-staging "$revision" \
+  issuer.pem signing-certificate.pem other-certificate.pem > enrollment.json
+node src/interop-pkcs11-qualification.mjs capture enrollment.json \
+  issuer.pem signing-certificate.pem other-certificate.pem operator-private.pem qualification.json
+node src/interop-pkcs11-qualification.mjs verify \
+  qualification.json enrollment.json operator-public.pem "$revision"
+```
+
+For a packaged CLI, set `revision` from its verified `SOURCE_COMMIT`. Capture checks the selected token serial and exact private key ID before and after signing. It records the hardware and firmware versions and requires the selected key to report signing, local generation, sensitivity, and non-extractability. Staging and customer captures also require the module to advertise hardware support for `CKM_ML_DSA` signing. The exported packet includes the operator signature, public certificates, a detached CMS signature, and normalized module observations. It omits the PIN, private keys, raw provider output, and token identifiers in plaintext.
+
+Offline verification checks the expected enrollment, operator signature, fresh synthetic payment, and CA-pinned ML-DSA-65 CMS. It requires rejection of a changed amount and of the same CMS with a different enrolled certificate. It also reports the elapsed signing command time, including JVM startup. Module capability and firmware fields are operator-signed reports of what the provider returned. Physical custody, production PIN handling, and sustained throughput require separate verification on the selected hardware. [Interop Lab profiles](profiles.md) · [Trust Observability priorities](must-have-features.md) · [OASIS PKCS #11 v3.2](https://docs.oasis-open.org/pkcs11/pkcs11-spec/v3.2/pkcs11-spec-v3.2.html) · [OpenSC release](https://github.com/OpenSC/OpenSC/releases/tag/0.27.1)
