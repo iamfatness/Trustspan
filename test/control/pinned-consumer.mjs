@@ -361,6 +361,15 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
     const returnsGap = targetReview.coverageWorkflows.find(item => item.workflow === 'returns').gaps[0];
     assert.equal(returnsGap.consumer.id, 'returns-pin');
     assert.equal(returnsGap.owner.id, 'returns-team');
+    const direct = (certificateSha256) => typed.report(target, null,
+      { certificateSha256, scope: 'target', direction: 'consumers', action: 'revoke' }, clock).evidence;
+    const directReview = verifyTrustExport(direct(replacement.fingerprint), 'trust-target-graph-impact', scope);
+    assert.equal(directReview.matched, 1);
+    assert.deepEqual(directReview.coverageWorkflows.find(item => item.workflow === 'returns').gaps.filter(item => item.consumer), [returnsGap]);
+    const directUnknown = verifyTrustExport(direct(inventoryCertificate), 'trust-target-graph-impact', scope);
+    assert.equal(directUnknown.matched, 0);
+    assert.ok(directUnknown.coverageWorkflows.some(item => item.gaps.some(gap => gap.consumer?.id === 'returns-pin' &&
+      gap.path === returnsPath.id && gap.owner.id === support.id)));
     const { payload: changed } = openSignedEnvelope(graphImpact, 'trust-target-graph-impact', [scope.coordinator]);
     changed.coverageRecords[0].graph.consumerCoverageEvidence = changed.records[0].graph.consumerCoverageEvidence;
     assert.throws(() => verifyTrustExport(seal(changed, scope.privateKey), 'trust-target-graph-impact', scope),

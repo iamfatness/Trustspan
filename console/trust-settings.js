@@ -504,7 +504,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         node(output, 'p', report.scanned + (report.scanned === 1 ? ' workflow searched · ' : ' workflows searched · ') +
           reached + (reached === 1 ? ' workflow entry reached' : ' workflow entries reached'), 'meta');
       }
-      if (!results.length) node(output, 'p', 'No workflows matched this key in the search.');
+      if (!results.length) node(output, 'p', selectedSubject.kind === 'certificate' ?
+        'No workflows matched this certificate in the search.' : 'No workflows matched this key in the search.');
       if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
       for (const item of results) {
         const group = report.workflows ? node(output, 'details', '', 'trust-draft') : output;
@@ -547,9 +548,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'federated-audience': 'Unknown audience coverage',
           'token-signature': 'Unknown token signature coverage', 'tls-server-key': 'Unknown HTTPS server key coverage',
           ssh: 'Unknown SSH coverage' };
-        const coverageTitle = coverageTitles[report.coverageProtocol];
-        node(output, 'h4', report.coverageProtocol === 'tls-server-key' ? coverageTitle :
-          hasConsumerGaps ? 'Unknown trust coverage' : coverageTitle ?? 'Unknown TLS coverage');
+        const coverageTitle = coverageTitles[report.coverageProtocol] ??
+          (report.subject?.kind === 'certificate' ? 'Unknown certificate coverage' : null);
+        node(output, 'h4', coverageTitle ?? (hasConsumerGaps ? 'Unknown trust coverage' : 'Unknown TLS coverage'));
         for (const item of report.coverageWorkflows) {
           const group = node(output, 'details', '', 'trust-draft');
           node(group, 'summary', item.name);
@@ -605,26 +606,33 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       download.addEventListener('click', () => downloadTrustRecord('trust-graph-' + report.revision.slice(0, 12), report.evidence));
     }
 
-    const lookup = node(block, 'details', '', 'trust-draft');
-    node(lookup, 'summary', 'Find an HTTPS server key');
-    const lookupForm = node(lookup, 'form', '', 'trust-form');
-    const fingerprint = field(lookupForm, 'Public key fingerprint', { hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.' });
-    fingerprint.spellcheck = false;
-    fingerprint.autocomplete = 'off';
-    const keyOutput = node(lookup, 'div');
-    let keyRequestVersion = 0;
-    fingerprint.addEventListener('input', () => {
-      keyRequestVersion++;
-      keyOutput.replaceChildren();
-    });
-    perform(lookupForm, 'Trace key consumers', async () => {
-      const request = ++keyRequestVersion;
-      keyOutput.replaceChildren();
-      const tlsServerKeySha256 = fingerprint.value.trim().toLowerCase();
-      if (!/^[a-f0-9]{64}$/.test(tlsServerKeySha256)) throw new Error('Enter a 64-character hexadecimal public key fingerprint.');
-      const report = await api('graph-impact', { tlsServerKeySha256, scope: 'target', direction: 'consumers', action: 'revoke' });
-      if (request === keyRequestVersion && current === generation) displayReport(keyOutput, report);
-    }, { pending: 'Tracing key consumers…', success: '' });
+    function fingerprintSearch({ title, label, hint, parameter, material }) {
+      const lookup = node(block, 'details', '', 'trust-draft');
+      node(lookup, 'summary', title);
+      const form = node(lookup, 'form', '', 'trust-form');
+      const fingerprint = field(form, label, { hint });
+      fingerprint.spellcheck = false;
+      fingerprint.autocomplete = 'off';
+      const output = node(lookup, 'div');
+      let requestVersion = 0;
+      fingerprint.addEventListener('input', () => {
+        requestVersion++;
+        output.replaceChildren();
+      });
+      perform(form, 'Trace ' + material + ' consumers', async () => {
+        const request = ++requestVersion;
+        output.replaceChildren();
+        const digest = fingerprint.value.trim().toLowerCase();
+        if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Enter a 64-character hexadecimal ' + label.toLowerCase() + '.');
+        const report = await api('graph-impact', { [parameter]: digest, scope: 'target', direction: 'consumers', action: 'revoke' });
+        if (request === requestVersion && current === generation) displayReport(output, report);
+      }, { pending: 'Tracing ' + material + ' consumers…', success: '' });
+    }
+
+    fingerprintSearch({ title: 'Find an HTTPS server key', label: 'Public key fingerprint', parameter: 'tlsServerKeySha256',
+      hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.', material: 'key' });
+    fingerprintSearch({ title: 'Find an X.509 certificate', label: 'Certificate fingerprint', parameter: 'certificateSha256',
+      hint: 'Enter the 64-character SHA-256 fingerprint of the certificate.', material: 'certificate' });
     if (!workflows.length) {
       node(block, 'p', 'Confirm a workflow to trace its trust relationships.');
       return;

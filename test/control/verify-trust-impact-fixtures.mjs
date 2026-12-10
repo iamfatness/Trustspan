@@ -144,7 +144,32 @@ function verifyCaImpact({ data, verify }, requireLeaf = false, requireRoles = fa
   const missingBoth = pending.tlsCertificateCoverageGaps.filter(gap => gap.vantage === 'north-client');
   assert.deepEqual(missingBoth.map(gap => gap.certificateRole), roles);
   assert.ok(missingBoth.every(gap => gap.owner.id === 'returns-processor' && gap.evidenceSha256 === null));
-  return { ...certificateCoverage, sharedCertificateRoles: roles, unknownBothRoles: 'north-client' };
+  if (requireRoles) assert.ok(data.exactCertificateLookup, 'Missing signed fingerprint-only X.509 certificate fixtures');
+  const exact = data.exactCertificateLookup;
+  if (exact) {
+    const query = key => verify(exact[key], 'trust-target-graph-impact');
+    const mixedRoles = query('mixedRoles');
+    assert.equal(mixedRoles.affectedWorkflows, 2);
+    assert.equal(mixedRoles.subject.kind, 'certificate');
+    assert.deepEqual(mixedRoles.tlsCertificateRoles, roles);
+    assert.deepEqual(mixedRoles.coverageWorkflows[0].gaps.map(gap => [gap.certificateRole, gap.vantage, gap.owner.id]),
+      [['trust-anchor', 'west-client', 'returns-processor']]);
+    const ldapsUnknown = query('ldapsUnknown');
+    assert.equal(ldapsUnknown.subject.ref, mixedRoles.subject.ref);
+    assert.deepEqual(ldapsUnknown.coverageWorkflows[0].gaps.map(gap => [gap.certificateRole, gap.vantage]),
+      roles.map(role => [role, 'west-client']));
+    const noMatch = query('noMatch');
+    const noMatchWithUnknown = query('noMatchWithUnknown');
+    assert.equal(noMatch.scanned, 2);
+    assert.equal(noMatch.matched, 0);
+    assert.equal(noMatch.truncated, false);
+    assert.deepEqual(noMatch.coverageWorkflows, []);
+    assert.equal(noMatchWithUnknown.matched, 0);
+    assert.equal(noMatchWithUnknown.subject.ref, noMatch.subject.ref);
+    assert.deepEqual(noMatchWithUnknown.coverageWorkflows[0].gaps.filter(gap => gap.vantage === 'north-client'), missingBoth);
+  }
+  return { ...certificateCoverage, sharedCertificateRoles: roles, unknownBothRoles: 'north-client',
+    ...(exact && { fingerprintOnlyLookupVerified: true }) };
 }
 
 function verifyTlsServerKey({ data, verify }, required) {

@@ -4004,20 +4004,22 @@ try {
   assert.equal((await sendReturns('monitor', { version: returnsWorkflow.version, policy })).status, 200);
   const affectedKey = hash('reused fixture HTTPS peer key');
   const otherKey = hash('different fixture HTTPS peer key');
-  const peerProbe = (binding, leaf, key, signer) => seal({ schemaVersion: 1, kind: 'workflow-check',
+  const checkoutAuthority = 'fixture checkout authority';
+  const affectedCertificate = hash(checkoutAuthority);
+  const peerProbe = (binding, leaf, key, signer, anchor) => seal({ schemaVersion: 1, kind: 'workflow-check',
     targetSha256: selected.targetSha256, policy, lane: 'live', observedAt: new Date().toISOString(), identitySha256: hash(leaf),
     trust: 'accepted', operation: 'failed', operationSha256: hash({ binding, leaf, key }),
     detail: 'Synthetic order check did not pass',
     transport: { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: 'X25519', publicKeyAlgorithm: 'ec',
-      rsaBits: null, curve: 'prime256v1', signatureOid: '1.2.840.10045.4.3.2', ...(key && { publicKeySha256: key }) }, ...binding }, signer);
+      rsaBits: null, curve: 'prime256v1', signatureOid: '1.2.840.10045.4.3.2', ...(key && { publicKeySha256: key }), ...(anchor && { trustAnchorSha256: anchor }) }, ...binding }, signer);
   for (const [vantage, key, signer] of [['east-client', affectedKey, observer.privateKey], ['west-client', otherKey, partnerObserver.privateKey]]) {
     const check = await send('operator', 'check', peerProbe({ workflow: 'checkout', version: keptKey.version, path: edges[0].id,
-      vantage, endpoint: httpsPin, dns: transitionDns }, 'fixture checkout leaf ' + vantage, key, signer));
+      vantage, endpoint: httpsPin, dns: transitionDns }, 'fixture checkout leaf ' + vantage, key, signer, affectedCertificate));
     assert.equal(check.status, 200, await check.text());
   }
-  const checkReturns = async key => {
+  const checkReturns = async (key, leaf = 'a different fixture returns certificate') => {
     const check = await sendReturns('check', peerProbe({ workflow: 'returns', version: returnsWorkflow.version, path: returnsPath.id,
-      vantage: 'returns-client', endpoint: returnsEndpoint }, 'a different fixture returns certificate', key, partnerObserver.privateKey));
+      vantage: 'returns-client', endpoint: returnsEndpoint }, leaf, key, partnerObserver.privateKey));
     assert.equal(check.status, 200, await check.text());
   };
   await checkReturns(null);
@@ -4089,6 +4091,59 @@ try {
   await page.getByText('2 workflows searched · 1 workflow entry reached', { exact: true }).waitFor();
   assert.equal(await unknownKeyHeading.count(), 0);
   console.log('Chrome verified exact HTTPS key lookup across certificates and workflows, attributed Unknown coverage, and signed impact export.');
+  await keyLookup.press('Enter');
+  const certLookup = page.getByText('Find an X.509 certificate', { exact: true });
+  await certLookup.press('Enter');
+  const certSearch = certLookup.locator('..');
+  const certInput = certSearch.getByLabel('Certificate fingerprint', { exact: true });
+  const certTrace = certSearch.getByRole('button', { name: 'Trace certificate consumers', exact: true });
+  await certInput.fill('short fingerprint');
+  await certTrace.click();
+  await certSearch.getByText('Enter a 64-character hexadecimal certificate fingerprint.', { exact: true }).waitFor();
+  const absentCertificate = hash('no known certificate for this graph');
+  await certInput.fill(absentCertificate);
+  await certTrace.click();
+  await certSearch.getByText('No workflows matched this certificate in the search.', { exact: true }).waitFor();
+  const downloadCertificateReport = async () => {
+    const pending = page.waitForEvent('download');
+    await certSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+    return JSON.parse(readFileSync(await (await pending).path(), 'utf8'));
+  };
+  const absentCertReport = await downloadCertificateReport();
+  const absentCert = verifyTrustExport(absentCertReport, 'trust-target-graph-impact', scope);
+  assert.equal(absentCert.subject.ref, absentCertificate);
+  assert.equal(absentCert.matched, 0);
+  assert.ok(absentCert.coverageWorkflows.find(item => item.workflow === 'returns').gaps.some(gap =>
+    gap.certificateRole === 'trust-anchor' && gap.vantage === 'returns-client' && gap.owner.id === returnsSupport.id));
+  await checkReturns(otherKey, checkoutAuthority);
+  await certInput.fill(affectedCertificate.toUpperCase());
+  await certInput.press('Enter');
+  const certCoverage = certSearch.getByRole('heading', { name: 'Unknown certificate coverage' });
+  await certCoverage.waitFor();
+  await certSearch.getByText('2 workflows searched · 2 workflow entries reached', { exact: true }).waitFor();
+  const certResult = certCoverage.locator('..');
+  await certResult.locator('summary').getByText('Returns and partner refunds', { exact: true }).press('Enter');
+  await certResult.getByText('TLS trust anchor · The signed probe did not identify the TLS trust anchor · Support group Partner returns support',
+    { exact: true }).waitFor({ state: 'visible' });
+  const matchedCertReport = await downloadCertificateReport();
+  const matchedCert = verifyTrustExport(matchedCertReport, 'trust-target-graph-impact', scope);
+  assert.equal(matchedCert.subject.ref, affectedCertificate);
+  assert.deepEqual(matchedCert.workflowDependencies.map(item => item.workflow).sort(), ['checkout', 'returns']);
+  assert.deepEqual(matchedCert.tlsCertificateRoles, ['trust-anchor', 'tls-server-certificate']);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS) {
+      await certSearch.locator('form').screenshot({ path: join(process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS, 'certificate-lookup-' + width + '.png') });
+      await certResult.screenshot({ path: join(process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS, 'certificate-coverage-' + width + '.png') });
+    }
+  }
+  if (process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS, 'matched-certificate.json'), JSON.stringify(matchedCertReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS, 'absent-certificate.json'), JSON.stringify(absentCertReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
+  }
+  console.log('Chrome verified fingerprint-only certificate lookup, shared trust-anchor and server-certificate use, Unknown coverage, and signed reports.');
   console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();
