@@ -1200,6 +1200,8 @@ export function verifyPilotReview(plan, {
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
     const health = openSignedEnvelope(cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload;
+    assert.equal(health.since, initial.since, 'Post-recovery CBOM belongs to another monitoring session');
+    verifyBuild(health);
     postRecoveryHealth = health;
     if (cbomImportSources) {
       assert.ok(cbomCoverage.workflowScoped && cbomCoverage.workflowHealthBound,

@@ -29,7 +29,7 @@ import { approvePilotEnrollment, assertPilotApprovedDestinations, verifyPilotRev
 import { signPilotReviewReceipt, verifyPilotReviewReceipt } from '../../src/trust-pilot-review-receipt.mjs';
 import { incidentBackupRouteId, incidentDestinationFingerprint, isIncidentReceiptNotice } from '../../src/trust-notification-status.mjs';
 import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
-import { cbomReference } from '../../src/trust-cbom.mjs';
+import { cbomReference, cbomWorkflowReference } from '../../src/trust-cbom.mjs';
 import { signWindowsStores } from '../../src/trust-windows-store.mjs';
 import { createSignedWebhookVerifier } from '../../src/trust-webhook-verifier.mjs';
 import { pathChecks } from '../../src/trust-vantages.mjs';
@@ -3178,6 +3178,19 @@ try {
   mismatchedCaptureTime.at = mismatchedCaptureTime.bom.metadata.timestamp = new Date(Date.parse(coverage.at) + 1).toISOString();
   assert.throws(() => verifyWorkflowCbomEvidence({ ...inventoryPacket, inventory: seal(mismatchedCaptureTime, coordinator.privateKey) }, verifying),
     /Bound CBOM and workflow health have different capture times/);
+  if (coordinatorBuild) {
+    for (const build of [{ ...coordinatorBuild, sourceRevision: '9'.repeat(40) }, null]) {
+      const health = openHealth(missingObserver);
+      if (build) health.coordinatorBuild = build;
+      else delete health.coordinatorBuild;
+      const signedHealth = seal(health, coordinator.privateKey);
+      const reboundInventory = seal({ ...portableInventory, workflowHealthSha256: hash(signedHealth) }, coordinator.privateKey);
+      assert.ok(verifyTrustExport(reboundInventory, 'trust-cbom', verifying));
+      assert.ok(verifyTrustExport(signedHealth, 'workflow-health', verifying));
+      assert.throws(() => verifyWorkflowCbomEvidence({ ...inventoryPacket, inventory: reboundInventory, health: signedHealth }, verifying),
+        /Bound CBOM and workflow health identify different coordinator builds/);
+    }
+  }
   assert.throws(() => verifyWorkflowCbomEvidence({ ...inventoryPacket, inventory: unboundCbom }, verifying),
     /Workflow CBOM evidence requires a signed health commitment/);
   assert.equal(verifyPilotReview(liveEnrollment, { ...signedLiveInputs,
@@ -3283,6 +3296,18 @@ try {
   const bundleReview = JSON.parse(execFileSync(process.execPath, bundleReviewArgs, { encoding: 'utf8' }));
   assert.equal(bundleReview.completeBundleVerified, true);
   assert.equal(bundleReview.cbomCoverage.workflowHealthBound, true);
+  const healthOutsidePilotSession = openHealth(missingObserver);
+  healthOutsidePilotSession.since = new Date(Date.parse(healthOutsidePilotSession.since) - 1).toISOString();
+  const otherSessionHealth = seal(healthOutsidePilotSession, coordinator.privateKey);
+  const otherSessionInventory = structuredClone(portableInventory);
+  otherSessionInventory.workflowHealthSha256 = hash(otherSessionHealth);
+  otherSessionInventory.bom.metadata.properties.find(item => item.name === 'trustspan:workflow-scope').value =
+    cbomWorkflowReference(coverage.targetSha256, healthOutsidePilotSession.workflow, healthOutsidePilotSession.version,
+      healthOutsidePilotSession.policy, healthOutsidePilotSession.since);
+  const otherSessionCbom = { ...inventoryPacket, inventory: seal(otherSessionInventory, coordinator.privateKey), health: otherSessionHealth };
+  assert.equal(verifyWorkflowCbomEvidence(otherSessionCbom, verifying).workflowHealthBound, true);
+  assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, cbomEvidence: otherSessionCbom } }, verifying),
+    /Post-recovery CBOM belongs to another monitoring session/);
   assert.deepEqual(bundleReview.controlCoverage.postRecovery, reviewWithCbom.controlCoverage.postRecovery);
   assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence,
     cbomEvidence: { inventory: unboundCbom, health: transportHandoff },
@@ -3304,8 +3329,14 @@ try {
     ]) {
       const document = field === 'cbomEvidence' ? bundle.evidence.cbomEvidence.inventory : bundle.evidence[field];
       const { payload } = openSignedEnvelope(document, kind, [verifying.coordinator]);
-      const altered = seal({ ...payload, coordinatorBuild: otherBuild }, coordinator.privateKey);
-      const replacement = field === 'cbomEvidence' ? { ...bundle.evidence.cbomEvidence, inventory: altered } : altered;
+      let replacement;
+      if (field === 'cbomEvidence') {
+        const health = seal({ ...openHealth(bundle.evidence.cbomEvidence.health), coordinatorBuild: otherBuild }, coordinator.privateKey);
+        const inventory = seal({ ...payload, coordinatorBuild: otherBuild, workflowHealthSha256: hash(health) }, coordinator.privateKey);
+        replacement = { ...bundle.evidence.cbomEvidence, inventory, health };
+      } else {
+        replacement = seal({ ...payload, coordinatorBuild: otherBuild }, coordinator.privateKey);
+      }
       assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, [field]: replacement } }, verifying),
         new RegExp(exportName + ' differs from the approved coordinator build'));
     }
