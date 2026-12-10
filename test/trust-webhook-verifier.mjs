@@ -45,7 +45,8 @@ const appPath = join(io, 'inbox.sqlite');
 const db = stage ? null : new DatabaseSync(':memory:');
 let inbox = new DatabaseSync(appPath);
 let server;
-let clock = Date.now();
+// Leave room to replay an expired observation at a past cutoff without waiting during the fixture.
+let clock = stage ? Date.now() : Date.now() - 65_000;
 let inboxUnavailable = false;
 const targetId = scope.selected.targetId;
 const observerKey = stage ? read('observer-signing.key') : observer.privateKey;
@@ -85,11 +86,14 @@ try {
     hash(trust.discover(targetId, { workflows: [{ id: workflow, name: 'Partner intake', entry: orders, edges: [path] }],
       services: [orders], unmatched: [] }, clock));
   const graph = !stage && new TrustGraph(trust, { map: () => trust.snapshot(targetId) });
-  const lookup = async webhookSignerSha256 => {
-    const input = { scope: 'target', direction: 'consumers', action: 'revoke', webhookSignerSha256 };
-    return (stage ? await requestStage('reviewer', '/trust-settings/' + targetId + '/graph-impact', input) :
-      graph.report(targetId, null, input, clock)).evidence;
+  const lookupImpact = async (input, at = clock) => {
+    const query = { scope: 'target', direction: 'consumers', ...input };
+    return (stage ? await requestStage('reviewer', '/trust-settings/' + targetId + '/graph-impact', query) :
+      graph.report(targetId, null, query, at)).evidence;
   };
+  const lookup = webhookSignerSha256 => lookupImpact({ action: 'revoke', webhookSignerSha256 });
+  const algorithmLookup = (algorithm = 'ED25519', at) =>
+    lookupImpact({ action: 'change-policy', algorithmRef: 'webhook-signature:' + algorithm }, at);
   const decision = { profile: 'signed-webhook', action: 'receive-order', source: 'order-webhook-verifier', signer: evidenceKeyId(decisionKey),
     issuerSha256, audienceSha256, retiredCredentialSha256 };
   const outcome = { assertion: 'order-recorded', source: 'order-inbox', provenance: 'application' };
@@ -200,6 +204,7 @@ try {
     trust.runtimeReport(targetId, workflow, clock, { includeWindowReceipts: true })).evidence;
   const unpackHealth = document => openSignedEnvelope(document, 'workflow-health', [scope.coordinator]).payload;
   const signerLookups = { unobserved: await lookup(activeCredentialSha256) };
+  const algorithmLookups = { unobserved: await algorithmLookup() };
   const baselineOperation = await submit('before', 202, { keys: [predecessor, active] });
   await submit('before', 403, { id: 'msg_retire_initial', keys: [predecessor], route: '/retirement' });
   await acknowledge(baselineOperation, true);
@@ -217,6 +222,7 @@ try {
   await acknowledge(wrongEndpoint, false);
   const changed = await submit('changed_body', 403, { payload: Buffer.concat([body, Buffer.from(' ')]) });
   await acknowledge(changed, false);
+  algorithmLookups.denied = await algorithmLookup();
   const expired = await submit('expired', 403, { skew: -121 });
   await acknowledge(expired, false);
   const future = await submit('future', 403, { skew: 121 });
@@ -245,6 +251,7 @@ try {
   assert.equal(unpackHealth(pending).incident.open, true);
   assert.equal(unpackHealth(pending).paths[0].outcome.status, 'missing');
   signerLookups.pendingActive = await lookup(activeCredentialSha256);
+  algorithmLookups.pending = await algorithmLookup();
   signerLookups.pendingRetired = await lookup(retiredCredentialSha256);
   await acknowledge(finalOperation, true);
   const recovery = stage ? await stageAction('reviewer', 'incident-export?id=' + incident.id) :
@@ -254,7 +261,23 @@ try {
   const recovered = await report();
   signerLookups.recovered = await lookup(activeCredentialSha256);
   signerLookups.absent = await lookup(hash('Unseen webhook signing key'));
+  algorithmLookups.recovered = await algorithmLookup();
+  algorithmLookups.nonmatch = await algorithmLookup('ED448');
   if (!stage) {
+    algorithmLookups.expired = await algorithmLookup('ED25519', clock + 60_001);
+    const archiveId = 'webhook-archive';
+    const archiveOwner = { id: 'archive-support', name: 'Archive support' };
+    const archive = { id: 'archive-inbox', name: 'Archive inbox', ci: { id: archiveId, owner: archiveOwner, support: archiveOwner } };
+    const caller = { id: 'entry:' + archiveId, name: 'Webhook archive publisher' };
+    const archivePath = { id: hash({ from: caller.id, to: archive.id }), from: caller, to: archive, sources: ['configured-entry'] };
+    const previous = trust.rawDiscovery(targetId);
+    const discovered = trust.discover(targetId, { ...previous, workflows: [...previous.workflows, {
+      id: archiveId, name: 'Archive order webhooks', entry: archive, edges: [archivePath],
+    }], services: [...previous.services, archive] }, clock);
+    const enrolled = trust.confirm(targetId, archiveId, 'operator', { snapshot: hash(discovered), requiredPaths: [archivePath.id],
+      successCriterion: 'Archive the order', maxAgeSeconds: 60, decisions: { [archivePath.id]: decision } }, clock);
+    trust.monitor(targetId, archiveId, 'operator', { version: enrolled.version, policy }, clock);
+    algorithmLookups.sharedVerifier = await algorithmLookup();
     const modified = openSignedEnvelope(signerLookups.pendingActive, 'trust-target-graph-impact', [scope.coordinator]).payload;
     const activeGraph = modified.records[0].graph;
     delete activeGraph.documents[activeGraph.webhookSignerLookup.healthSha256];
@@ -293,7 +316,8 @@ try {
   if (process.env.TRUSTSPAN_WEBHOOK_EVIDENCE) {
     const sourceRevision = process.env.GITHUB_SHA ?? 'd'.repeat(40);
     const checkpoints = { schemaVersion: 1, workflow, policy, version, path: path.id, telemetrySource,
-      baseline, degraded, unverifiedRetirement, pending, recovery, recovered, signerLookups, ...(advisoryDispatch && { advisoryDispatch }) };
+      baseline, degraded, unverifiedRetirement, pending, recovery, recovered, signerLookups, algorithmLookups,
+      ...(advisoryDispatch && { advisoryDispatch }) };
     let packet;
     if (stage) {
       const session = await requestStage('reviewer', '/session/evidence?target=' + targetId);

@@ -4600,7 +4600,32 @@ try {
   const [publisherScope] = webhookProof.webhookSigners.find(item => item.workflow === coverageWorkflow).bindings;
   assert.deepEqual([publisherScope.path, publisherScope.owner.id, publisherScope.accepted, publisherScope.retirement],
     [ledgerPath.id, 'coverage-ledger-support', 'unknown', 'unknown']);
-  console.log('Chrome verified exact webhook signer lookup, scoped Unknowns, and the signed download.');
+  const webhookAlgorithmLookup = page.getByText('Find a cryptographic algorithm', { exact: true });
+  await webhookAlgorithmLookup.press('Enter');
+  const webhookAlgorithmForm = webhookAlgorithmLookup.locator('..');
+  await webhookAlgorithmForm.getByLabel('Algorithm purpose', { exact: true }).selectOption('webhook-signature');
+  await webhookAlgorithmForm.getByLabel('Algorithm', { exact: true }).fill('ED25519');
+  const webhookAlgorithmRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/graph-impact'));
+  await webhookAlgorithmForm.getByRole('button', { name: 'Trace algorithm consumers', exact: true }).click();
+  assert.deepEqual((await webhookAlgorithmRequest).postDataJSON(), {
+    algorithmRef: 'webhook-signature:ED25519', action: 'change-policy', scope: 'target', direction: 'consumers',
+  });
+  const webhookAlgorithmCoverage = webhookAlgorithmForm.getByRole('heading', { name: 'Unknown webhook signature algorithm coverage' });
+  await webhookAlgorithmCoverage.waitFor();
+  const webhookCoverageGroup = webhookAlgorithmForm.locator('details').filter({
+    has: page.locator('summary').filter({ hasText: /^Checkout observer freshness$/ }),
+  });
+  await webhookCoverageGroup.locator('summary').press('Enter');
+  await webhookCoverageGroup.getByText(/coverage-order-verifier.*Support group Ledger support/).waitFor();
+  const webhookAlgorithmDownload = page.waitForEvent('download');
+  await webhookAlgorithmForm.getByRole('button', { name: 'Download signed graph report' }).click();
+  const algorithmEvidence = JSON.parse(readFileSync(await (await webhookAlgorithmDownload).path(), 'utf8'));
+  const webhookAlgorithmProof = verifyTrustExport(algorithmEvidence, 'trust-target-graph-impact', scope);
+  assert.equal(webhookAlgorithmProof.subject.ref, 'webhook-signature:ed25519');
+  assert.equal(webhookAlgorithmProof.matched, 0);
+  const [signatureGap] = webhookAlgorithmProof.coverageWorkflows.find(item => item.workflow === coverageWorkflow).gaps;
+  assert.deepEqual([signatureGap.path, signatureGap.vantage, signatureGap.owner.id], [ledgerPath.id, null, 'coverage-ledger-support']);
+  console.log('Chrome verified exact webhook signer and algorithm lookups, scoped Unknowns, and the signed downloads.');
   console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();
