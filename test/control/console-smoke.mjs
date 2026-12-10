@@ -4571,7 +4571,8 @@ try {
   assert.deepEqual((await webhookRequest).postDataJSON(), {
     webhookSignerSha256: retiredPublisher, action: 'revoke', scope: 'target', direction: 'consumers',
   });
-  const webhookEvidence = webhookSearch.getByRole('heading', { name: 'Webhook signing evidence', exact: true }).locator('..');
+  const webhookEvidence = webhookSearch.getByRole('heading', { name: 'Webhook signing evidence', exact: true })
+    .locator('xpath=following-sibling::details[1]');
   await webhookEvidence.locator('summary').getByText('Checkout observer freshness', { exact: true }).press('Enter');
   await webhookEvidence.getByText(/Accepted use Unknown · Retirement check Unknown/i).waitFor();
   await webhookEvidence.getByText(/coverage-order-verifier · Default observer · Ledger support/).waitFor();

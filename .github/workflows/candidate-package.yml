@@ -674,6 +674,11 @@ jobs:
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
+          name: trustspan-staging-webhook-runtime-recovery
+          path: ${{ runner.temp }}/evidence/staging-webhook-runtime-recovery.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
           name: trustspan-installed-artifact-signer
           path: ${{ runner.temp }}/evidence/staging-artifact-signer.json
           if-no-files-found: error
