@@ -561,7 +561,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'federated-audience': 'Unknown audience coverage',
           'token-signature': 'Unknown token signature coverage', 'tls-server-key': 'Unknown HTTPS server key coverage',
           ssh: 'Unknown SSH coverage', 'delegated-identity': 'Unknown delegated identity coverage',
-          'monitoring-policy': 'Unknown policy coverage', 'consumer-material': 'Unknown trust-store coverage' };
+          'monitoring-policy': 'Unknown policy coverage', 'consumer-material': 'Unknown trust-store coverage',
+          'federated-credential': 'Unknown federated key coverage' };
         const coverageTitle = coverageTitles[report.coverageProtocol] ??
           (report.subject?.kind === 'certificate' ? 'Unknown certificate coverage' : null);
         node(output, 'h4', coverageTitle ?? (hasConsumerGaps ? 'Unknown trust coverage' : 'Unknown TLS coverage'));
@@ -577,6 +578,21 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const ownerLabel = gap.ownerSource === 'workflow-fallback' ? 'Workflow support group ' : 'Support group ';
             node(row, 'p', [certificateRoles[gap.certificateRole], gap.source, gap.reason, gap.owner?.name && ownerLabel + gap.owner.name]
               .filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      if (report.federatedCredentials?.length) {
+        node(output, 'h4', 'Federated signing key evidence');
+        for (const workflow of report.federatedCredentials) {
+          const details = node(output, 'details', '', 'trust-draft');
+          node(details, 'summary', workflow.name);
+          const list = node(details, 'ul', '', 'trust-paths');
+          for (const binding of workflow.bindings) {
+            const row = node(list, 'li', '', 'trust-path');
+            node(row, 'strong', [binding.verifier, binding.vantage ?? 'Default observer', binding.owner?.name].filter(Boolean).join(' · '));
+            node(row, 'p', ['Cache ' + words(binding.cache), 'Accepted use ' + words(binding.accepted),
+              binding.retirement && 'Retirement check ' + words(binding.retirement),
+              binding.businessOutcome && 'Application outcome ' + words(binding.businessOutcome)].filter(Boolean).join(' · '), 'meta');
           }
         }
       }
@@ -681,6 +697,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       hint: 'Enter the 64-character SHA-256 digest of the monitoring policy.', material: 'policy', action: 'change-policy' });
     fingerprintSearch({ title: 'Find a trust-store digest', label: 'Trust-store digest', parameter: 'consumerDigestSha256',
       hint: 'Enter the 64-character SHA-256 digest of a CA bundle or public-key pin.', material: 'trust material' });
+    fingerprintSearch({ title: 'Find a federated signing key', label: 'Federated key thumbprint', parameter: 'federatedCredentialSha256',
+      hint: 'Enter the 64-character hexadecimal JWK thumbprint.', material: 'key' });
     targetLookup('Find a federated issuer or audience', 'Trace verifier consumers', 'Tracing verifier consumers…', form => {
       const format = field(form, 'Search by', { choices: [
         ['issuer-url', 'Issuer URL'], ['issuer-digest', 'Issuer SHA-256'], ['audience-value', 'Token audience'], ['audience-digest', 'Audience SHA-256'],
