@@ -843,6 +843,8 @@ function peerKeyImpact(id, offset, queryScope = 'target') {
 recordPeerKey('checkout', 1, sharedPeerKey, checkoutLeaf);
 const pendingPeerKey = peerKeyImpact('checkout', 1);
 const pendingKeyResult = verifyTargetTls(pendingPeerKey);
+assert.equal(pendingPeerKey.coverageProtocol, 'tls-server-key');
+assert.equal(pendingKeyResult.coverageProtocol, pendingPeerKey.coverageProtocol);
 assert.equal(pendingKeyResult.affectedWorkflows, 1);
 assert.deepEqual(pendingKeyResult.coverageWorkflows[0].gaps.map(gap => gap.vantage), ['east-client', 'west-client']);
 recordPeerKey('returns', 2, null, returnsProbe.identitySha256);
@@ -855,6 +857,7 @@ const matchingPeerProbe = recordPeerKey('returns', 3, sharedPeerKey, reissuedLea
 const matchingPeerKey = peerKeyImpact('checkout', 3);
 assert.equal(verifyTargetTls(matchingPeerKey).affectedWorkflows, 2);
 const scopedKey = peerKeyImpact('returns', 3, 'workflow');
+assert.equal(scopedKey.coverageProtocol, 'tls-server-key');
 const scopedKeyResult = verifyTrustExport(scopedKey.evidence, 'trust-graph-impact', scope);
 assert.equal(scopedKeyResult.workflowDependency.confidence, 'confirmed');
 assert.deepEqual(scopedKeyResult.tlsServerKeyCoverageGaps.map(gap => gap.vantage), ['east-client']);

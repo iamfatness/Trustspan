@@ -508,6 +508,19 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         (['certificate', 'credential', 'artifact', 'bundle', 'issuer', 'audience'].includes(item.kind) ? ' · ' + item.ref.slice(0, 12) + '…' : '');
       node(content, 'p', graph.edges.length + ' relationships · ' + graph.gaps.length + ' coverage gaps' +
         (graph.truncated ? ' · Graph exceeds the relationship limit' : ''), 'meta');
+      const lookup = node(content, 'details', '', 'trust-draft');
+      node(lookup, 'summary', 'Find an HTTPS server key');
+      const lookupForm = node(lookup, 'form', '', 'trust-form');
+      const fingerprint = field(lookupForm, 'Public key fingerprint', { hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.' });
+      fingerprint.spellcheck = false;
+      fingerprint.autocomplete = 'off';
+      const serverKeys = new Map();
+      for (const edge of edges.values()) {
+        const key = nodes.get(edge.to);
+        if (edge.relation === 'authenticates-with' && key?.kind === 'credential' && edge.sources.some(source => source.kind === 'probe')) {
+          serverKeys.set(key.ref, key.id);
+        }
+      }
       const form = node(content, 'form', '', 'trust-form');
       const subject = field(form, 'Start at', { choices: [...nodes.values()].sort((a, b) => a.name.localeCompare(b.name))
         .map(item => [item.id, label(item)]), value: graph.root });
@@ -519,7 +532,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const action = field(form, 'Proposed action', { choices: [['change-policy', 'Change policy'], ['rotate', 'Rotate'], ['revoke', 'Revoke']], value: 'change-policy' });
       const output = node(content, 'div', '');
       let runVersion = 0;
-      perform(form, 'Trace trust relationships', async () => {
+      const trace = perform(form, 'Trace trust relationships', async () => {
         const request = ++runVersion;
         output.replaceChildren();
         const report = await api(route.replace('graph?', 'graph-impact?'), { revision: graph.revision,
@@ -576,9 +589,11 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           const hasConsumerGaps = report.coverageWorkflows.some(item => item.gaps.some(gap => gap.consumer));
           const certificateRoles = { 'trust-anchor': 'TLS trust anchor', 'tls-server-certificate': 'TLS server certificate' };
           const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'federated-audience': 'Unknown audience coverage',
-            'token-signature': 'Unknown token signature coverage',
+            'token-signature': 'Unknown token signature coverage', 'tls-server-key': 'Unknown HTTPS server key coverage',
             ssh: 'Unknown SSH coverage' };
-          node(output, 'h4', hasConsumerGaps ? 'Unknown trust coverage' : coverageTitles[report.coverageProtocol] ?? 'Unknown TLS coverage');
+          const coverageTitle = coverageTitles[report.coverageProtocol];
+          node(output, 'h4', report.coverageProtocol === 'tls-server-key' ? coverageTitle :
+            hasConsumerGaps ? 'Unknown trust coverage' : coverageTitle ?? 'Unknown TLS coverage');
           for (const item of report.coverageWorkflows) {
             const group = node(output, 'details', '', 'trust-draft');
             node(group, 'summary', item.name);
@@ -633,7 +648,20 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         download.type = 'button';
         download.addEventListener('click', () => downloadTrustRecord('trust-graph-' + graph.revision.slice(0, 12), report.evidence));
       }, { pending: 'Tracing relationships…', success: '' });
-      form.addEventListener('change', () => { runVersion++; output.replaceChildren(); });
+      const clearResults = () => { runVersion++; output.replaceChildren(); };
+      form.addEventListener('change', clearResults);
+      perform(lookupForm, 'Find key', () => {
+        clearResults();
+        const digest = fingerprint.value.trim().toLowerCase();
+        if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Enter a 64-character hexadecimal public key fingerprint.');
+        const key = serverKeys.get(digest);
+        if (!key) throw new Error('This workflow graph has no HTTPS observation for that fingerprint. Choose another workflow or reload the graph.');
+        subject.value = key;
+        direction.value = 'consumers';
+        updateSearchScope();
+        searchScope.value = 'target';
+        trace.focus();
+      }, { pending: 'Finding the public key…', success: 'Key selected for a consumer search across this target.' });
       if (graph.gaps.length) {
         const gaps = node(content, 'details', '', 'trust-draft');
         node(gaps, 'summary', 'Coverage gaps · ' + graph.gaps.length);

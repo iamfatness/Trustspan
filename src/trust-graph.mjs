@@ -354,7 +354,7 @@ const tokenSignaturePurpose = 'token-signature';
 const issuerPurpose = 'federated-issuer';
 const audiencePurpose = 'federated-audience';
 const coverageProtocols = { [sshKeyExchangePurpose]: 'ssh', [tokenSignaturePurpose]: tokenSignaturePurpose,
-  [issuerPurpose]: issuerPurpose, [audiencePurpose]: audiencePurpose };
+  [issuerPurpose]: issuerPurpose, [audiencePurpose]: audiencePurpose, [serverKeyPurpose]: serverKeyPurpose };
 const federationScopes = {
   [issuerPurpose]: { field: 'issuerSha256', material: 'federated issuer', observation: 'issuer' },
   [audiencePurpose]: { field: 'audienceSha256', material: 'federated audience', observation: 'audience' },
@@ -1240,7 +1240,7 @@ export class TrustGraph {
     const checks = credentialRetirementChecks(graph, input, result.subject);
     const bindings = federationBindings(graph, input, result.subject, scope);
     return { ...result, revision: graph.revision, queryMeasurement, evidence,
-      ...(federationScope && { coverageProtocol: subject.purpose }),
+      ...((federationScope || subject?.purpose === serverKeyPurpose) && { coverageProtocol: subject.purpose }),
       ...(checks.length && { retirementControls: [{ workflow: graph.workflow, name: graph.name, checks }] }),
       ...(bindings.length && { federation: [{ workflow: graph.workflow, name: graph.name, bindings }] }),
       ...(subject?.certificateRoles && { tlsCertificateRoles: subject.certificateRoles }),
