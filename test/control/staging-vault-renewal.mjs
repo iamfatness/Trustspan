@@ -358,7 +358,7 @@ try {
   assert.equal(verified.restartReplayVerified, true);
   assert.equal(verified.advanceReminderVerified, true);
   assert.equal(verified.probeReceiptsVerified, true);
-  if (native) assert.ok(verified.nativeDeploymentVerified && verified.apacheDeploymentVerified);
+  if (native) assert.ok(verified.nativeDeploymentVerified && verified.apacheDeploymentVerified && verified.handoffFixturesVerified);
   console.log(JSON.stringify(verified));
   writeFileSync(output, JSON.stringify(evidence) + '\n', { mode: 0o644 });
 } finally {

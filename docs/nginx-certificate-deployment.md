@@ -34,7 +34,7 @@ Run the integration exercise on Linux with NGINX installed using `node test/cont
 
 ## Verify the issuer handoff
 
-For a renewed leaf, retain the signed `issuer-action-report` and the signed deployment report. Ask the reviewer for a binding file based on trusted enrollment. Its JSON fields are `schemaVersion` (1), `provider`, `workflow`, `version`, `policy`, `path`, `verification` (the full issuer-target verification object), and `deployment` (the full listener enrollment). The workflow, revision, and path identify the approved issuer impact. The reviewer’s policy must match the signed monitoring checkpoint. Both deployment observer IDs must match the locations in the approved impact.
+For a renewed leaf, retain the signed `issuer-action-report` and the signed deployment report. Ask the reviewer for a binding file based on trusted enrollment. Its JSON fields are `schemaVersion` (1), `provider`, `workflow`, `version`, `policy`, `path`, `verification` (the full issuer-target verification object), and `deployment` (the full listener enrollment). The workflow, revision, and path identify the approved issuer impact. The reviewer’s policy must match the signed monitoring checkpoint. Both deployment observer IDs and their public keys must match the locations in signed workflow evidence. For a workflow with a pinned HTTPS request target, the listener must check that same request target. Its hostname and port follow the separately approved deployment enrollment.
 
 ```sh
 node src/trust-renewal-deployment.mjs binding.json issuer-action.json deployment.json
