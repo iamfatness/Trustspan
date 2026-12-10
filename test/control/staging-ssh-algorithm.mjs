@@ -14,11 +14,15 @@ import { gitCommit, hash, requireShape, sha256 } from '../../src/release-state.m
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { sshEndpoint, sshKeyExchangePurpose } from '../../src/trust-ssh.mjs';
+import { approveTransitionCriteria, verifyApprovedTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { httpsProbeAuthority, pathChecks } from '../../src/trust-vantages.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const workflowId = 'ssh-algorithm-checkout';
 const algorithms = { legacy: 'curve25519-sha256', hybrid: 'mlkem768x25519-sha256' };
+const selections = { legacy: [algorithms.legacy], successor: [], hybrid: [algorithms.hybrid] };
+const authenticationCriteria = { schemaVersion: 4, purpose: sshKeyExchangePurpose, acceptedSelections: selections.hybrid,
+  minimumAdoptionPercent: 100, minimumAttemptsPerCohort: 1, requireLatestAcceptedSelection: true, requireSshAuthentication: true };
 const stages = ['unobserved', 'denied', 'pending', 'recovered'];
 const checkoutBody = 'Checkout acknowledged';
 const orderOutcome = { assertion: 'order-recorded', source: 'checkout-ledger', provenance: 'application' };
@@ -27,8 +31,10 @@ const algorithmQuery = algorithm => ({
   algorithmRef: sshKeyExchangePurpose + ':' + algorithm, scope: 'target', direction: 'consumers', action: 'change-policy',
 });
 
-function verify(packet, revision) {
-  requireShape(packet, ['verification', 'session', 'checkpoints', 'incident']);
+function verify(packet, revision, requireAuthenticationReadiness) {
+  requireShape(packet, ['verification', 'session', 'checkpoints', 'incident',
+    ...(Object.hasOwn(packet, 'authenticationReadiness') ? ['authenticationReadiness'] : [])]);
+  if (requireAuthenticationReadiness) assert.ok(packet.authenticationReadiness, 'Supply signed SSH authentication readiness checkpoints');
   requireShape(packet.checkpoints, stages);
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
@@ -129,8 +135,47 @@ function verify(packet, revision) {
   const finalPaths = history.checks.at(-1).paths;
   assert.deepEqual(pathChecks(finalPaths.find(item => item.path.id === recovered.orderPath.path.id))[0].outcome,
     recovered.order.outcome);
+  if (packet.authenticationReadiness) verifyAuthenticationReadiness(packet.authenticationReadiness, scope, session, recovered);
   return { evidenceClass: 'owned-staging', sourceRevision: revision, incident: history.id, ...algorithms,
-    missingObserverVerified: true, authenticatedExchangeVerified: true, applicationRecoveryVerified: true };
+    missingObserverVerified: true, authenticatedExchangeVerified: true, applicationRecoveryVerified: true,
+    ...(packet.authenticationReadiness && { authenticationReadinessVerified: true }) };
+}
+
+function verifyAuthenticationReadiness(checkpoints, scope, session, recovered) {
+  requireShape(checkpoints, ['held', 'ready']);
+  let prior;
+  for (const [name, verdict, status, attempts] of [['held', 'rejected', 'hold', 2], ['ready', 'accepted', 'meets-criteria', 1]]) {
+    const { report, health, approval } = checkpoints[name];
+    requireShape(checkpoints[name], ['report', 'health', 'approval']);
+    const reviewed = verifyApprovedTransitionCoverage(report, health, approval, scope);
+    const { payload: transition } = openSignedEnvelope(report, 'trust-transition', [scope.coordinator]);
+    const { payload: workflow } = openSignedEnvelope(health, 'workflow-health', [scope.coordinator]);
+    assert.deepEqual(transition.coordinatorBuild, session.coordinatorBuild);
+    assert.deepEqual(workflow.coordinatorBuild, session.coordinatorBuild);
+    assert.equal(reviewed.workflow, workflowId);
+    assert.equal(reviewed.workflowRevision, recovered.payload.version);
+    assert.equal(reviewed.monitoringSince, recovered.payload.since);
+    assert.equal(reviewed.approval.evidenceClass, 'owned-staging');
+    assert.ok(reviewed.from >= (prior?.to ?? recovered.payload.at));
+    assert.deepEqual(reviewed.readiness.criteria, authenticationCriteria);
+    assert.deepEqual(reviewed.readiness.aggregate, { attempts, successfulAcceptedAttempts: attempts, adoptionPercent: 100, meetsTarget: true });
+    assert.equal(reviewed.readiness.status, status);
+    assert.equal(reviewed.readiness.cohorts.length, 1);
+    const [cohort] = reviewed.readiness.cohorts;
+    assert.deepEqual([cohort.path, cohort.observer], [recovered.sshPath.path.id, 'automation']);
+    assert.equal(cohort.latestAccepted, true);
+    assert.equal(cohort.sshAuthentication, verdict);
+    assert.deepEqual(cohort.reasons, name === 'held' ? ['ssh-authentication-rejected'] : []);
+    const samples = transition.cohorts[0].samples.map(({ observationSha256 }) =>
+      openSignedEnvelope(transition.probeReceipts[observationSha256], 'workflow-check', scope.trust.evidenceKeys).payload);
+    assert.deepEqual(samples.map(sample => sample.ssh.userTrust), name === 'held' ? ['rejected', 'accepted'] : ['accepted']);
+    if (prior) {
+      const historical = verifyApprovedTransitionCoverage(prior.report, health, prior.approval, scope, Date.now(), { assessAtWindowEnd: true });
+      assert.equal(historical.readiness.status, 'hold');
+      assert.equal(historical.readiness.cohorts[0].sshAuthentication, 'rejected');
+    }
+    prior = { report, approval, to: reviewed.to };
+  }
 }
 
 async function createSshServer() {
@@ -249,7 +294,7 @@ async function capture(state) {
       outcomes: { [control]: { ...orderOutcome, signer: evidenceKeyId(application) } },
     });
     const policy = hash('SSH checkout algorithm migration');
-    await request('operator', base + '/monitor', { version, policy });
+    const { monitoringSince } = await request('operator', base + '/monitor', { version, policy });
     const binding = { targetSha256: scope.selected.targetSha256, workflow: workflowId, version, policy, lane: 'live' };
     const checkpoints = {};
     async function checkpoint(stage) {
@@ -289,16 +334,41 @@ async function capture(state) {
     await checkpoint('recovered');
     const { payload: { incident } } = openSignedEnvelope(checkpoints.denied.health, 'workflow-health', [scope.coordinator]);
     assert.ok(incident?.open, 'Two independently received SSH authentication failures must open an incident');
-    return { verification, session, checkpoints, incident: await request('reviewer', base + '/incident-export?id=' + incident.id) };
+    const recoveredIncident = await request('reviewer', base + '/incident-export?id=' + incident.id);
+
+    async function assessAuthentication(rejectLatest) {
+      await ssh.start(algorithms.hybrid, true);
+      const start = Date.now() + 50;
+      const end = start + 6500;
+      const [from, to] = [start, end].map(value => new Date(value).toISOString());
+      const approval = approveTransitionCriteria({ schemaVersion: 1, evidenceClass: 'owned-staging', workflow: workflowId, version,
+        policy, monitoringSince, from, to, selections, criteria: authenticationCriteria }, scope, read('ssh-transition-approver.key'));
+      await delay(Math.max(0, start - Date.now()) + 5);
+      await sampleSsh(algorithms.hybrid, true);
+      if (rejectLatest) {
+        await ssh.start(algorithms.hybrid, false);
+        await sampleSsh(algorithms.hybrid, false);
+      }
+      assert.ok(Date.now() < end, 'The SSH observations must reach the coordinator before the approved window closes');
+      await delay(end - Date.now() + 5);
+      const { evidence: report } = await request('reviewer', '/trust-settings/' + target + '/transitions', {
+        workflow: workflowId, purpose: sshKeyExchangePurpose, lane: 'live', policy, from, to, selections, includeReceipts: true,
+      });
+      return { approval, report, health: await request('reviewer', base + '/health-export') };
+    }
+    const held = await assessAuthentication(true);
+    const ready = await assessAuthentication(false);
+    return { verification, session, checkpoints, incident: recoveredIncident, authenticationReadiness: { held, ready } };
   } finally {
     checkout.close();
     await ssh.close();
   }
 }
 
-const [mode, input, revision] = process.argv.slice(2);
-assert.ok(['capture', 'verify'].includes(mode) && input && gitCommit.test(revision),
-  'Use capture <install state> <source revision> or verify <packet> <source revision>');
+const [mode, input, revision, flag, ...extra] = process.argv.slice(2);
+assert.ok(['capture', 'verify'].includes(mode) && input && gitCommit.test(revision) && !extra.length &&
+  (flag === undefined || mode === 'verify' && flag === '--require-authentication-readiness'),
+  'Use capture <install state> <source revision> or verify <packet> <source revision> [--require-authentication-readiness]');
 const packet = mode === 'capture' ? await capture(input) : readJSON(input);
-const verified = verify(packet, revision);
+const verified = verify(packet, revision, mode === 'capture' || flag !== undefined);
 console.log(JSON.stringify(mode === 'capture' ? packet : verified, null, 2));
