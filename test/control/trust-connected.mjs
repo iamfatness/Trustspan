@@ -3329,8 +3329,14 @@ try {
     ]) {
       const document = field === 'cbomEvidence' ? bundle.evidence.cbomEvidence.inventory : bundle.evidence[field];
       const { payload } = openSignedEnvelope(document, kind, [verifying.coordinator]);
-      const altered = seal({ ...payload, coordinatorBuild: otherBuild }, coordinator.privateKey);
-      const replacement = field === 'cbomEvidence' ? { ...bundle.evidence.cbomEvidence, inventory: altered } : altered;
+      let replacement;
+      if (field === 'cbomEvidence') {
+        const health = seal({ ...openHealth(bundle.evidence.cbomEvidence.health), coordinatorBuild: otherBuild }, coordinator.privateKey);
+        const inventory = seal({ ...payload, coordinatorBuild: otherBuild, workflowHealthSha256: hash(health) }, coordinator.privateKey);
+        replacement = { ...bundle.evidence.cbomEvidence, inventory, health };
+      } else {
+        replacement = seal({ ...payload, coordinatorBuild: otherBuild }, coordinator.privateKey);
+      }
       assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, [field]: replacement } }, verifying),
         new RegExp(exportName + ' differs from the approved coordinator build'));
     }
