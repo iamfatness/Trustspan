@@ -4027,21 +4027,27 @@ try {
   await keyLookup.focus();
   await keyLookup.press('Enter');
   const fingerprint = page.getByLabel('Public key fingerprint', { exact: true });
-  const find = page.getByRole('button', { name: 'Find key', exact: true });
-  const trace = page.getByRole('button', { name: 'Trace trust relationships' });
+  const find = page.getByRole('button', { name: 'Trace key consumers', exact: true });
+  const downloadKeyReview = async () => {
+    const pending = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download signed graph report' }).click();
+    return JSON.parse(readFileSync(await (await pending).path(), 'utf8'));
+  };
   await fingerprint.fill('incorrect');
   await find.click();
   await page.getByText('Enter a 64-character hexadecimal public key fingerprint.', { exact: true }).waitFor();
-  await fingerprint.fill(hash('absent key'));
+  const absentKey = hash('absent key');
+  await fingerprint.fill(absentKey);
   await find.click();
-  await page.getByText('This workflow graph has no HTTPS observation for that fingerprint.', { exact: false }).waitFor();
+  await page.getByText('No workflows matched this key in the search.', { exact: true }).waitFor();
+  const absentKeyReport = await downloadKeyReview();
+  const absentKeyReview = verifyTrustExport(absentKeyReport, 'trust-target-graph-impact', scope);
+  assert.equal(absentKeyReview.subject.ref, absentKey);
+  assert.equal(absentKeyReview.matched, 0);
+  assert.equal(absentKeyReview.scanned, 2);
+  assert.equal(absentKeyReview.coverageWorkflows[0].gaps[0].vantage, 'returns-client');
   await fingerprint.fill(affectedKey.toUpperCase());
   await fingerprint.press('Enter');
-  assert.equal(await trace.evaluate(button => button === document.activeElement), true);
-  assert.equal(await page.getByLabel('Trace', { exact: true }).inputValue(), 'consumers');
-  assert.equal(await page.getByLabel('Search scope', { exact: true }).inputValue(), 'target');
-  await page.getByLabel('Proposed action', { exact: true }).selectOption('revoke');
-  await trace.click();
   const unknownKeyHeading = page.getByRole('heading', { name: 'Unknown HTTPS server key coverage' });
   await unknownKeyHeading.waitFor();
   const keyResults = unknownKeyHeading.locator('..');
@@ -4053,13 +4059,9 @@ try {
   await keyResults.locator('summary').getByText('Returns and partner refunds', { exact: true }).press('Enter');
   await keyResults.getByText('Partner returns gateway · returns-client', { exact: true }).waitFor();
   await keyResults.getByText('The signed probe did not identify the TLS server public key · Support group Partner returns support', { exact: true }).waitFor();
-  const downloadKeyReview = async () => {
-    const pending = page.waitForEvent('download');
-    await page.getByRole('button', { name: 'Download signed graph report' }).click();
-    return JSON.parse(readFileSync(await (await pending).path(), 'utf8'));
-  };
   const missingKeyReport = await downloadKeyReview();
   const keyReview = verifyTrustExport(missingKeyReport, 'trust-target-graph-impact', scope);
+  assert.equal(keyReview.subject.ref, affectedKey);
   assert.equal(keyReview.coverageProtocol, 'tls-server-key');
   assert.equal(keyReview.affectedWorkflows, 1);
   assert.deepEqual(keyReview.coverageWorkflows[0].gaps.map(gap => [gap.vantage, gap.owner.id]), [['returns-client', returnsSupport.id]]);
@@ -4067,22 +4069,23 @@ try {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS) {
-      await keyLookup.locator('..').screenshot({ path: join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'https-key-lookup-' + width + '.png') });
+      await keyLookup.locator('..').locator('form').screenshot({ path: join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'https-key-lookup-' + width + '.png') });
       await keyResults.screenshot({ path: join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'https-key-coverage-' + width + '.png') });
     }
   }
   if (process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'no-key-match.json'), JSON.stringify(absentKeyReport) + '\n');
     writeFileSync(join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'key-impact.json'), JSON.stringify(missingKeyReport) + '\n');
     writeFileSync(join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
   }
   await checkReturns(affectedKey);
-  await trace.click();
+  await find.click();
   await page.getByText('2 workflows searched · 2 workflow entries reached', { exact: true }).waitFor();
   assert.equal(await unknownKeyHeading.count(), 0);
   const sharedKeyReview = verifyTrustExport(await downloadKeyReview(), 'trust-target-graph-impact', scope);
   assert.deepEqual(sharedKeyReview.workflowDependencies.map(item => item.workflow).sort(), ['checkout', 'returns']);
   await checkReturns(otherKey);
-  await trace.click();
+  await find.click();
   await page.getByText('2 workflows searched · 1 workflow entry reached', { exact: true }).waitFor();
   assert.equal(await unknownKeyHeading.count(), 0);
   console.log('Chrome verified exact HTTPS key lookup across certificates and workflows, attributed Unknown coverage, and signed impact export.');

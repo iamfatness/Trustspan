@@ -26,6 +26,7 @@ const graphSourceVersion = graphSourceSchema.properties.schemaVersion.const;
 const graphSourceKind = graphSourceSchema.properties.kind.const;
 const sourceCoverage = graphSourceSchema.properties.coverage.enum;
 const sourceTimePattern = new RegExp(graphSourceSchema.properties.observedAt.pattern, 'u');
+const impactActions = ['rotate', 'revoke', 'change-policy'];
 const resultStates = ['confirmed', 'potential', 'unknown'];
 const nodeId = node => hash({ kind: node.kind, ref: node.ref });
 const edgeId = edge => hash({ from: nodeId(edge.from), to: nodeId(edge.to), relation: edge.relation });
@@ -614,6 +615,31 @@ function observerCoverageGaps(graph, subject, scope) {
     }));
 }
 
+function serverKeyQuerySubject(input) {
+  requireShape(input, ['scope', 'direction', 'action', 'tlsServerKeySha256']);
+  assert.equal(input.scope, 'target');
+  assert.equal(input.direction, 'consumers');
+  assert.ok(impactActions.includes(input.action), 'Choose an impact action');
+  assert.ok(typeof input.tlsServerKeySha256 === 'string' && sha256.test(input.tlsServerKeySha256),
+    'Enter a SHA-256 HTTPS server public key fingerprint');
+  const subject = added('credential', input.tlsServerKeySha256, 'HTTPS server public key');
+  return { ...subject, id: nodeId(subject), purpose: serverKeyPurpose };
+}
+
+function serverKeyQueryMatch(graph, subject) {
+  return graph.edges.some(edge => edge.to === subject.id && edge.sources.some(source => {
+    if (edge.relation === 'authenticates-with' && source.kind === 'probe') return true;
+    return Boolean(graph.requiredHttpsLocations?.[source.path]?.length) &&
+      ((edge.relation === 'trusts' && source.kind === 'cbom-import') ||
+        (edge.relation === 'contains' && source.kind === 'consumer' && source.rule?.store === 'public-key-pin'));
+  }));
+}
+
+function targetWorkflowInput(input, graph, key) {
+  return key ? { scope: input.scope, direction: input.direction, action: input.action, subject: key.id, revision: graph.revision } :
+    { ...input, revision: graph.revision };
+}
+
 function coverageRecord(graph, action) {
   const input = { revision: graph.revision, subject: graph.root, direction: 'dependencies', action };
   return { graph, input, result: traverseGraph(graph, input) };
@@ -1148,6 +1174,12 @@ export class TrustGraph {
 
   report(target, id, input, now = Date.now()) {
     const started = performance.now();
+    if (Object.hasOwn(input, 'tlsServerKeySha256')) {
+      const key = serverKeyQuerySubject(input);
+      assert.ok(!id, 'Search for an exact HTTPS server key without choosing a workflow');
+      return this.#targetReport(target, input, now, started, key);
+    }
+    assert.ok(id, 'Workflow is required');
     requireShape(input, ['revision', 'subject', 'direction', 'action', ...(Object.hasOwn(input, 'scope') ? ['scope'] : [])]);
     const scope = this.trust.scope(target);
     const state = this.#targetState(target, now);
@@ -1155,76 +1187,7 @@ export class TrustGraph {
     assert.equal(input.revision, graph.revision, 'The graph changed; reload the current revision');
     const result = traverseGraph(graph, input);
     const coordinatorBuild = this.trust.coordinatorBuild;
-    if (input.scope === 'target') {
-      assert.equal(input.direction, 'consumers', 'Target-wide graph queries trace consumers');
-      const includeConsumers = state.workflows.some(workflow => workflow.policy && workflow.consumers?.length);
-      const records = [{ graph, input, result }];
-      const coverageCandidates = [];
-      let scanned = 1;
-      let edgeCount = graph.edges.length;
-      let truncated = state.workflows.length > targetLimits.scanned;
-      for (const workflow of state.workflows.filter(item => item.id !== id).slice(0, targetLimits.scanned - 1)) {
-        scanned++;
-        const candidate = this.view(target, workflow.id, now, true, state);
-        truncated ||= candidate.truncated;
-        if (!candidate.nodes.some(node => node.id === input.subject)) {
-          coverageCandidates.push(candidate);
-          continue;
-        }
-        if (records.length >= targetLimits.included || edgeCount + candidate.edges.length > targetLimits.edges) {
-          truncated = true;
-          continue;
-        }
-        const local = { ...input, revision: candidate.revision };
-        records.push({ graph: candidate, input: local, result: traverseGraph(candidate, local) });
-        edgeCount += candidate.edges.length;
-      }
-      const subject = withTlsServerKey(
-        withTlsCertificateRoles(targetCoverageSubject(result.subject, graph, includeConsumers, true), tlsCertificateRoles(records)), records);
-      const coverageProtocol = coverageProtocols[subject?.purpose];
-      const coverageRecords = [];
-      const coverageWorkflows = [];
-      const addCoverage = (graph, gaps) => {
-        if (gaps.length) coverageWorkflows.push({ workflow: graph.workflow, name: graph.name,
-          revision: graph.revision, owner: graph.owner, nodes: graph.nodes, gaps });
-      };
-      for (const { graph } of records) addCoverage(graph, targetCoverageGaps(graph, subject, scope));
-      for (const candidate of coverageCandidates) {
-        const gaps = targetCoverageGaps(candidate, subject, scope);
-        if (!gaps.length) continue;
-        if (records.length + coverageRecords.length >= targetLimits.included || edgeCount + candidate.edges.length > targetLimits.edges) {
-          truncated = true;
-          continue;
-        }
-        coverageRecords.push(coverageRecord(candidate, input.action));
-        addCoverage(candidate, gaps);
-        edgeCount += candidate.edges.length;
-      }
-      const included = [...records, ...coverageRecords];
-      const retirementControls = records.flatMap(({ graph, result }) => {
-        const checks = credentialRetirementChecks(graph, input, result.subject);
-        return checks.length ? [{ workflow: graph.workflow, name: graph.name, checks }] : [];
-      });
-      const federation = records.flatMap(({ graph, result }) => {
-        const bindings = federationBindings(graph, input, result.subject, scope);
-        return bindings.length ? [{ workflow: graph.workflow, name: graph.name, bindings }] : [];
-      });
-      truncated ||= included.some(record => record.result.truncated);
-      const queryMeasurement = { elapsedMicros: Math.round((performance.now() - started) * 1000),
-        ...queryGraphSize(included.map(record => record.graph), scanned) };
-      const payload = { schemaVersion: 1, kind: 'trust-target-graph-impact', targetSha256: graph.targetSha256, at: graph.at, input,
-        scanned, truncated, records, queryMeasurement, ...(subject && { coverageRecords }),
-        ...(coordinatorBuild && { coordinatorBuild }),
-        ...(subject?.consumer && { includeConsumerCoverage: true }),
-        ...(subject?.certificateCoverage && { includeTlsCertificateCoverage: true, tlsCertificateRoles: subject.certificateRoles }) };
-      return { revision: graph.revision, scanned, truncated, queryMeasurement, workflows: records.map(({ graph, result }) => ({
-        ...result, name: graph.name, nodes: graph.nodes, edges: graph.edges, revision: graph.revision,
-      })), ...(subject && { coverageWorkflows }), ...(coverageProtocol && { coverageProtocol }),
-      ...(subject?.certificateRoles && { tlsCertificateRoles: subject.certificateRoles }),
-      ...(retirementControls.length && { retirementControls }),
-      ...(federation.length && { federation }),
-      evidence: seal(payload, scope.privateKey) };
-    }
+    if (input.scope === 'target') return this.#targetReport(target, input, now, started, null, state, { graph, input, result });
     assert.ok(input.scope === undefined || input.scope === 'workflow', 'Choose a graph search scope');
     const queryMeasurement = { elapsedMicros: Math.round((performance.now() - started) * 1000), ...queryGraphSize([graph], 1) };
     const records = [{ graph, result }];
@@ -1247,6 +1210,84 @@ export class TrustGraph {
       ...(coverage.length && { coverageWorkflows: [{ workflow: graph.workflow, name: graph.name,
         revision: graph.revision, owner: graph.owner, nodes: graph.nodes, gaps: coverage }] }) };
   }
+
+  #targetReport(target, input, now, started, key, state = this.#targetState(target, now), anchor) {
+    const scope = this.trust.scope(target);
+    const coordinatorBuild = this.trust.coordinatorBuild;
+    assert.equal(input.direction, 'consumers', 'Target-wide graph queries trace consumers');
+    const includeConsumers = state.workflows.some(workflow => workflow.policy && workflow.consumers?.length);
+    const records = anchor ? [anchor] : [];
+    const coverageCandidates = [];
+    let scanned = records.length;
+    let edgeCount = anchor?.graph.edges.length ?? 0;
+    let truncated = state.workflows.length > targetLimits.scanned;
+    for (const workflow of state.workflows.filter(item => item.id !== anchor?.graph.workflow).slice(0, targetLimits.scanned - scanned)) {
+      scanned++;
+      const candidate = this.view(target, workflow.id, now, true, state);
+      truncated ||= candidate.truncated;
+      const matched = key ? serverKeyQueryMatch(candidate, key) : candidate.nodes.some(node => node.id === input.subject);
+      if (!matched) {
+        coverageCandidates.push(candidate);
+        continue;
+      }
+      if (records.length >= targetLimits.included || edgeCount + candidate.edges.length > targetLimits.edges) {
+        truncated = true;
+        continue;
+      }
+      const local = targetWorkflowInput(input, candidate, key);
+      records.push({ graph: candidate, input: local, result: traverseGraph(candidate, local) });
+      edgeCount += candidate.edges.length;
+    }
+    const subject = key ?? withTlsServerKey(
+      withTlsCertificateRoles(targetCoverageSubject(anchor.result.subject, anchor.graph, includeConsumers, true), tlsCertificateRoles(records)), records);
+    const coverageProtocol = coverageProtocols[subject?.purpose];
+    const coverageRecords = [];
+    const coverageWorkflows = [];
+    const addCoverage = (graph, gaps) => {
+      if (gaps.length) coverageWorkflows.push({ workflow: graph.workflow, name: graph.name,
+        revision: graph.revision, owner: graph.owner, nodes: graph.nodes, gaps });
+    };
+    for (const { graph } of records) addCoverage(graph, targetCoverageGaps(graph, subject, scope));
+    const candidates = coverageCandidates.map(graph => ({ graph, gaps: targetCoverageGaps(graph, subject, scope) }));
+    if (key) candidates.sort((a, b) => Number(b.gaps.length > 0) - Number(a.gaps.length > 0));
+    for (const { graph: candidate, gaps } of candidates) {
+      if (!key && !gaps.length) continue;
+      if (records.length + coverageRecords.length >= targetLimits.included || edgeCount + candidate.edges.length > targetLimits.edges) {
+        truncated = true;
+        continue;
+      }
+      coverageRecords.push(coverageRecord(candidate, input.action));
+      addCoverage(candidate, gaps);
+      edgeCount += candidate.edges.length;
+    }
+    const included = [...records, ...coverageRecords];
+    const retirementControls = records.flatMap(({ graph, result }) => {
+      const checks = credentialRetirementChecks(graph, input, result.subject);
+      return checks.length ? [{ workflow: graph.workflow, name: graph.name, checks }] : [];
+    });
+    const federation = records.flatMap(({ graph, result }) => {
+      const bindings = federationBindings(graph, input, result.subject, scope);
+      return bindings.length ? [{ workflow: graph.workflow, name: graph.name, bindings }] : [];
+    });
+    truncated ||= included.some(record => record.result.truncated);
+    const queryMeasurement = { elapsedMicros: Math.round((performance.now() - started) * 1000),
+      ...queryGraphSize(included.map(record => record.graph), scanned) };
+    const { targetSha256 } = scope.selected;
+    const at = date(now);
+    const payload = { schemaVersion: 1, kind: 'trust-target-graph-impact', targetSha256, at, input,
+      scanned, truncated, records, queryMeasurement, ...(subject && { coverageRecords }),
+      ...(coordinatorBuild && { coordinatorBuild }),
+      ...(subject?.consumer && { includeConsumerCoverage: true }),
+      ...(subject?.certificateCoverage && { includeTlsCertificateCoverage: true, tlsCertificateRoles: subject.certificateRoles }) };
+    return { revision: anchor?.graph.revision ?? hash({ targetSha256, at, input }), ...(key && { subject: key }),
+      scanned, truncated, queryMeasurement, workflows: records.map(({ graph, result }) => ({
+      ...result, name: graph.name, nodes: graph.nodes, edges: graph.edges, revision: graph.revision,
+    })), ...(subject && { coverageWorkflows }), ...(coverageProtocol && { coverageProtocol }),
+    ...(subject?.certificateRoles && { tlsCertificateRoles: subject.certificateRoles }),
+    ...(retirementControls.length && { retirementControls }),
+    ...(federation.length && { federation }),
+    evidence: seal(payload, scope.privateKey) };
+  }
 }
 
 function verifyTlsCertificateRoles(payload, subject, records) {
@@ -1268,14 +1309,22 @@ export function verifyTargetGraphImpact(payload, scope) {
   assert.equal(payload.targetSha256, scope.selected.targetSha256);
   assert.equal(payload.input.scope, 'target');
   assert.equal(payload.input.direction, 'consumers');
-  assert.ok(Array.isArray(payload.records) && payload.records.length >= 1);
+  const key = Object.hasOwn(payload.input, 'tlsServerKeySha256') ? serverKeyQuerySubject(payload.input) : null;
+  assert.ok(Array.isArray(payload.records) && (key || payload.records.length >= 1));
   const coverageRecords = Object.hasOwn(payload, 'coverageRecords') ? payload.coverageRecords : [];
   assert.ok(Array.isArray(coverageRecords));
   const included = [...payload.records, ...coverageRecords];
   assert.ok(included.length <= targetLimits.included && included.reduce((sum, record) => sum + record.graph.edges.length, 0) <= targetLimits.edges);
   assert.ok(Number.isSafeInteger(payload.scanned) && payload.scanned >= included.length && payload.scanned <= targetLimits.scanned);
   assert.equal(typeof payload.truncated, 'boolean');
-  assert.deepEqual(payload.records[0].input, payload.input);
+  if (key) {
+    assert.ok(validTime(payload.at), 'Invalid key query capture time');
+    assert.ok(payload.truncated || included.length === payload.scanned, 'Exact key query omitted a scanned workflow');
+    assert.ok(!Object.hasOwn(payload, 'includeTlsCertificateCoverage') && !Object.hasOwn(payload, 'tlsCertificateRoles'),
+      'Exact key queries use HTTPS server key coverage');
+  } else {
+    assert.deepEqual(payload.records[0].input, payload.input);
+  }
   const workflows = new Set();
   const workflowDependencies = [];
   const observedAlternatives = [];
@@ -1285,9 +1334,9 @@ export function verifyTargetGraphImpact(payload, scope) {
   const coverageWorkflows = [];
   const retirementControls = [];
   const federation = [];
-  const baseCoverage = Object.hasOwn(payload, 'coverageRecords') ? targetCoverageSubject(payload.records[0].result.subject,
+  const baseCoverage = !key && Object.hasOwn(payload, 'coverageRecords') ? targetCoverageSubject(payload.records[0].result.subject,
     payload.records[0].graph, payload.includeConsumerCoverage === true, payload.includeTlsCertificateCoverage === true) : null;
-  const subject = withTlsServerKey(verifyTlsCertificateRoles(payload, baseCoverage, payload.records), payload.records);
+  const subject = key ?? withTlsServerKey(verifyTlsCertificateRoles(payload, baseCoverage, payload.records), payload.records);
   const coverageProtocol = coverageProtocols[subject?.purpose];
   if (Object.hasOwn(payload, 'includeConsumerCoverage')) assert.ok(payload.includeConsumerCoverage === true && subject?.consumer,
     'Consumer coverage requires a supported trust material query');
@@ -1310,8 +1359,9 @@ export function verifyTargetGraphImpact(payload, scope) {
     return gaps.length;
   }
   for (const item of payload.records) {
-    assert.deepEqual(item.input, { ...payload.input, revision: item.graph.revision });
+    assert.deepEqual(item.input, targetWorkflowInput(payload.input, item.graph, key));
     const valid = verifyRecord(item);
+    if (key) assert.ok(serverKeyQueryMatch(item.graph, key), 'Matched workflow lacks the requested HTTPS server key dependency');
     if (valid.workflowDependency) workflowDependencies.push(valid.workflowDependency);
     if (valid.retirementControls) retirementControls.push(...valid.retirementControls);
     if (valid.federation) federation.push(...valid.federation);
@@ -1324,11 +1374,17 @@ export function verifyTargetGraphImpact(payload, scope) {
   for (const item of coverageRecords) {
     assert.deepEqual(item.input, { revision: item.graph.revision, subject: item.graph.root, direction: 'dependencies', action: payload.input.action });
     verifyRecord(item);
-    assert.ok(!item.graph.nodes.some(node => node.id === payload.input.subject) && recordCoverage(item.graph),
-      'Coverage-only workflow must have an unresolved observation and no matching dependency node');
+    const gaps = recordCoverage(item.graph);
+    if (key) {
+      assert.ok(!serverKeyQueryMatch(item.graph, key), 'An HTTPS server key dependency was classified as a nonmatch');
+    } else {
+      assert.ok(!item.graph.nodes.some(node => node.id === payload.input.subject) && gaps,
+        'Coverage-only workflow must have an unresolved observation and no matching dependency node');
+    }
   }
   verifyQueryMeasurement(payload.queryMeasurement, included.map(record => record.graph), payload.scanned);
   return { kind: payload.kind, scanned: payload.scanned, matched: payload.records.length, affectedWorkflows: workflowDependencies.length,
+    ...(key && { subject: key }),
     ...(ownershipGaps.length && { ownershipGaps }),
     workflowDependencies, observedAlternatives,
     ...(tlsGaps.length && { tlsAlgorithmGaps: tlsGaps }),
@@ -2107,7 +2163,7 @@ export function verifyGraphImpact(payload, scope) {
 }
 
 export function traverseGraph(graph, input) {
-  assert.ok(['consumers', 'dependencies'].includes(input.direction) && ['rotate', 'revoke', 'change-policy'].includes(input.action), 'Choose an impact direction and action');
+  assert.ok(['consumers', 'dependencies'].includes(input.direction) && impactActions.includes(input.action), 'Choose an impact direction and action');
   assert.match(input.subject, sha256);
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   assert.ok(nodes.has(input.subject), 'Choose a current graph subject');
