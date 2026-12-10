@@ -374,6 +374,7 @@ export function openPilotEnrollment(document, scope) {
     ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
     ...(Object.hasOwn(payload, 'requireCoordinatorBuildContinuity') ? ['requireCoordinatorBuildContinuity'] : []),
     ...(Object.hasOwn(payload, 'requireImpactObserverContinuity') ? ['requireImpactObserverContinuity'] : []),
+    ...(Object.hasOwn(payload, 'requireRecoveryCertificateContinuity') ? ['requireRecoveryCertificateContinuity'] : []),
     ...(Object.hasOwn(payload, 'requireCurrentOwnership') ? ['requireCurrentOwnership'] : []),
     ...(Object.hasOwn(payload, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
     ...(Object.hasOwn(payload, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : []),
@@ -401,6 +402,8 @@ export function openPilotEnrollment(document, scope) {
     assert.match(payload.webhookRuntimeSource, identifier, 'Name the approved webhook runtime source');
     assert.equal(payload.requireOrderReceiptWindow, true, 'Pilot webhook runtime requires the approved order receipt window');
   }
+  if (Object.hasOwn(payload, 'requireRecoveryCertificateContinuity')) assert.equal(payload.requireRecoveryCertificateContinuity, true,
+    'Recovery certificate continuity must be required when specified');
   if (Object.hasOwn(payload, 'requireImpactObserverContinuity')) assert.equal(payload.requireImpactObserverContinuity, true,
     'Impact observer continuity must be required when specified');
   if (Object.hasOwn(payload, 'requireCoordinatorBuildContinuity')) assert.equal(payload.requireCoordinatorBuildContinuity, true,
@@ -494,6 +497,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
     ...(Object.hasOwn(plan, 'requireCoordinatorBuildContinuity') ? ['requireCoordinatorBuildContinuity'] : []),
     ...(Object.hasOwn(plan, 'requireImpactObserverContinuity') ? ['requireImpactObserverContinuity'] : []),
+    ...(Object.hasOwn(plan, 'requireRecoveryCertificateContinuity') ? ['requireRecoveryCertificateContinuity'] : []),
     ...(Object.hasOwn(plan, 'requireCurrentOwnership') ? ['requireCurrentOwnership'] : []),
     ...(Object.hasOwn(plan, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
     ...(Object.hasOwn(plan, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : []),
@@ -503,6 +507,8 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'requireOrderReceiptWindow') ? ['requireOrderReceiptWindow'] : []),
     ...(Object.hasOwn(plan, 'webhookRuntimeSource') ? ['webhookRuntimeSource'] : []),
     ...(Object.hasOwn(plan, 'replacesBaselineSha256') ? ['replacesBaselineSha256'] : [])]);
+  if (Object.hasOwn(plan, 'requireRecoveryCertificateContinuity')) assert.equal(plan.requireRecoveryCertificateContinuity, true,
+    'Recovery certificate continuity must be required when specified');
   if (Object.hasOwn(plan, 'requireImpactObserverContinuity')) assert.equal(plan.requireImpactObserverContinuity, true,
     'Impact observer continuity must be required when specified');
   if (Object.hasOwn(plan, 'requireCoordinatorBuildContinuity')) assert.equal(plan.requireCoordinatorBuildContinuity, true,
@@ -525,7 +531,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
   const document = seal({ ...plan, ...(plan.evidenceClass === 'live-customer' && {
     requireCurrentOwnership: true, requireReviewedPaths: true, requireDiscoveryCheckpoints: true, requireOrderReceiptWindow: true,
     requireRoutingPreflight: true, requireNoticeSequence: true, requireIncidentWindowCheckpoints: true, requireCoordinatorBuildContinuity: true,
-    requireImpactObserverContinuity: true,
+    requireImpactObserverContinuity: true, requireRecoveryCertificateContinuity: true,
   }),
     schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
   openPilotEnrollment(document, scope);
@@ -593,7 +599,7 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
   const { approver, approvedAt, approvedOrder, authorizationSha256, coordinatorBuild, destinations, evidenceClass, enrollment,
     responseOperators, workflowOwner, requireCurrentOwnership, requireReviewedPaths, requireDiscoveryCheckpoints,
     requireNoticeSequence, requireRoutingPreflight, requireOrderReceiptWindow, requireIncidentWindowCheckpoints,
-    requireCoordinatorBuildContinuity, webhookRuntimeSource, replacesBaselineSha256 } = approval;
+    requireCoordinatorBuildContinuity, requireRecoveryCertificateContinuity, webhookRuntimeSource, replacesBaselineSha256 } = approval;
   return { enrollmentVerified: true, evidenceClass, environment: scope.selected.environment, enrollment, workflowOwner,
     approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview,
     ...(destinations && { approvedDestinations: destinations }), ...(approvedOrder && { approvedOrder }),
@@ -603,6 +609,7 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
     ...(requireRoutingPreflight && { requireRoutingPreflight }), ...(requireOrderReceiptWindow && { requireOrderReceiptWindow }),
     ...(requireIncidentWindowCheckpoints && { requireIncidentWindowCheckpoints }),
     ...(requireCoordinatorBuildContinuity && { requireCoordinatorBuildContinuity }),
+    ...(requireRecoveryCertificateContinuity && { requireRecoveryCertificateContinuity }),
     ...(webhookRuntimeSource && { webhookRuntimeSource }),
     ...(coordinatorBuild && { coordinatorBuild }), ...(replacesBaselineSha256 && { replacesBaselineSha256 }) };
 }
@@ -845,6 +852,22 @@ export function verifyPilotBaselineIncidentWindow(document, baseline, scope, { b
   return { at: window.at, from, to, signedCheckpoints: true, includesEarlierSessions: true, evidenceSha256: hash(document) };
 }
 
+export function pilotRecoveryCertificate(check) {
+  const reference = { path: check.path.id, observer: check.vantage ?? null, supportGroup: check.supportGroup,
+    operationSha256: check.operationSha256 };
+  if (check.trust !== 'accepted' || !check.evidence || !sha256.test(check.identitySha256 ?? '')) {
+    return { ...reference, status: 'unknown' };
+  }
+  return { ...reference, status: 'observed', certificateSha256: check.identitySha256,
+    probeSha256: hash(check.evidence), observedAt: check.observedAt, receivedAt: check.probeReceivedAt ?? null };
+}
+
+export function assertPilotRecoveryCertificate(recovery, certificateSha256) {
+  assert.equal(recovery.status, 'observed', 'Impact qualification requires the certificate on the signed recovery probe for the acknowledged order');
+  assert.equal(certificateSha256, recovery.certificateSha256,
+    'Post-recovery CBOM certificate differs from the signed recovery probe for the acknowledged order');
+}
+
 export function reconcilePilotImpactObservers(graph, health, enrollment) {
   const receipts = graph.workflowEvidenceReceiptTimes;
   assert.ok(health.probeReceiptCutoff === true && receipts,
@@ -919,6 +942,7 @@ export function verifyPilotReview(plan, {
   const requireDiscoveryCheckpoints = approval?.requireDiscoveryCheckpoints;
   const requireCoordinatorBuildContinuity = approval?.requireCoordinatorBuildContinuity;
   const requireImpactObserverContinuity = approval?.requireImpactObserverContinuity;
+  const requireRecoveryCertificateContinuity = approval?.requireRecoveryCertificateContinuity;
   if (live) {
     assertLivePilotInputs(approval, authorization, connectorReview);
     assertConnectorReadiness(connectorReview);
@@ -1041,6 +1065,7 @@ export function verifyPilotReview(plan, {
   assert.ok(affectedPartner, 'The partner observer is missing from the incident recovery scope');
 
   const recovered = pilotPathCheck(finalCheck, paths.partner);
+  const recoveryCertificate = requireRecoveryCertificateContinuity && pilotRecoveryCertificate(recovered);
   assert.equal(partial.supportGroup, enrollment.supportGroup);
   assert.equal(recovered.supportGroup, enrollment.supportGroup);
   assert.equal(partial.trust, 'accepted');
@@ -1167,6 +1192,8 @@ export function verifyPilotReview(plan, {
     cbomCoverage = Object.hasOwn(cbomEvidence, 'kind') ? verifyWorkflowCbomEvidence(cbomEvidence, scope, now) :
       verifyCbomCoverage(cbomEvidence.inventory, cbomEvidence.health, scope, now);
     if (live) assert.ok(cbomCoverage.workflowScoped, 'Live pilot review requires a workflow-scoped CBOM');
+    if (recoveryCertificate) assert.ok(cbomCoverage.workflowScoped && cbomCoverage.workflowHealthBound,
+      'Recovery certificate comparison requires a signed CBOM bound to post-recovery workflow health');
     verifyExportBuild('cbom', openSignedEnvelope(cbomEvidence.inventory, 'trust-cbom', [scope.coordinator]).payload);
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
@@ -1180,6 +1207,10 @@ export function verifyPilotReview(plan, {
     verifyPilotPathScopeContinuity(initial, health);
     postRecoveryControl = verifyControlCheckpoint({ snapshot: health, at: health.at, checkpoint: 'post-recovery-cbom' });
     partnerHealthCheck = pilotPathCheck(health, paths.partner);
+    if (recoveryCertificate) {
+      const partner = cbomCoverage.pairs.find(pair => pair.path === paths.partner.path && pair.observer === paths.partner.observer);
+      assertPilotRecoveryCertificate(recoveryCertificate, partner?.certificateSha256);
+    }
     const internal = pilotPathCheck(health, paths.internal);
     assert.equal(internal.evidence ? hash(internal.evidence) : undefined, internalObserverGap.graphProbeSha256,
       'Post-recovery health and the graph use different internal observer evidence');
@@ -1251,7 +1282,7 @@ export function verifyPilotReview(plan, {
     }
     const observers = requireImpactObserverContinuity && reconcilePilotImpactObservers(impactGraph, postRecoveryHealth, enrollment);
     certificateImpact = { at: impactGraph.at, graphRevision: impactGraph.revision, path: paths.partner.path,
-      ...(observers && { observers }),
+      ...(observers && { observers }), ...(recoveryCertificate && { recoveryCertificateVerified: true }),
       observer: paths.partner.observer, certificateSha256: result.subject.ref, action: input.action,
       probeSha256: partnerProbe.reference, ...(probeReceivedAt !== undefined && { probeReceivedAt }),
       ...(impactRoute.discovery && { discovery: impactRoute.discovery }),
@@ -1358,6 +1389,7 @@ export function verifyPilotReview(plan, {
       transport: { observedAt: partial.observedAt, probeSha256: hash(partial.evidence) },
       verifier: { observedAt: accepted.observedAt, decisionSha256: hash(accepted.evidence) }, acknowledgment: 'missing' },
     orderAcknowledgedAt: recovered.outcome.observedAt, orderAcknowledgmentSha256: hash(recovered.outcome.evidence),
+    ...(recoveryCertificate && { recoveryCertificate }),
     recoveryVerifiedAt: closure.at, manualDependencyRecorded: Boolean(manual),
     ...(hasProbeTiming && { probeTimingVerified }),
     internalObserverGap,

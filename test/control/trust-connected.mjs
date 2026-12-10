@@ -1841,13 +1841,14 @@ try {
   assert.equal(liveApproval.requireIncidentWindowCheckpoints, true);
   assert.equal(liveApproval.requireCoordinatorBuildContinuity, true);
   assert.equal(liveApproval.requireImpactObserverContinuity, true);
+  assert.equal(liveApproval.requireRecoveryCertificateContinuity, true);
   const liveBaseline = await capturePilot('baseline', { ...routingInput, enrollment: liveEnrollment }, verifying, { requireLive: true });
   assert.ok(liveBaseline.baselineRouting, 'A new live approval must collect the signed route check without any routing flag in the draft');
   assert.ok(liveBaseline.baselineIncidentWindow, 'A new live approval must collect the baseline incident window');
   const { payload: liveRouteCheck } = openSignedEnvelope(liveBaseline.baselineRouting, 'trust-pilot-routing-preflight', [verifying.coordinator]);
   assert.equal(liveRouteCheck.approvalSha256, hash(liveEnrollment));
   for (const field of ['requireRoutingPreflight', 'requireNoticeSequence', 'requireIncidentWindowCheckpoints',
-    'requireCoordinatorBuildContinuity', 'requireImpactObserverContinuity']) {
+    'requireCoordinatorBuildContinuity', 'requireImpactObserverContinuity', 'requireRecoveryCertificateContinuity']) {
     assert.throws(() => approvePilotEnrollment({ ...livePlan, [field]: false }, approver.privateKey, verifying),
       /must be required when specified/);
   }
@@ -2304,6 +2305,20 @@ try {
   const cbomEvidenceAction = 'cbom?' + new URLSearchParams({ format: 'evidence', workflow: partnerWorkflowId });
   const inventoryPacket = await read(reviewerAccess, cbomRoute + cbomEvidenceAction);
   const { inventory: signedCbom, health: missingObserver } = inventoryPacket;
+  const coverage = verifyWorkflowCbomEvidence(inventoryPacket, verifying);
+  const affectedCertificate = coverage.pairs.find(pair => pair.path === partnerPath.id).certificateSha256;
+  const partnerConsumerImpact = await until('signed consumer query for the current graph', async () => {
+    const graphForConsumers = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
+    const certificateNode = graphForConsumers.nodes.find(node => node.kind === 'certificate' && node.ref === affectedCertificate);
+    assert.ok(certificateNode);
+    const consumerResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
+      revision: graphForConsumers.revision, subject: certificateNode.id, direction: 'consumers', action: 'rotate',
+    });
+    const reply = await consumerResponse.json();
+    if (consumerResponse.status === 409 && reply.error === 'The graph changed; reload the current revision') return null;
+    assert.equal(consumerResponse.status, 200, reply.error);
+    return reply.evidence;
+  });
   // Collect the comparison exports while they can still use the observations in this signed health checkpoint.
   const unboundCbom = await read(reviewerAccess, cbomRoute + scopedCbomAction);
   const targetCbom = await read(reviewerAccess, cbomRoute + 'cbom?format=signed');
@@ -3115,7 +3130,6 @@ try {
   assert.ok(verifiedCbom.tlsUnknown > 0);
   const { payload: portableInventory } = openSignedEnvelope(signedCbom, 'trust-cbom', [verifying.coordinator]);
   assert.doesNotMatch(JSON.stringify(portableInventory.bom), /internal-order-observer|partner on-call|localhost/);
-  const coverage = verifyWorkflowCbomEvidence(inventoryPacket, verifying);
   assert.equal(coverage.workflowScoped, true);
   assert.equal(coverage.workflowHealthBound, true);
   assert.equal(coverage.at, coverage.healthAt);
@@ -3194,19 +3208,6 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, {
     ...pilotSnapshots, cbomEvidence: { inventory: baselineCbom, health: baselineHealth },
   }, verifying), /requires signed workflow health captured at or after recovery/);
-  const affectedCertificate = coverage.pairs.find(pair => pair.path === partnerPath.id).certificateSha256;
-  const partnerConsumerImpact = await until('signed consumer query for the current graph', async () => {
-    const graphForConsumers = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
-    const certificateNode = graphForConsumers.nodes.find(node => node.kind === 'certificate' && node.ref === affectedCertificate);
-    assert.ok(certificateNode);
-    const consumerResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
-      revision: graphForConsumers.revision, subject: certificateNode.id, direction: 'consumers', action: 'rotate',
-    });
-    const reply = await consumerResponse.json();
-    if (consumerResponse.status === 409 && reply.error === 'The graph changed; reload the current revision') return null;
-    assert.equal(consumerResponse.status, 200, reply.error);
-    return reply.evidence;
-  });
   const impactFile = files('pilot-consumer-impact.json', partnerConsumerImpact);
   const reviewWithImpact = JSON.parse(execFileSync(process.execPath,
     [...cbomReviewArgs, '--consumer-impact', impactFile], { encoding: 'utf8' }));
@@ -3491,12 +3492,45 @@ try {
   assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, consumerImpact: cappedImpact } }, verifying),
     /complete reverse certificate impact query/);
   const reviewReverseImpact = consumerImpact => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, consumerImpact } }, verifying);
-  const impactEnrollment = approvePilotEnrollment({ ...pilotPlan, requireImpactObserverContinuity: true },
+  const impactEnrollment = approvePilotEnrollment({ ...pilotPlan, requireImpactObserverContinuity: true, requireRecoveryCertificateContinuity: true },
     approver.privateKey, verifying, Date.parse(approvedAt));
   const impactBundle = { ...bundle, enrollment: impactEnrollment };
   const reconcileReverseImpact = consumerImpact =>
     verifyPilotReviewBundle({ ...impactBundle, evidence: { ...impactBundle.evidence, consumerImpact } }, verifying);
-  const reconciled = reconcileReverseImpact(partnerConsumerImpact).certificateImpact.observers;
+  const boundImpact = reconcileReverseImpact(partnerConsumerImpact);
+  const reconciled = boundImpact.certificateImpact.observers;
+  assert.equal(boundImpact.certificateImpact.recoveryCertificateVerified, true);
+  assert.equal(boundImpact.recoveryCertificate.status, 'observed');
+  assert.equal(boundImpact.recoveryCertificate.certificateSha256, affectedCertificate);
+  assert.equal(boundImpact.recoveryCertificate.operationSha256, approvedOrder.operationSha256);
+  const { payload: alternateRecovery } = openSignedEnvelope(impactBundle.evidence.recovery, 'trust-incident', [verifying.coordinator]);
+  const closureCheck = alternateRecovery.checks.at(-1);
+  const alternateProbe = observation(closureCheck, partnerPath);
+  const { payload: originalRecoveryProbe } = openSignedEnvelope(alternateProbe.evidence, 'workflow-check', verifying.trust.evidenceKeys);
+  assert.equal(boundImpact.recoveryCertificate.probeSha256, hash(alternateProbe.evidence));
+  alternateProbe.identitySha256 = hash('certificate used before the inventory observation');
+  alternateProbe.evidence = seal({ ...originalRecoveryProbe, identitySha256: alternateProbe.identitySha256 }, observer.privateKey);
+  const recoveryWithDifferentCertificate = seal(alternateRecovery, coordinator.privateKey);
+  assert.equal(verifyTrustExport(recoveryWithDifferentCertificate, 'trust-incident', verifying).recoveryVerified, true);
+  const { payload: alternateWindow } = openSignedEnvelope(impactBundle.evidence.incidentWindow, 'workflow-incident-window', [verifying.coordinator]);
+  alternateWindow.incidents[0].closingCheckpointSha256 = hash({ event: alternateRecovery.events.at(-1), check: closureCheck });
+  const driftBundle = { ...impactBundle, evidence: { ...impactBundle.evidence, recovery: recoveryWithDifferentCertificate,
+    incidentWindow: seal(alternateWindow, coordinator.privateKey) } };
+  const driftCheckpoint = { ...driftBundle.evidence };
+  delete driftCheckpoint.cbomEvidence;
+  delete driftCheckpoint.consumerImpact;
+  const recoveredDespiteDrift = verifyPilotReview(impactEnrollment, { ...driftCheckpoint, authorization, preflights: pilotPreflights }, verifying);
+  assert.equal(recoveredDespiteDrift.orderAcknowledgmentSha256, boundImpact.orderAcknowledgmentSha256);
+  assert.equal(recoveredDespiteDrift.recoveryCertificate.certificateSha256, alternateProbe.identitySha256);
+  assert.throws(() => verifyPilotReviewBundle(driftBundle, verifying), /CBOM certificate differs from the signed recovery probe/);
+  await assert.rejects(capturePilot('complete', { ...captureInput, enrollment: impactEnrollment }, verifying, {
+    prior: { ...pendingCapture, enrollmentSha256: hash(impactEnrollment) },
+    fetcher: async url => {
+      if (url.pathname.endsWith('/incident-export')) return Response.json(recoveryWithDifferentCertificate);
+      if (url.pathname.endsWith('/cbom')) return Response.json(driftBundle.evidence.cbomEvidence);
+      assert.fail('Certificate drift must hold capture before a reverse query');
+    },
+  }), /CBOM certificate differs from the signed recovery probe/);
   assert.deepEqual(Object.keys(reconciled).sort(), ['control', 'ingress', 'internal', 'partner']);
   assert.equal(reconciled.internal.status, 'unknown');
   assert.equal(reconciled.internal.reason, 'probe-stale');
@@ -3570,8 +3604,11 @@ try {
   });
   assert.notEqual(reviewReverseImpact(laterProbe(observer.privateKey)).certificateImpact.probeSha256, hash(partnerHealthProbe));
   assert.notEqual(reconcileReverseImpact(laterProbe(observer.privateKey)).certificateImpact.observers.partner.probeSha256, hash(partnerHealthProbe));
-  if (process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE) writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE,
-    'impact-observer-continuity-bundle.json'), JSON.stringify(impactBundle) + '\n');
+  if (process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE) {
+    const evidenceDirectory = process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE;
+    writeFileSync(join(evidenceDirectory, 'impact-observer-continuity-bundle.json'), JSON.stringify(impactBundle) + '\n');
+    writeFileSync(join(evidenceDirectory, 'recovery-certificate-drift-bundle.json'), JSON.stringify(driftBundle) + '\n');
+  }
   const coincidentProbe = reviewReverseImpact(laterProbe(observer.privateKey, true)).certificateImpact;
   assert.notEqual(coincidentProbe.probeSha256, hash(partnerHealthProbe));
   assert.equal(coincidentProbe.probeReceivedAt, openHealth(missingObserver).at);

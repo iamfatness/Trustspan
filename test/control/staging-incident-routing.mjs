@@ -11,7 +11,8 @@ import { assertPilotIncidentResponse, verifyIncidentMetrics, verifyRetainedIncid
 import { incidentBackupRouteId, notificationHealthKind } from '../../src/trust-notification-status.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyIncidentWindowCheckpoints } from '../../src/trust-incident-window.mjs';
-import { reconcilePilotImpactObservers, verifyPilotBaselineIncidentWindow } from '../../src/trust-pilot-review.mjs';
+import { assertPilotRecoveryCertificate, pilotPathCheck, pilotRecoveryCertificate, reconcilePilotImpactObservers,
+  verifyPilotBaselineIncidentWindow } from '../../src/trust-pilot-review.mjs';
 import { assertCoordinatorBuildContinuity } from '../../src/coordinator-build.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
 
@@ -371,12 +372,17 @@ function verify(packet, sourceRevision, flag) {
       const [pair] = reviewed.pairs;
       assert.ok(input.direction === 'consumers' && impact.rootAffected && !impact.truncated && result.subject.kind === 'certificate');
       assert.equal(result.subject.ref, pair.certificateSha256);
+      const { payload: incident } = openSignedEnvelope(packet.ownershipChange.incident, 'trust-incident', [scope.coordinator]);
+      const recovered = pilotPathCheck(incident.checks.at(-1), { path: pair.path, observer: pair.observer });
+      const recoveryCertificate = pilotRecoveryCertificate(recovered);
+      assert.equal(recoveryCertificate.operationSha256, ownershipChange.operation);
+      assertPilotRecoveryCertificate(recoveryCertificate, pair.certificateSha256);
       for (const field of ['workflow', 'version', 'policy']) assert.equal(graph[field], health[field]);
       assert.equal(graph.monitoringSince, health.since);
       assert.ok(health.at <= graph.at && Date.parse(graph.at) < Date.parse(health.at) + health.maxAgeSeconds * 1000);
       const observers = reconcilePilotImpactObservers(graph, health, { paths: { checkout: { path: pair.path, observer: pair.observer } } });
       assert.equal(observers.checkout.status, 'observed');
-      certificateImpact = { at: graph.at, observers, evidenceSha256: hash(packet.certificateImpact) };
+      certificateImpact = { at: graph.at, observers, recoveryCertificate, evidenceSha256: hash(packet.certificateImpact) };
     }
   }
   let notificationHealth;
