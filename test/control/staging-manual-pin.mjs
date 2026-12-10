@@ -12,6 +12,7 @@ import { accessSessionKind } from '../../src/release-identity.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { gitCommit, hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { cbomReference } from '../../src/trust-cbom.mjs';
+import { importCbomDeclarations } from '../../src/trust-cbom-import.mjs';
 import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { collectRuntimeConsumer, processConsumerResponder } from '../../src/trust-consumer-collector.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
@@ -29,12 +30,12 @@ const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
 const keyDigest = peer => digest(peer.publicKey.export({ type: 'spki', format: 'der' }));
 
 function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuilds, requireCurrentReview, requireFirstUse, publicKeyPin,
-  requireKeyImpact, requireKeyInventory }) {
+  requireKeyImpact, requireKeyInventory, requireCbomImport }) {
   const names = ['waiting', 'earlyProbe', 'differentLeaf', ...(publicKeyPin ? ['unknownPublicKey'] : []), 'recovered'];
   const peerDigest = check => publicKeyPin ? check.transport?.publicKeySha256 : check.identitySha256;
   requireShape(packet, ['verification', 'session', 'plan', 'before', 'beforeImpact', ...names,
     ...(Object.hasOwn(packet, 'currentReviews') ? ['currentReviews'] : []), ...(Object.hasOwn(packet, 'keyImpacts') ? ['keyImpacts'] : []),
-    ...(Object.hasOwn(packet, 'keyInventories') ? ['keyInventories'] : [])]);
+    ...(Object.hasOwn(packet, 'keyInventories') ? ['keyInventories'] : []), ...(Object.hasOwn(packet, 'cbomImport') ? ['cbomImport'] : [])]);
   if (requireCurrentReview) assert.ok(packet.currentReviews, 'Current consumer and workflow checkpoints are required');
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
@@ -81,6 +82,7 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
     }
   }
   if (requireKeyInventory) assert.ok(packet.keyInventories, 'Signed HTTPS server key inventory checkpoints are required');
+  if (requireCbomImport) assert.ok(packet.cbomImport && packet.keyInventories, 'Signed CycloneDX import checkpoints are required');
   if (packet.keyInventories) {
     assert.ok(publicKeyPin, 'Use the public-key pin scenario to verify server key inventory');
     requireShape(packet.keyInventories, names.slice(1));
@@ -100,6 +102,15 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
       assert.equal(pair.certificateSha256, check.identitySha256);
       assert.equal(pair.probeReceipt.probeSha256, hash(check.evidence));
       assert.equal(pair.supportGroup, 'checkout-support');
+      if (packet.cbomImport) {
+        const declarations = importCbomDeclarations([packet.cbomImport], new Set([pair.path]));
+        const health = openSignedEnvelope(bundle.health, 'workflow-health', [scope.coordinator]).payload;
+        assert.deepEqual(health.cbomDeclarations, declarations);
+        const [declared] = pair.cbomDeclarations;
+        assert.equal(declared.bomSha256, hash(packet.cbomImport.bom));
+        assert.equal(declared.references.length, 2);
+        assert.ok(!declared.references.includes(pair.tlsServerKeyRef));
+      }
     }
   }
   assert.deepEqual(cases.map(item => item.review.consumerReadiness), names.map(name => name === 'recovered' ? 'verified' : 'held'));
@@ -187,6 +198,7 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
     ...(publicKeyPin ? { rejectedDifferentPublicKey: true, heldWithoutPeerKey: true, acceptedReissuedLeaf: true } : { rejectedDifferentLeaf: true }),
     ...(packet.keyImpacts && { signedKeyImpactCheckpoints: Object.keys(packet.keyImpacts).length }),
     ...(packet.keyInventories && { signedKeyInventoryCheckpoints: Object.keys(packet.keyInventories).length }),
+    ...(packet.cbomImport && { scopedCbomImportVerified: true }),
     ...(probeReceiptVerified && { probeReceiptVerified }),
     ...(checkpointBuildsVerified && { checkpointBuildsVerified }),
     ...(packet.currentReviews && { currentConsumerReviewsVerified: true }),
@@ -240,13 +252,26 @@ async function capture(state, publicKeyPin) {
     const session = await api('reviewer', '/session/evidence?target=' + target);
     const { snapshotHash } = await api('reviewer', '/trust-workflows/' + target);
     const consumer = 'manual-checkout-pin';
-    const enrollment = await api('operator', base + '/confirm', { snapshot: snapshotHash, requiredPaths: [path],
+    const cbomImport = publicKeyPin ? { path, componentRefs: ['previous-leaf', 'replacement-key'],
+      bom: { bomFormat: 'CycloneDX', specVersion: '1.6', version: 1, components: [
+        { type: 'cryptographic-asset', name: 'Previous X.509 leaf', 'bom-ref': 'previous-leaf',
+          cryptoProperties: { assetType: 'certificate', certificateProperties: { certificateFormat: 'X.509' } },
+          hashes: [{ alg: 'SHA-256', content: new X509Certificate(previous.context.cert).fingerprint256.replaceAll(':', '').toLowerCase() }] },
+        { type: 'cryptographic-asset', name: 'Replacement public key', 'bom-ref': 'replacement-key',
+          cryptoProperties: { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } },
+          hashes: [{ alg: 'SHA-256', content: replacement.digest }] },
+      ] } } : null;
+    const confirmation = { snapshot: snapshotHash, requiredPaths: [path],
       successCriterion: responseBody, maxAgeSeconds: 60, outcomes: { [path]: { ...outcome, signer: evidenceKeyId(ledgerKey) } },
       vantages: { [path]: [{ id: vantage, signer: evidenceKeyId(read('observer-signing.key')),
         endpoint: { ...httpsProbeAuthority(endpoint), requestTargetSha256: digest(endpoint.pathname) } }] },
       consumers: [{ id: consumer, path, vantage, store: publicKeyPin ? 'public-key-pin' : 'certificate-pin', refresh: 'manual', declaredDigest: previous.digest,
         issuer: evidenceKeyId(stageKeys.issuer), distribution: evidenceKeyId(stageKeys.delivery), runtime: evidenceKeyId(stageKeys.runtime) }],
-    });
+      ...(cbomImport && { cbomImports: [cbomImport] }),
+    };
+    if (cbomImport) await api('reviewer', base + '/confirm', confirmation, 403);
+    const enrollment = await api('operator', base + '/confirm', confirmation);
+    if (cbomImport) assert.deepEqual(enrollment.cbomDeclarations, importCbomDeclarations([cbomImport], new Set([path])));
     const policy = hash('Installed manual pin policy');
     await api('operator', base + '/monitor', { version: enrollment.version, policy });
     const probeBinding = { targetSha256: scope.selected.targetSha256, workflow, version: enrollment.version, policy, path, lane: 'live', vantage };
@@ -390,7 +415,7 @@ async function capture(state, publicKeyPin) {
     const plan = { schemaVersion: 2, workflow, version: enrollment.version, policy, consumer,
       previousDigest: previous.digest, replacementDigest: replacement.digest, requireCohortOutcomes: true };
     return { verification, session, plan, before, beforeImpact, waiting, earlyProbe, differentLeaf,
-      ...(publicKeyPin && { unknownPublicKey, keyImpacts, keyInventories }), recovered, currentReviews };
+      ...(publicKeyPin && { unknownPublicKey, keyImpacts, keyInventories, cbomImport }), recovered, currentReviews };
   } finally {
     service.closeAllConnections();
     await Promise.all([service, socket].filter(Boolean).map(server => new Promise(resolve => server.close(resolve))));
@@ -400,9 +425,9 @@ async function capture(state, publicKeyPin) {
 const [mode, value, revision, ...flags] = process.argv.slice(2);
 const allowedFlags = ['--public-key-pin', ...(mode === 'verify' ?
   ['--require-reload-receipts', '--require-checkpoint-builds', '--require-current-review', '--require-first-use', '--require-key-impact',
-    '--require-key-inventory'] : [])];
+    '--require-key-inventory', '--require-cbom-import'] : [])];
 assert.ok(['capture', 'verify'].includes(mode) && value && flags.every(flag => allowedFlags.includes(flag)),
-  'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--public-key-pin] [--require-reload-receipts] [--require-checkpoint-builds] [--require-current-review] [--require-first-use] [--require-key-impact] [--require-key-inventory]');
+  'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--public-key-pin] [--require-reload-receipts] [--require-checkpoint-builds] [--require-current-review] [--require-first-use] [--require-key-impact] [--require-key-inventory] [--require-cbom-import]');
 assert.match(revision, gitCommit);
 const publicKeyPin = flags.includes('--public-key-pin');
 console.log(JSON.stringify(mode === 'capture' ? await capture(value, publicKeyPin) : verify(readJSON(value), revision, {
@@ -413,4 +438,5 @@ console.log(JSON.stringify(mode === 'capture' ? await capture(value, publicKeyPi
   requireFirstUse: flags.includes('--require-first-use'),
   requireKeyImpact: flags.includes('--require-key-impact'),
   requireKeyInventory: flags.includes('--require-key-inventory'),
+  requireCbomImport: flags.includes('--require-cbom-import'),
 })));

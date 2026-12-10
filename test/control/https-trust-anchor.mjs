@@ -12,6 +12,7 @@ import { evidenceKeyId, openSignedEnvelope, seal, target } from '../../src/opera
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, requireShape } from '../../src/release-state.mjs';
 import { cbomReference, cbomTlsComponents, cbomTlsServerKey, inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
+import { importCbomDeclarations } from '../../src/trust-cbom-import.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { TrustGraph, signGraphSnapshot } from '../../src/trust-graph.mjs';
 import { approveAlternativeRehearsal, retiredCaControlBinding, verifyAlternativeRehearsal } from '../../src/trust-graph-alternative-review.mjs';
@@ -28,13 +29,14 @@ const fixtureKind = 'https-trust-anchor-fixture';
 const verify = (document, kind, scope) => verifyTrustExport(document, kind, scope);
 const opened = (document, kind, scope) => openSignedEnvelope(document, kind, [scope.coordinator]).payload;
 
-function review({ verification, evidence }, revision, { requireRsaInventory = false, requireServerKey = false } = {}) {
+function review({ verification, evidence }, revision, { requireRsaInventory = false, requireServerKey = false, requireCbomImport = false } = {}) {
   const scope = verificationScope(verification);
   const packet = opened(evidence, fixtureKind, scope);
   requireShape(packet, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'legacyAnchor', 'newAnchor',
     'serverCertificate', 'rotation', 'pending', 'revocation', 'verifiedRevocation', 'retiredLeaf', 'graph', 'impact', 'inventory', 'health',
     'endpoint', 'transition', 'unapprovedControl', 'wrongControlEndpoint', 'wrongControlLeaf',
-    ...(Object.hasOwn(packet, 'rsaInventory') ? ['rsaInventory'] : []), ...(Object.hasOwn(packet, 'untimedKeyInventory') ? ['untimedKeyInventory'] : [])]);
+    ...(Object.hasOwn(packet, 'rsaInventory') ? ['rsaInventory'] : []), ...(Object.hasOwn(packet, 'untimedKeyInventory') ? ['untimedKeyInventory'] : []),
+    ...(Object.hasOwn(packet, 'importedCbom') ? ['importedCbom'] : [])]);
   assert.equal(packet.schemaVersion, 1);
   assert.equal(packet.evidenceClass, 'fixture');
   assert.equal(packet.sourceRevision, revision);
@@ -91,6 +93,20 @@ function review({ verification, evidence }, revision, { requireRsaInventory = fa
   assert.equal(cbom.pairs[0].certificateSha256, serverCertificate);
   assert.equal(cbom.pairs[0].transport.trustAnchorSha256, newAnchor);
   assert.notEqual(newAnchor, serverCertificate);
+  if (requireCbomImport) assert.ok(packet.importedCbom, 'Candidate evidence must include the imported CycloneDX declaration');
+  if (packet.importedCbom) {
+    const { input, impact } = packet.importedCbom;
+    const declarations = importCbomDeclarations([input], new Set([cbom.pairs[0].path]));
+    assert.deepEqual(declarations, opened(health, 'workflow-health', scope).cbomDeclarations);
+    const [imported] = cbom.pairs[0].cbomDeclarations;
+    assert.equal(imported.bomSha256, hash(input.bom));
+    assert.equal(imported.references.length, 2);
+    const importedImpact = verify(impact, 'trust-graph-impact', scope);
+    assert.equal(importedImpact.workflowDependency.confidence, 'potential');
+    const signed = opened(impact, 'trust-graph-impact', scope);
+    assert.ok(signed.graph.edges.find(edge => edge.to === signed.result.subject.id && edge.relation === 'trusts')
+      ?.sources.some(source => source.kind === 'cbom-import' && source.status === 'declared' && source.bomSha256 === imported.bomSha256));
+  }
   if (requireServerKey) assert.ok(packet.untimedKeyInventory, 'Candidate evidence must include the unknown HTTPS server key checkpoint');
   if (packet.untimedKeyInventory) {
     assert.equal(cbom.observedServerKeyPairs, 1);
@@ -219,11 +235,27 @@ async function generate(revision) {
       edges: [{ id: path, from, to, sources: ['configured-entry'] }] }], services: [from, to], unmatched: [] }, start);
     const outcome = { assertion: 'order-acknowledged', source: 'checkout-ledger', provenance: 'application' };
     const vantage = 'order-client';
-    const { version } = trust.confirm(targetId, workflow, 'operator', { snapshot: hash(snapshot), requiredPaths: [path],
+    const input = { path, componentRefs: ['previous-leaf', 'successor-key'],
+      bom: { bomFormat: 'CycloneDX', specVersion: '1.6', version: 1, components: [
+        { type: 'cryptographic-asset', name: 'Previous X.509 certificate', 'bom-ref': 'previous-leaf',
+          cryptoProperties: { assetType: 'certificate', certificateProperties: { certificateFormat: 'X.509' } },
+          hashes: [{ alg: 'SHA-256', content: legacyLeaf.sha256.toUpperCase() }] },
+        { type: 'cryptographic-asset', name: 'Successor public key', 'bom-ref': 'successor-key',
+          cryptoProperties: { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } },
+          hashes: [{ alg: 'SHA-256', content: keyDigest(successorLeaf.cert) }] },
+        { type: 'application', name: 'Unrelated application', 'bom-ref': 'unrelated-app' },
+      ] } };
+    const confirmation = { snapshot: hash(snapshot), requiredPaths: [path],
       successCriterion: 'Accept and acknowledge the fixture order', maxAgeSeconds: 60,
       vantages: { [path]: [{ id: vantage, signer: evidenceKeyId(observer.publicKey), endpoint }] },
       outcomes: { [path]: { ...outcome, signer: evidenceKeyId(application.publicKey) } },
-    }, start);
+    };
+    const confirm = cbomImports => trust.confirm(targetId, workflow, 'operator', { ...confirmation, cbomImports }, start);
+    assert.throws(() => confirm([{ ...input, path: hash('outside the workflow') }]), /outside required workflow paths/);
+    assert.throws(() => confirm([{ ...input, componentRefs: ['unrelated-app'] }]), /Select a cryptographic asset/);
+    const { version, cbomDeclarations } = confirm([input]);
+    assert.equal(cbomDeclarations[0].assets.length, 2);
+    assert.equal(trust.confirm(targetId, workflow, 'operator', confirmation, start).version, version);
     trust.monitor(targetId, workflow, 'operator', { version, policy: manifest.policySha256 }, start);
     const configured = graph.configure(targetId, workflow, 'operator', { version, revision: null,
       sources: [{ id: 'checkout-runtime', kind: 'runtime', signer: evidenceKeyId(source.publicKey), maxAgeSeconds: 60 }],
@@ -398,6 +430,21 @@ async function generate(revision) {
       { workflowHealthSha256: hash(health) }), health, scope), /CBOM probe receipt differs from signed workflow health/);
     assert.equal(liveCheck.transport.publicKeyAlgorithm, 'ec');
     assert.equal(liveCheck.transport.publicKeySha256, keyDigest(successorLeaf.cert));
+    const cbomView = graph.view(targetId, workflow, now);
+    const declaredLeaf = cbomView.nodes.find(item => item.kind === 'certificate' && item.ref === legacyLeaf.sha256);
+    const declarationImpact = graph.report(targetId, workflow, { revision: cbomView.revision, subject: declaredLeaf.id, direction: 'consumers',
+      action: 'revoke' }, now).evidence;
+    const misplacedImport = structuredClone(bom);
+    const importProperty = misplacedImport.services[0].properties.find(item => item.name === 'trustspan:cyclonedx-declaration');
+    const alteredSource = JSON.parse(importProperty.value);
+    alteredSource.bomSha256 = hash('different import source');
+    importProperty.value = JSON.stringify(alteredSource);
+    assert.throws(() => verifyCbomCoverage(signCbom(misplacedImport, scope, mtlsReceipts), health, scope),
+      /CycloneDX imports differ from signed workflow health/);
+    const promotedImport = structuredClone(bom);
+    promotedImport.dependencies.find(item => item.ref === promotedImport.services[0]['bom-ref']).dependsOn.push(alteredSource.references[0]);
+    assert.throws(() => verifyCbomCoverage(signCbom(promotedImport, scope, mtlsReceipts), health, scope),
+      /Imported CycloneDX declarations cannot be runtime dependencies/);
     const badKeyBom = structuredClone(bom);
     const expectedKey = currentCoverage.pairs[0].tlsServerKeyRef;
     const wrongKey = cbomTlsServerKey(scope.selected.targetSha256, endpoint, { publicKeySha256: hash('different HTTPS key') });
@@ -515,10 +562,14 @@ async function generate(revision) {
     const rsa = inventoryCbom(trust, topology, targetId, rsaAt, undefined, [], true, { workflowId: workflow });
     const rsaInventory = { health: rsaHealth, leaf: rsaLeaf.sha256, inventory: signCbom(rsa.bom, scope, rsa.mtlsReceipts, undefined,
       { workflowHealthSha256: hash(rsaHealth) }) };
+    const removed = trust.confirm(targetId, workflow, 'operator', { ...confirmation, cbomImports: [] }, rsaAt + 1);
+    assert.notEqual(removed.version, version);
+    assert.equal(removed.cbomDeclarations, undefined);
     const evidence = seal({ schemaVersion: 1, kind: fixtureKind, evidenceClass: 'fixture', sourceRevision: revision,
       newAnchor: successor.sha256, legacyAnchor: legacy.sha256, serverCertificate: successorLeaf.sha256, retiredLeaf: legacyLeaf.sha256,
       rotation, pending, revocation, verifiedRevocation, graph: caImpact.evidence, impact, health, inventory, endpoint, transition,
-      unapprovedControl, wrongControlEndpoint, wrongControlLeaf, rsaInventory, untimedKeyInventory }, scope.privateKey);
+      unapprovedControl, wrongControlEndpoint, wrongControlLeaf, rsaInventory, untimedKeyInventory,
+      importedCbom: { input, impact: declarationImpact } }, scope.privateKey);
     return { verification, evidence };
   } finally {
     await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
@@ -528,18 +579,20 @@ async function generate(revision) {
 }
 
 const [mode, filename, revision, ...options] = process.argv.slice(2);
-assert.ok(!options.length || mode === '--verify' && options.every(option => ['--require-rsa-inventory', '--require-server-key-inventory'].includes(option)));
+assert.ok(!options.length || mode === '--verify' &&
+  options.every(option => ['--require-rsa-inventory', '--require-server-key-inventory', '--require-cbom-import'].includes(option)));
 if (mode === '--verify') {
   assert.match(revision, /^[a-f0-9]{40}$/);
   review(JSON.parse(readFileSync(filename, 'utf8')), revision, {
     requireRsaInventory: options.includes('--require-rsa-inventory'), requireServerKey: options.includes('--require-server-key-inventory'),
+    requireCbomImport: options.includes('--require-cbom-import'),
   });
 } else {
   assert.ok(mode === undefined || mode === '--generate');
   const sourceRevision = revision ?? '0'.repeat(40);
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
   const packet = await generate(sourceRevision);
-  review(packet, sourceRevision, { requireServerKey: true });
+  review(packet, sourceRevision, { requireServerKey: true, requireCbomImport: true });
   if (filename) writeFileSync(filename, JSON.stringify(packet) + '\n');
 }
 console.log('Verified HTTPS trust anchor, directed client impact, scoped CBOM, same-order recovery, and authenticated CA retirement.');

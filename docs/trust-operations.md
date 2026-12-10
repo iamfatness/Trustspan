@@ -858,6 +858,18 @@ The review checks the TLS classification, cipher suite, server public key, certi
 
 For enrolled HTTPS request targets, the CBOM records the exact server public key as an opaque public-key asset linked to the workflow path and observer. The reference derives from the SHA-256 digest of the leaf's DER SubjectPublicKeyInfo and stays the same when the certificate is reissued with that key. The offline review verifies the dependency against the current accepted probe and its recorded receipt. A probe that omits the key digest can show an observed certificate with Unknown key coverage. A missing receipt time leaves both coverage fields Unknown. A path outside endpoint-bound HTTPS uses its own protocol coverage. [Packaged HTTPS evidence](candidate-package.md#verify-an-alternate-trust-path-offline) · [P0 CBOM acceptance](must-have-features.md#p0--first-partner-order-pilot)
 
+### Import CycloneDX trust declarations for a workflow
+
+An operator with topology editing access can assign selected components from a CycloneDX 1.6 JSON file to a required workflow path. Select X.509 certificates whose SHA-256 identifies the DER certificate or public keys whose SHA-256 identifies the DER SubjectPublicKeyInfo. Confirm the target, workflow and path before submitting.
+
+Add `cbomImports` to the normal workflow confirmation JSON. Each entry carries `path` from `requiredPaths`, the original parsed inventory in `bom`, and the selected `bom-ref` values in `componentRefs`. The request accepts up to eight imports with twenty-four selections each, within the coordinator's 512 KiB request limit. The local check prints the canonical source digest and selected fingerprints for review. Send the reviewed request with the operator credential to `POST /api/v1/trust-workflows/{target}/{workflow}/confirm`.
+
+```sh
+node src/trust-cbom-import.mjs --check workflow-confirmation.json
+```
+
+The signed graph labels the relationships **CycloneDX import** and traces their potential impact to the workflow owner. The scoped CBOM retains the import's source digest and opaque component references as declarations. Offline review matches these to signed workflow health and rejects a declaration linked as runtime use. Fresh runtime observations retain their own evidence and references. Keep the original file and selection for replay against the source digest. Omitting `cbomImports` preserves declarations on retained paths. Supply an empty array to clear them or a fresh list to replace them. A changed declaration creates a new workflow revision. [TO-12 acceptance](trust-observability-spec.md#functional-requirements) · [Packaged rehearsal](candidate-package.md#verify-an-alternate-trust-path-offline)
+
 To replay the SSH review with fixture evidence, download `ssh-workflow.json` or `ssh-host-ca.json` from the `trustspan-ssh-workflow` CI artifact. Export `.recovered.inventory`, `.recovered.report`, and `.verification` into the three input files. Use the `hostRejected`, `userRejected`, or `declared` snapshot where present to compare coverage before recovery.
 
 For enrolled CA bundle consumers, the bound export carries a signed consumer report at the same cutoff. The review checks the declared and observed member fingerprints and the runtime dependency links. A partner declaration stays visible with Unknown runtime membership until its collector reports the bundle in use or loaded. The review lists the affected path and observer when runtime membership is Unknown. Signed membership establishes which CAs a bundle contains. The independent probe and application receipts establish the operation result.
