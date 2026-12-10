@@ -50,7 +50,7 @@ TRUSTSPAN_PKCS11_FIXTURE_EVIDENCE=artifacts/pkcs11-fixture bash test/pkcs11-cont
 node src/pkcs11-fixture-evidence.mjs verify artifacts/pkcs11-fixture "$SOURCE_COMMIT"
 ```
 
-Set `SOURCE_COMMIT` to the full source commit from the authenticated release manifest. The independent package job runs the lab and replays the signer fixture in an isolated network namespace. Look for the `trustspan-installed-interop` artifact. It contains fixture evidence from the exact CLI package. [Lab profiles](profiles.md) · [Software signer replay](pkcs11-signer.md#replay-the-software-fixture) · [Must-have features](must-have-features.md#p1--planned-cryptographic-change)
+Set `SOURCE_COMMIT` to the full source commit from the authenticated release manifest. The independent package job runs the lab, replays the signer fixture, and exercises the reference payment adapter in an isolated network namespace. Look for the `trustspan-installed-interop` artifact. It contains fixture evidence from the exact CLI package. [Lab profiles](profiles.md) · [Software signer replay](pkcs11-signer.md#replay-the-software-fixture) · [Must-have features](must-have-features.md#p1--planned-cryptographic-change)
 
 ## Enterprise operator candidate
 
