@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openSslStack, openSslVerifier } from './openssl.mjs';
 import { command } from './process.mjs';
+import { kemEvidence } from './interop-kem.mjs';
 import { freshnessPolicy, freshnessPolicyPath } from './payment-policy.mjs';
 import { junit, summary, writeEvidence } from './evidence.mjs';
 import { liveCutoverEvidence, paymentFrame, strictGroupEvidence, tlsEvidence } from './tls.mjs';
@@ -16,7 +17,7 @@ const { values: args } = parseArgs({
     'openssl-only': { type: 'boolean' } },
 });
 const fixture = fileURLToPath(new URL('../fixtures/payment.xml', import.meta.url));
-const javaSources = ['Peer.java', 'PaymentPolicy.java', 'PaymentSigner.java', 'Pkcs11PaymentSigner.java'].map(name =>
+const javaSources = ['Peer.java', 'PaymentPolicy.java', 'PaymentSigner.java', 'Pkcs11PaymentSigner.java', 'KemPeer.java'].map(name =>
   fileURLToPath(new URL(`../java/${name}`, import.meta.url)));
 const migrationPolicy = JSON.parse(readFileSync(new URL('../fixtures/migration.json', import.meta.url), 'utf8'));
 
@@ -26,12 +27,16 @@ function javaStack(workspace, material) {
   const compiler = process.env.TRUSTSPAN_JAVAC ?? 'javac';
   const program = process.env.TRUSTSPAN_JAVA ?? 'java';
   command(compiler, ['-cp', jars, '-d', workspace, ...javaSources]);
-  const base = [`-Dtrustspan.freshness.policy=${freshnessPolicyPath}`, '-Dtrustspan.freshness.fixtureClock=true',
-    '-cp', workspace + delimiter + jars, 'Peer'];
+  const classpath = workspace + delimiter + jars;
+  const base = [`-Dtrustspan.freshness.policy=${freshnessPolicyPath}`, '-Dtrustspan.freshness.fixtureClock=true', '-cp', classpath, 'Peer'];
   const java = (args, options) => command(program, [...base, ...args], options);
   return {
     program, base,
     version: java(['version']).stdout.trim(),
+    kem: {
+      encapsulate: (key, output, secret) => command(program, ['-cp', classpath, 'KemPeer', 'encapsulate', key, output, secret]),
+      decapsulate: (key, input, secret) => command(program, ['-cp', classpath, 'KemPeer', 'decapsulate', key, input, secret]),
+    },
     sign(output, credential = material.credentials.current, content = material.payload) {
       java(['sign', content, credential.cert, credential.derKey, output]);
     },
@@ -171,6 +176,7 @@ async function run() {
     });
     return {
       profile: 'trustspan-lab-0.1-draft',
+      evidenceClass: 'fixture',
       scope: java ? 'two-stack' : 'openssl-only',
       message: 'pacs.008.001.08',
       header: 'head.001.001.02',
@@ -181,6 +187,7 @@ async function run() {
         cmsOpenSsl: openssl.version, tlsNodeOpenSsl: process.versions.openssl,
         ...(java && { bouncyCastle: java.version }),
       },
+      kem: kemEvidence(program, workspace, java?.kem),
       cms: { algorithm: 'ML-DSA-65', format: 'detached CMS', cases: cms },
       tls: {
         authentication: 'Lab-pinned RSA-3072 server certificate',

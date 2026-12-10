@@ -11,6 +11,8 @@ import { hash } from '../../src/release-state.mjs';
 import { gateExternalDeployment } from '../../src/trust-certificate-deployment.mjs';
 
 const [imageName = 'trustspan-linux-tls-test:latest', destination] = process.argv.slice(2);
+const sourceRevision = process.env.GITHUB_SHA;
+if (sourceRevision) assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const source = fileURLToPath(new URL('../../src', import.meta.url));
 const output = resolve(destination ?? 'artifacts/external-certificate-staging');
 const workspace = mkdtempSync(join(tmpdir(), 'trustspan-external-'));
@@ -24,10 +26,11 @@ const path = '/orders/ORDER-41';
 const success = '{"id":"ORDER-41","state":"acknowledged"}\n';
 const pending = '{"id":"ORDER-41","state":"pending"}\n';
 
-function docker(args, expected = 0) {
+function docker(args, expected = 0, diagnostic) {
   const result = spawnSync('docker', args, { encoding: 'utf8', timeout: 60_000 });
   if (result.error) throw result.error;
   assert.equal(result.status, expected, result.stderr || result.stdout);
+  if (diagnostic) assert.match(result.stderr, diagnostic);
   return result.stdout.trim();
 }
 
@@ -45,13 +48,13 @@ function identity(id) {
   return { role: { id, publicKey: publicKey.export({ type: 'spki', format: 'pem' }) }, publicKey, directory };
 }
 
-function run(args, { actor, container, status = 0 } = {}) {
+function run(args, { actor, container, status = 0, diagnostic } = {}) {
   const command = ['node', cli, ...args];
   if (actor) command.push('/role/key.pem');
   const invocation = container ? ['exec', container, ...command] : [
     'run', '--rm', '--network', 'none', ...shared, ...(actor ? mount(actor.directory, '/role') : []), image, ...command,
   ];
-  const result = docker(invocation, status);
+  const result = docker(invocation, status, diagnostic);
   return status === 2 ? null : JSON.parse(result);
 }
 
@@ -129,6 +132,7 @@ createServer((req, res) => {
     observers: [east, west].map(actor => ({ ...actor.role, address: ip(listener) })) };
   put('enrollment', enrollment);
   let retainedProposal;
+  let rollbackDenial;
 
   async function exercise(changeId, before, after, { predecessor = null, held = false } = {}) {
     const action = predecessor ? 'rollback' : 'deploy';
@@ -142,6 +146,28 @@ createServer((req, res) => {
     assert.equal(authorized.changeId, changeId);
     assert.deepEqual(bundle('current'), authorized.before);
     assert.equal(digest(onListener('cat /stage/nginx.conf')), authorized.bindingSha256);
+    if (action === 'rollback') {
+      // Test a separate enrollment with the retained leaf prohibited before trying the allowed rollback.
+      const deniedEnrollment = { ...enrollment, revision: enrollment.revision + 1, deniedLeaves: [authorized.after.leafSha256] };
+      const rollbackInput = { proposal, approval, predecessor };
+      put('denied-rollback-enrollment', deniedEnrollment);
+      run(['propose', file('denied-rollback-enrollment'), file('operation')], {
+        actor: operator, status: 2, diagnostic: /destination leaf is prohibited/,
+      });
+      run(['external-authorize', file('denied-rollback-enrollment'), file('input')], {
+        status: 2, diagnostic: /deployment enrollment changed/,
+      });
+      assert.deepEqual(bundle('current'), authorized.before);
+      put('held-receipt', predecessor.receipt);
+      const checks = [[east, eastClient], [west, westClient]].map(([actor, container]) =>
+        run(['probe', file('enrollment'), actor.role.id, '/evidence/ca.pem', file('held-receipt')], { actor, container }));
+      const heldAfterDenial = { ...predecessor, checks, at: new Date().toISOString() };
+      put('held-after-denial', heldAfterDenial);
+      const retained = run(['verify', file('enrollment'), file('held-after-denial')]);
+      assert.equal(retained.status, 'held');
+      assert.ok(retained.configured && retained.served);
+      rollbackDenial = { deniedEnrollment, rollbackInput, heldAfterDenial, candidateLeafSha256: authorized.before.leafSha256 };
+    }
     // The staging pipeline owns the only listener write path and invokes NGINX directly.
     onListener('cd /stage; test "$(readlink current)" = "$1"; ln -s "$2" next; mv -Tf next current; nginx -t -c nginx.conf -p /stage/; nginx -s reload -c nginx.conf -p /stage/', before, after);
     const readback = { changeId, appliedAt: new Date().toISOString(),
@@ -196,10 +222,15 @@ createServer((req, res) => {
   const restored = await exercise('stage-rollback', 'candidate', 'retained', { predecessor: held.report });
   mkdirSync(output, { recursive: true });
   const summary = { evidenceClass: 'owned-staging', topology: 'isolated Docker network, real NGINX and two client containers',
+    ...(sourceRevision && { sourceRevision }),
     image, stage: prefix, order: 'ORDER-41', completedAt: restored.report.at,
-    baseline: baseline.offline, hold: held.offline, rollback: restored.offline };
+    baseline: baseline.offline, hold: held.offline, rollback: restored.offline,
+    retiredRollback: { deniedLeafSha256: rollbackDenial.deniedEnrollment.deniedLeaves[0],
+      candidateLeafSha256: rollbackDenial.candidateLeafSha256, rejectedProposal: true, rejectedPriorApproval: true,
+      bothObserversStillServedCandidate: true } };
   for (const [name, value] of Object.entries({ enrollment, baseline: baseline.report, hold: held.report,
-    rollback: restored.report, summary })) {
+    rollback: restored.report, 'denied-rollback-enrollment': rollbackDenial.deniedEnrollment,
+    'prior-rollback-input': rollbackDenial.rollbackInput, 'held-after-denial': rollbackDenial.heldAfterDenial, summary })) {
     writeFileSync(join(output, name + '.json'), JSON.stringify(value, null, 2) + '\n');
   }
   process.stdout.write(JSON.stringify(summary, null, 2) + '\n');

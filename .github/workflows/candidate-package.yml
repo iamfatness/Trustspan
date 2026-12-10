@@ -1,10 +1,10 @@
 name: Trustspan release package
 on:
   pull_request:
-    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'java/pom.xml', 'docs/candidate-package.md', 'fixtures/graph-source.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/trust-graph.mjs', 'test/trust-federated-access.mjs', 'test/trust-integrations.mjs', 'test/trust-telemetry.mjs', 'test/release-backup.mjs', 'src/release-backup.mjs', 'src/release-restore.mjs', 'src/trust-retention.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom*.mjs', 'src/trust-discovery.mjs', 'src/trust-federated-*.mjs', 'src/trust-integrations.mjs', 'src/trust-graph*', 'src/trust-incident-metrics.mjs', 'src/trust-pilot-review.mjs', 'src/trust-workflow-coverage.mjs', 'src/trust-transition-coverage.mjs', 'src/trust-retirement-metrics.mjs', 'src/trust-reload-review.mjs', 'src/trust-operations.mjs', 'src/trust-topology.mjs', 'src/trust-telemetry.mjs', 'src/trust-verify.mjs']
+    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'java/**', 'src/interop*.mjs', 'src/evidence.mjs', 'src/load.mjs', 'src/pkcs11-fixture-evidence.mjs', 'test/adapter-reference.mjs', 'test/pkcs11-*.*', 'docs/candidate-package.md', 'fixtures/graph-source.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/graph-source-adapter.py', 'fixtures/partner-outage.v*.json', 'fixtures/shared-ca-retirement.v1.json', 'fixtures/staging-incident-routing.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'src/trust-renewal-deployment.mjs', 'test/trust-graph.mjs', 'test/trust-federated-access.mjs', 'test/trust-webhook-verifier.mjs', 'test/trust-integrations.mjs', 'test/trust-telemetry.mjs', 'test/release-backup.mjs', 'src/release-backup.mjs', 'src/release-restore.mjs', 'src/trust-retention.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom*.mjs', 'src/cyclonedx-1.6/**', 'src/trust-discovery*.mjs', 'src/trust-federated-*.mjs', 'src/trust-webhook-verifier.mjs', 'src/release-artifacts.mjs', 'src/trust-artifact-runtime.mjs', 'src/trust-integrations.mjs', 'src/trust-graph*', 'src/trust-incident-metrics.mjs', 'src/trust-pilot*.mjs', 'src/trust-workflow-coverage.mjs', 'src/trust-transition-coverage.mjs', 'src/trust-transitions.mjs', 'src/trust-decisions.mjs', 'src/trust-portfolio.mjs', 'test/trust-portfolio.mjs', 'src/trust-retirement-metrics.mjs', 'src/trust-reload-review.mjs', 'src/trust-operations.mjs', 'src/trust-topology.mjs', 'src/trust-telemetry.mjs', 'src/trust-runtime-correlation.mjs', 'src/trust-verify.mjs']
   push:
     branches: [main]
-    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'java/pom.xml', 'docs/candidate-package.md', 'fixtures/graph-source.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/partner-outage.v1.json', 'fixtures/shared-ca-retirement.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'test/trust-graph.mjs', 'test/trust-federated-access.mjs', 'test/trust-integrations.mjs', 'test/trust-telemetry.mjs', 'test/release-backup.mjs', 'src/release-backup.mjs', 'src/release-restore.mjs', 'src/trust-retention.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom*.mjs', 'src/trust-discovery.mjs', 'src/trust-federated-*.mjs', 'src/trust-integrations.mjs', 'src/trust-graph*', 'src/trust-incident-metrics.mjs', 'src/trust-pilot-review.mjs', 'src/trust-workflow-coverage.mjs', 'src/trust-transition-coverage.mjs', 'src/trust-retirement-metrics.mjs', 'src/trust-reload-review.mjs', 'src/trust-operations.mjs', 'src/trust-topology.mjs', 'src/trust-telemetry.mjs', 'src/trust-verify.mjs']
+    paths: ['.github/workflows/candidate-package.yml', '.github/workflows/rsa-cutover.yml', '.github/workflows/release-control.yml', 'deploy/**', 'java/**', 'src/interop*.mjs', 'src/evidence.mjs', 'src/load.mjs', 'src/pkcs11-fixture-evidence.mjs', 'test/adapter-reference.mjs', 'test/pkcs11-*.*', 'docs/candidate-package.md', 'fixtures/graph-source.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/graph-source-adapter.py', 'fixtures/partner-outage.v*.json', 'fixtures/shared-ca-retirement.v1.json', 'fixtures/staging-incident-routing.v1.json', 'test/coordinator-install.sh', 'test/control/**', 'src/trust-renewal-deployment.mjs', 'test/trust-graph.mjs', 'test/trust-federated-access.mjs', 'test/trust-webhook-verifier.mjs', 'test/trust-integrations.mjs', 'test/trust-telemetry.mjs', 'test/release-backup.mjs', 'src/release-backup.mjs', 'src/release-restore.mjs', 'src/trust-retention.mjs', 'console/**', 'src/release-server.mjs', 'src/trust-cbom*.mjs', 'src/cyclonedx-1.6/**', 'src/trust-discovery*.mjs', 'src/trust-federated-*.mjs', 'src/trust-webhook-verifier.mjs', 'src/release-artifacts.mjs', 'src/trust-artifact-runtime.mjs', 'src/trust-integrations.mjs', 'src/trust-graph*', 'src/trust-incident-metrics.mjs', 'src/trust-pilot*.mjs', 'src/trust-workflow-coverage.mjs', 'src/trust-transition-coverage.mjs', 'src/trust-transitions.mjs', 'src/trust-decisions.mjs', 'src/trust-portfolio.mjs', 'test/trust-portfolio.mjs', 'src/trust-retirement-metrics.mjs', 'src/trust-reload-review.mjs', 'src/trust-operations.mjs', 'src/trust-topology.mjs', 'src/trust-telemetry.mjs', 'src/trust-runtime-correlation.mjs', 'src/trust-verify.mjs']
   workflow_dispatch:
 permissions:
   contents: read
@@ -57,45 +57,165 @@ jobs:
         with:
           name: trustspan-recovery-scenarios
           path: rehearsal
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-ssh-workflow
+          path: rehearsal
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-ldaps-workflow-fixture
+          path: rehearsal
+      - uses: actions/download-artifact@v4
+        with:
+          name: trustspan-risk-notification-fixture
+          path: rehearsal/advisory-routing
       - name: Build distributable assets and bind verified evidence
         run: |
           set -euo pipefail
           mkdir -p dist "$RUNNER_TEMP/cli"
           image="trustspan-coordinator:$RELEASE_VERSION"
-          docker build --platform linux/amd64 -f deploy/coordinator.Dockerfile -t "$image" .
+          docker build --platform linux/amd64 --build-arg "SOURCE_REVISION=$GITHUB_SHA" -f deploy/coordinator.Dockerfile -t "$image" .
           docker save "$image" | gzip -n > "dist/trustspan-coordinator-$RELEASE_VERSION-linux-amd64.tar.gz"
           helm package deploy/chart --version "$RELEASE_VERSION" --app-version "$RELEASE_VERSION" --destination dist
-          git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures policies schemas src package.json package-lock.json \
-            test/release-backup.mjs test/trust-decisions.mjs test/trust-operations.mjs test/trust-setup.mjs test/trust-integrations.mjs \
-            test/control/enterprise-trial.mjs test/control/estate-search.mjs test/control/estate-http-load.mjs test/control/estate-restore.mjs \
+          git archive "$GITHUB_SHA" LICENSE THIRD_PARTY_NOTICES.md README.md console docs fixtures java policies schemas src package.json package-lock.json \
+            test/adapter-reference.mjs test/pkcs11-contract.sh test/pkcs11-double.mjs test/control/resolve-java-dependencies.sh \
+            test/release-backup.mjs test/trust-decisions.mjs test/trust-operations.mjs test/trust-setup.mjs test/trust-integrations.mjs test/trust-portfolio.mjs \
+            test/control/enterprise-trial.mjs test/control/estate-search.mjs test/control/estate-http-load.mjs test/control/estate-restore.mjs test/control/verify-estate-failover.mjs \
             test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-rsa-matrix.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
-            test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs \
-            test/control/issuer-actions.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs test/control/nginx-deployment.mjs \
+            test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs test/control/verify-monitoring-archive.mjs \
+            test/control/verify-discovery-issues.mjs \
+            test/control/issuer-actions.mjs test/control/verify-staging-vault-renewal.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs test/control/nginx-deployment.mjs \
             test/control/bigip-deployment.mjs test/control/azure-gateway-deployment.mjs \
             test/control/cloudflare-edge-deployment.mjs \
             test/control/managed-keys.mjs test/control/aws-kms.mjs test/control/aws-acm.mjs test/control/azure-key-vault.mjs test/control/dns-providers.mjs test/control/route53.mjs \
             test/control/azure-dns.mjs test/control/azure-dnssec.mjs test/control/dnssec-proof.mjs test/control/windows-dns.mjs test/trust-dns.mjs \
+            test/trust-webhook-verifier.mjs test/control/verify-webhook-runtime.mjs \
             test/trust-federated-access.mjs test/control/verify-federated-refresh.mjs test/control/certificate-transparency.mjs test/control/acme-protocol.mjs test/control/acme-retirement.mjs \
-            test/trust-graph.mjs test/control/verify-graph-source-refresh.mjs \
+            test/trust-graph.mjs test/control/verify-graph-source-refresh.mjs test/control/graph-alternative.mjs test/control/verify-graph-alternative.mjs test/control/https-trust-anchor.mjs \
+            test/control/verify-trust-impact-fixtures.mjs \
             test/control/google-ca.mjs \
-            test/trust-telemetry.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
+            test/trust-telemetry.mjs test/control/verify-runtime-compromise.mjs test/control/grail-runtime-oauth.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
+            test/control/pinned-consumer.mjs test/control/verify-pinned-consumer.mjs test/control/verify-cohort-reload.mjs test/control/staging-incident-routing.mjs \
+            test/control/staging-graph-path-scope.mjs test/control/staging-advisory-dispatch.mjs test/control/staging-identity-rotation.mjs test/control/coordinator-upgrade.mjs test/control/staging-monitoring-restore.mjs \
+            test/control/business-transition.mjs test/control/staging-transition-outcome.mjs test/control/staging-federation-refresh.mjs test/control/staging-delegated-identity.mjs test/control/staging-manual-pin.mjs test/control/staging-ssh-algorithm.mjs test/control/staging-impact-scope.mjs test/control/staging-artifact-signer.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
             npm version "$RELEASE_VERSION" --no-git-tag-version --ignore-scripts --allow-same-version
+            printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
             npm sbom --package-lock-only --sbom-format=spdx > "$GITHUB_WORKSPACE/dist/trustspan-cli.spdx.json"
             zip -Xqr "$GITHUB_WORKSPACE/dist/trustspan-cli-$RELEASE_VERSION.zip" .
           )
           node test/control/verify-matrix.mjs rehearsal "$GITHUB_SHA"
           node test/control/verify-rsa-matrix.mjs rsa "$GITHUB_SHA"
-          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-incident-response
-          node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA"
-          node test/control/verify-recovery-scenarios.mjs rehearsal "$GITHUB_SHA" --require-signed-cbom
-          node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA"
-          node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA"
-          node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence
-          node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA"
-          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json process-reload-drill.json negotiated-transition.json federated-verifier-refresh.json graph-source-refresh.json)
+          npm ci --ignore-scripts --omit=dev
+          node test/control/verify-partner-outage.mjs rehearsal/partner-order-outage.json "$GITHUB_SHA" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints --require-probe-receipt-timing --require-transport-confirmation --require-cbom-probe-receipts --require-cbom-import --require-discovery-checkpoints --require-order-receipt-window --require-native-webhook-receipts --require-webhook-receipt-timing
+          node test/control/verify-delegated-action.mjs rehearsal/delegated-agent-action.json "$GITHUB_SHA" --require-verifier-receipts --require-delegated-scope --require-identity-impact --require-delegated-cbom
+          npm ci --ignore-scripts --omit=dev --prefix "$RUNNER_TEMP/cli"
+          node "$RUNNER_TEMP/cli/test/control/verify-recovery-scenarios.mjs" rehearsal "$GITHUB_SHA" \
+            --require-signed-cbom --require-short-renewal --require-renewal-routing --require-renewal-probe-receipts --require-artifact-impact --require-artifact-incident-context --require-artifact-runtime --require-artifact-signer-lookup --require-artifact-runtime-signer-lookup --require-artifact-runtime-retirement --require-artifact-retirement-impact --require-artifact-runtime-cbom --require-artifact-signature-transition --require-artifact-algorithm-lookup --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change --require-ca-retirement-controls --require-latest-transition-rollout --require-recorded-dispatch-holds --require-rollout-probe-receipts --require-consumer-receipt-chronology --require-retirement-receipt-timing --require-recorded-completion-holds --require-rollout-first-use
+          node test/control/verify-reload-drill.mjs rehearsal/process-reload-drill.json "$GITHUB_SHA" --require-ca-impact --require-workflow-outcome --require-reload-receipts --require-cbom-bundles
+          node test/control/verify-pinned-consumer.mjs rehearsal/pinned-consumer-reload.json "$GITHUB_SHA" --require-timing-expiry
+          node test/control/verify-cohort-reload.mjs rehearsal/pinned-cohort-reload.json "$GITHUB_SHA" --require-reload-receipts --require-first-use-order --require-consumer-enrollment
+          node test/control/verify-cohort-reload.mjs rehearsal/unknown-predecessor-reload.json "$GITHUB_SHA" --require-reload-receipts --require-first-use-order --require-consumer-enrollment
+          node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff --require-outcome-provenance
+          node test/control/verify-webhook-runtime.mjs rehearsal/webhook-runtime-recovery.json "$GITHUB_SHA" --require-webhook-signer-lookup --require-webhook-algorithm-lookup --require-webhook-signature-cbom --require-webhook-signature-transition --require-transition-verifier-cutoff
+          node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence --require-coordinator-cache --require-federated-credential-lookup --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry --require-federation-lookup --require-algorithm-lookup
+          node "$RUNNER_TEMP/cli/test/control/verify-graph-alternative.mjs" rehearsal/graph-alternative.json "$GITHUB_SHA" --require-receipt-holds
+          node "$RUNNER_TEMP/cli/test/control/https-trust-anchor.mjs" --verify rehearsal/https-trust-anchor.json "$GITHUB_SHA" --require-rsa-inventory --require-server-key-inventory --require-cbom-import
+          node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
+          node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-qualification rehearsal/graph-source-qualification/verification.json rehearsal/graph-source-qualification/qualification.json
+          node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-lifecycle rehearsal/graph-source-lifecycle/verification.json rehearsal/graph-source-lifecycle/lifecycle.json
+          node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-lifecycle rehearsal/graph-source-lifecycle/verification.json \
+            rehearsal/graph-source-lifecycle/incident-lifecycle.json --require-incident --require-recovery-receipts
+          node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-adapter-review rehearsal/graph-source-lifecycle/verification.json \
+            rehearsal/graph-source-lifecycle/incident-lifecycle.json fixture-reviewers "$RUNNER_TEMP/cli/src/trust-graph.mjs" \
+            rehearsal/graph-source-lifecycle/findings.txt rehearsal/graph-source-lifecycle/adapter-review.json --require-recovery-receipts
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-envelope \
+            rehearsal/graph-source-lifecycle/adapter-snapshot.json rehearsal/graph-source-lifecycle/adapter-envelope.json \
+            rehearsal/graph-source-lifecycle/adapter-public.pem \
+            | jq -e '.coverage == "complete" and .relationships > 0'
+          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json --roster rehearsal/workflow-portfolio/reviewer-roster.json --verify-review rehearsal/workflow-portfolio/signed-review.json --reviewer-key rehearsal/workflow-portfolio/reviewer-public.pem
+          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/handoff-cutoff.json \
+            --roster rehearsal/workflow-portfolio/handoff-roster.json --verify-review rehearsal/workflow-portfolio/handoff-signed-review.json \
+            --reviewer-key rehearsal/workflow-portfolio/reviewer-public.pem \
+            | jq -e '.review.evidenceClass == "fixture" and .review.incidents.measurements.handoffNotice.unconfirmedAtCutoff == 1'
+          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-capture.json --require-earlier-sessions
+          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-notices.json --require-earlier-sessions
+          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-open.json --require-earlier-sessions
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-recovered.json \
+            --roster rehearsal/workflow-portfolio/incident-checkpoint-roster.json --verify-review rehearsal/workflow-portfolio/incident-checkpoint-signed-review.json \
+            --reviewer-key rehearsal/workflow-portfolio/reviewer-public.pem \
+            | jq -e '.review.evidenceClass == "fixture" and .review.incidents.fromEarlierSessions == 1 and .review.incidents.recoveredWithinWindow == 1 and (.review.workflows | all(.incidentWindow.checkpointsVerified))'
+          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/latest-selection-hold.json \
+            | jq -e '.evidenceClass == "fixture" and .transition.readiness.held == 1'
+          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/late-probe-transition.json \
+            --roster rehearsal/workflow-portfolio/late-probe-roster.json --verify-review rehearsal/workflow-portfolio/late-probe-signed-review.json \
+            --reviewer-key rehearsal/workflow-portfolio/reviewer-public.pem \
+            | jq -e '.review.evidenceClass == "fixture" and .review.transition.readiness.meetsCriteria == 2 and .review.transition.readiness.held == 0'
+          node "$RUNNER_TEMP/cli/fixtures/verify-risk-routing.mjs" rehearsal/advisory-routing "$GITHUB_SHA" --require-dispatch-evidence --require-probe-receipts --require-runtime-signatures --require-webhook-signature
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/test/control/verify-trust-impact-fixtures.mjs" rehearsal "$GITHUB_SHA" --require-tls-certificate-roles --require-tls-server-key --require-algorithm-lookup --require-delegated-identity-lookup --require-policy-lookup --require-consumer-material-lookup
+          for stage in baseline pending recovery; do
+            sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" "verify-$stage" \
+              rehearsal/pilot-capture/checkpoints.json "rehearsal/pilot-capture/$stage.json" \
+              | jq -e --arg revision "$GITHUB_SHA" '.evidenceClass == "fixture" and .coordinatorBuild.sourceRevision == $revision and .currentOwnershipVerified'
+          done
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" verify-inspection \
+            rehearsal/pilot-capture/routing-checkpoints.json rehearsal/pilot-capture/routing-inspection.json \
+            | jq -e --arg revision "$GITHUB_SHA" '.status == "ready" and .evidenceClass == "fixture" and .coordinatorBuild.sourceRevision == $revision'
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" verify-inspection \
+            rehearsal/pilot-capture/webhook-checkpoint-config.json rehearsal/pilot-capture/webhook-inspection.json \
+            | jq -e '.status == "ready" and .checks.webhookRuntime.status == "ready"'
+          for stage in baseline pending; do
+            sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" "verify-$stage" \
+              rehearsal/pilot-capture/routing-checkpoints.json "rehearsal/pilot-capture/routing-$stage.json" \
+              | jq -e '.evidenceClass == "fixture" and .baseline.routingPreflight.status == "matched" and (.baseline.routingPreflight.checks | length) == 3'
+          done
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review-receipt.mjs" verify \
+            rehearsal/pilot-capture/routing-bundle.json rehearsal/pilot-capture/verification.json rehearsal/pilot-capture/routing-review-receipt.json \
+            rehearsal/pilot-capture/reviewer-public.pem --require-completed-evidence --require-routing-preflight --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$GITHUB_SHA" \
+            | jq -e '.review.evidenceClass == "fixture" and .review.routingPreflight.status == "matched" and (.review.routingPreflight.checks | length) == 3'
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" verify-reapproval \
+            rehearsal/pilot-capture/checkpoints.json rehearsal/pilot-capture/baseline.json \
+            rehearsal/pilot-capture/replacement-checkpoints.json rehearsal/pilot-capture/replacement-baseline.json \
+            | jq -e '.evidenceClass == "fixture" and .changes[0].replacementRole == "optional"'
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" verify-reapproval \
+            rehearsal/pilot-capture/archive-source-original-checkpoints.json rehearsal/pilot-capture/archive-source-original-baseline.json \
+            rehearsal/pilot-capture/archive-source-reapproved-checkpoints.json rehearsal/pilot-capture/archive-source-reapproved-baseline.json \
+            | jq -e '.evidenceClass == "fixture" and (.changes | length == 1 and (.[0] | .previousRole == "optional" and .replacementRole == "optional" and .previousProvenance.origins[0].signer != .replacementProvenance.origins[0].signer))'
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" verify-reapproval \
+            rehearsal/pilot-capture/archive-absent-checkpoints.json rehearsal/pilot-capture/archive-absent-baseline.json \
+            rehearsal/pilot-capture/archive-removed-checkpoints.json rehearsal/pilot-capture/archive-removed-baseline.json \
+            | jq -e '.evidenceClass == "fixture" and .changes[0].previousCoverage == "absent" and .changes[0].replacementRole == null'
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review.mjs" verify-bundle \
+            rehearsal/pilot-capture/bundle.json rehearsal/pilot-capture/verification.json \
+            --require-baseline-graph --require-pending-response --require-reviewed-paths --require-notice-sequence --source-commit "$GITHUB_SHA" \
+            | jq -e '.evidenceClass == "fixture" and .sourceCommitVerified and .noticeSequenceVerified and (.verifiedExportBuilds | length == 8)'
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review.mjs" verify-bundle \
+            rehearsal/pilot-capture/approved-handoff-bundle.json rehearsal/pilot-capture/verification.json \
+            --require-baseline-graph --require-pending-response --require-notice-sequence --source-commit "$GITHUB_SHA" \
+            | jq -e '.evidenceClass == "fixture" and .noticeSequenceVerified and .approvedRouting.handoffRecovery.status == "confirmed"'
+          for pair in bundle:review-receipt approved-handoff-bundle:handoff-review-receipt; do
+            sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review-receipt.mjs" verify \
+              "rehearsal/pilot-capture/${pair%:*}.json" rehearsal/pilot-capture/verification.json \
+              "rehearsal/pilot-capture/${pair#*:}.json" rehearsal/pilot-capture/reviewer-public.pem \
+              --require-completed-evidence --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --require-cbom-imports --source-commit "$GITHUB_SHA" \
+              | jq -e '.evidenceClass == "fixture" and .requirements.requireReviewedPaths and .review.pathReview.status == "reviewed" and .review.noticeSequenceVerified'
+          done
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review.mjs" verify-bundle \
+            rehearsal/pilot-capture/webhook-bundle.json rehearsal/pilot-capture/verification.json \
+            --require-webhook-runtime --require-cbom-imports --require-reviewed-paths --source-commit "$GITHUB_SHA"
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review-receipt.mjs" verify \
+            rehearsal/pilot-capture/webhook-bundle.json rehearsal/pilot-capture/verification.json \
+            rehearsal/pilot-capture/webhook-review-receipt.json rehearsal/pilot-capture/reviewer-public.pem \
+            --require-completed-evidence --require-webhook-runtime --require-cbom-imports --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$GITHUB_SHA"
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review-receipt.mjs" verify \
+            rehearsal/pilot-capture/late-path-bundle.json rehearsal/pilot-capture/verification.json \
+            rehearsal/pilot-capture/held-review-receipt.json rehearsal/pilot-capture/reviewer-public.pem \
+            --require-notice-sequence --require-discovery-checkpoints --source-commit "$GITHUB_SHA" | jq -e '.evidenceClass == "fixture" and .review.pathReview.status == "hold"'
+          (cd rehearsal && zip -Xqr ../dist/trustspan-release-evidence.zip 1 2 3 partner-order-outage.json delegated-agent-action.json emergency-rotation.json artifact-recovery.json short-certificate-renewal.json process-reload-drill.json pinned-consumer-reload.json pinned-cohort-reload.json unknown-predecessor-reload.json negotiated-transition.json federated-verifier-refresh.json webhook-runtime-recovery.json graph-source-refresh.json graph-alternative.json https-trust-anchor.json graph-source-qualification graph-source-lifecycle discovery-health workflow-portfolio advisory-routing \
+            ssh-workflow.json ssh-host-ca.json ldaps-workflow.json target-ca-coverage.json pilot-capture)
+          unzip -tq dist/trustspan-release-evidence.zip webhook-runtime-recovery.json
           (cd rsa && zip -Xqr ../dist/trustspan-rsa-evidence.zip stage-east stage-west)
           printf '%s\n' "$GITHUB_SHA" > dist/SOURCE_COMMIT
           (cd dist && sha256sum SOURCE_COMMIT *.tar.gz *.tgz *.zip *.spdx.json > SHA256SUMS)
@@ -118,7 +238,7 @@ jobs:
   verify-install:
     runs-on: ubuntu-26.04
     needs: build
-    timeout-minutes: 15
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v6
         with:
@@ -167,8 +287,8 @@ jobs:
       - name: Install the Linux deployment fixture dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nginx apache2-bin
-      - name: Independently verify and install the exact release assets
+          sudo apt-get install -y --no-install-recommends nginx apache2-bin openssh-server
+      - name: Independently verify the exact release archives
         run: |
           set -euo pipefail
           (cd dist && sha256sum --strict -c SHA256SUMS)
@@ -180,25 +300,91 @@ jobs:
           jq -e '.spdxVersion | startswith("SPDX-")' dist/trustspan-cli.spdx.json
           npm ci --ignore-scripts --prefix "$RUNNER_TEMP/cli"
           node --check "$RUNNER_TEMP/cli/src/release-cli.mjs"
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/test/control/verify-trust-impact-fixtures.mjs" "$RUNNER_TEMP/evidence" "$GITHUB_SHA" --require-tls-certificate-roles --require-tls-server-key --require-algorithm-lookup --require-delegated-identity-lookup --require-policy-lookup --require-consumer-material-lookup
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: java/pom.xml
+      - name: Verify the packaged Interop Lab offline
+        working-directory: ${{ runner.temp }}/cli
+        run: |
+          set -euo pipefail
+          test "$(cat SOURCE_COMMIT)" = "$GITHUB_SHA"
+          bash test/control/resolve-java-dependencies.sh
+          output="$RUNNER_TEMP/evidence/installed-interop"
+          mkdir -p "$output"
+          cp SOURCE_COMMIT "$output/"
+          sudo unshare --net -- env "PATH=$PATH" "TRUSTSPAN_BC_CLASSPATH=$PWD/java/target/dependency/*" bash -euc '
+            ip link set lo up
+            node src/interop.mjs --output "$1/interop.json" --junit "$1/interop.xml" --summary "$1/summary.md" > "$1/interop.log"
+            TRUSTSPAN_PKCS11_FIXTURE_EVIDENCE="$1/pkcs11-fixture" bash test/pkcs11-contract.sh
+            node src/pkcs11-fixture-evidence.mjs verify "$1/pkcs11-fixture" "$2" > "$1/pkcs11-replay.json"
+            signer="$1/pkcs11-fixture"
+            node src/interop-pkcs11-qualification.mjs verify "$signer/qualification.json" "$signer/qualification-enrollment.json" \
+              "$signer/qualification-operator.pem" "$2" > "$1/pkcs11-qualification-replay.json"
+            node src/load.mjs --adapter "$(command -v node)" --adapter-arg test/adapter-reference.mjs \
+              --adapter-id reference-node --payments-per-stage 10 --output "$1/adapter.json" > "$1/adapter.log"
+          ' verify-interop "$output" "$GITHUB_SHA"
+          jq -e '.evidenceClass == "fixture" and .scope == "two-stack" and (.kem.cases | length == 3)' "$output/interop.json"
+          jq -e '.evidenceClass == "fixture" and .original == "verified" and .changedPayment == "rejected" and .otherCertificate == "rejected"' "$output/pkcs11-replay.json"
+          jq -e '.evidenceClass == "fixture" and (.moduleObservation.hardwareReported == false) and .moduleObservation.neverExtractable and .original == "verified" and .changedPayment == "rejected" and .otherCertificate == "rejected"' "$output/pkcs11-qualification-replay.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-interop
+          path: ${{ runner.temp }}/evidence/installed-interop/
+          if-no-files-found: error
+      - name: Capture the partner rehearsal in the packaged coordinator
+        run: |
+          set -euo pipefail
+          image="trustspan-coordinator:$RELEASE_VERSION"
+          docker load --input "dist/trustspan-coordinator-$RELEASE_VERSION-linux-amd64.tar.gz"
+          capture="$RUNNER_TEMP/image-pilot"
+          sudo install -d -m 0755 -o 1000 -g 1000 "$capture"
+          docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,mode=1777 \
+            --mount "type=bind,src=$RUNNER_TEMP/cli/test,dst=/app/test,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/cli/fixtures,dst=/app/fixtures,readonly" \
+            --mount "type=bind,src=$capture,dst=/proof" \
+            -e "GITHUB_SHA=$GITHUB_SHA" \
+            -e TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE=/proof/installed-partner-outage.json \
+            -e TRUSTSPAN_PILOT_CAPTURE_EVIDENCE=/proof/installed-pilot-capture \
+            -e TRUSTSPAN_CONNECTED_PORTFOLIO_EVIDENCE=/proof/connected-portfolio \
+            -e TRUSTSPAN_GRAPH_QUALIFICATION_EVIDENCE=/proof/installed-graph-source-qualification \
+            -e TRUSTSPAN_DISCOVERY_HEALTH_EVIDENCE=/proof/installed-discovery-health \
+            -e TRUSTSPAN_DELEGATED_ACTION_EVIDENCE=/proof/installed-delegated-agent-action.json \
+            --workdir /app --entrypoint sh "$image" -ec '
+              test "$(cat /app/SOURCE_COMMIT)" = "$1"
+              exec node test/control/trust-connected.mjs
+            ' verify-revision "$GITHUB_SHA"
+          cp -- "$capture/installed-partner-outage.json" "$capture/installed-delegated-agent-action.json" "$RUNNER_TEMP/"
+          cp -R -- "$capture/installed-pilot-capture" "$capture/connected-portfolio" "$capture/installed-graph-source-qualification" \
+            "$capture/installed-discovery-health" "$RUNNER_TEMP/evidence/"
+      - name: Reproduce release scenarios and install the package
+        run: |
+          set -euo pipefail
           (
             cd "$RUNNER_TEMP/cli"
-            TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE="$RUNNER_TEMP/installed-partner-outage.json" \
-              TRUSTSPAN_DELEGATED_ACTION_EVIDENCE="$RUNNER_TEMP/installed-delegated-agent-action.json" node test/control/trust-connected.mjs
             node fixtures/enterprise-operator-demo.mjs --verify
             node test/control/enterprise-trial.mjs
-            node fixtures/enterprise-risk-recommendation.mjs
+            TRUSTSPAN_RISK_FIXTURE_DIR="$RUNNER_TEMP/evidence/installed-advisory-routing" node fixtures/enterprise-risk-recommendation.mjs
             node test/control/estate-search.mjs
-            TRUSTSPAN_ESTATE_SOAK_SECONDS=6 node test/control/estate-search.mjs --http --failover
-            node test/release-backup.mjs
+            TRUSTSPAN_ESTATE_SOAK_SECONDS=6 TRUSTSPAN_ESTATE_FAILOVER_EVIDENCE="$RUNNER_TEMP/evidence/estate-failover.json" \
+              node test/control/estate-search.mjs --http --failover
+            TRUSTSPAN_MONITORING_RESTORE_SOURCE="$GITHUB_SHA" \
+              TRUSTSPAN_MONITORING_RESTORE_EVIDENCE="$RUNNER_TEMP/evidence/installed-monitoring-restore.json" \
+              TRUSTSPAN_FOOTPRINT_EVIDENCE="$RUNNER_TEMP/evidence/workflow-footprint" \
+              TRUSTSPAN_MONITORING_RESTORE_SNAPSHOT="$RUNNER_TEMP/evidence/installed-monitoring-backup.sqlite" node test/release-backup.mjs
             node test/trust-decisions.mjs
             node test/trust-operations.mjs
+            TRUSTSPAN_PORTFOLIO_EVIDENCE="$RUNNER_TEMP/evidence/installed-workflow-portfolio" node test/trust-portfolio.mjs
             node test/trust-setup.mjs
-            node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/installed-delegated-agent-action.json" "$GITHUB_SHA"
-            node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/evidence/delegated-agent-action.json" "$GITHUB_SHA"
+            node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/installed-delegated-agent-action.json" "$GITHUB_SHA" --require-verifier-receipts --require-delegated-scope --require-identity-impact --require-delegated-cbom
+            node test/control/verify-delegated-action.mjs "$RUNNER_TEMP/evidence/delegated-agent-action.json" "$GITHUB_SHA" --require-verifier-receipts --require-delegated-scope --require-identity-impact --require-delegated-cbom
             mkdir -p "$RUNNER_TEMP/evidence/installed-recovery-scenarios"
             TRUSTSPAN_ARTIFACT_EVIDENCE="$RUNNER_TEMP/evidence/installed-recovery-scenarios/artifact-recovery.json" node test/control/artifact-admission.mjs
             TRUSTSPAN_ROTATION_EVIDENCE="$RUNNER_TEMP/evidence/installed-recovery-scenarios/emergency-rotation.json" node test/control/emergency-rotation.mjs
-            node test/control/issuer-actions.mjs
+            TRUSTSPAN_SHORT_RENEWAL_EVIDENCE="$RUNNER_TEMP/evidence/installed-recovery-scenarios/short-certificate-renewal.json" node test/control/issuer-actions.mjs
             sudo "$(command -v node)" test/control/nginx-deployment.mjs
             sudo "$(command -v node)" test/control/nginx-deployment.mjs --apache
             node test/control/bigip-deployment.mjs
@@ -218,10 +404,16 @@ jobs:
             node test/control/windows-dns.mjs
             node test/trust-dns.mjs
             TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE="$RUNNER_TEMP/evidence/installed-federated-verifier-refresh.json" node test/trust-federated-access.mjs
+            TRUSTSPAN_WEBHOOK_EVIDENCE="$RUNNER_TEMP/evidence/installed-webhook-runtime-recovery.json" node test/trust-webhook-verifier.mjs
             TRUSTSPAN_GRAPH_SOURCE_EVIDENCE="$RUNNER_TEMP/evidence/installed-graph-source-refresh.json" node test/trust-graph.mjs
-            node test/trust-telemetry.mjs
+            TRUSTSPAN_ALTERNATIVE_EVIDENCE="$RUNNER_TEMP/evidence/installed-graph-alternative.json" node test/control/graph-alternative.mjs
+            node test/control/https-trust-anchor.mjs --generate "$RUNNER_TEMP/evidence/installed-https-trust-anchor.json" "$GITHUB_SHA"
+            TRUSTSPAN_COMPROMISE_EVIDENCE="$RUNNER_TEMP/evidence/installed-runtime-compromise.json" node test/trust-telemetry.mjs
             node test/trust-integrations.mjs
             TRUSTSPAN_RELOAD_DRILL_EVIDENCE="$RUNNER_TEMP/evidence/installed-process-reload-drill.json" node test/control/process-consumer.mjs
+            TRUSTSPAN_PINNED_RELOAD_EVIDENCE="$RUNNER_TEMP/evidence/installed-pinned-consumer-reload.json" node test/control/pinned-consumer.mjs
+            TRUSTSPAN_PINNED_RELOAD_EVIDENCE="$RUNNER_TEMP/evidence/installed-pinned-cohort-reload.json" node test/control/pinned-consumer.mjs --cohort-outcomes
+            TRUSTSPAN_PINNED_RELOAD_EVIDENCE="$RUNNER_TEMP/evidence/installed-unknown-predecessor-reload.json" node test/control/pinned-consumer.mjs --unknown-predecessor
             node test/control/certificate-transparency.mjs
             node test/control/acme-protocol.mjs
             node test/control/acme-retirement.mjs
@@ -237,39 +429,331 @@ jobs:
           TRUSTSPAN_IMAGE="trustspan-coordinator:$RELEASE_VERSION" \
           TRUSTSPAN_CHART="$PWD/dist/trustspan-coordinator-$RELEASE_VERSION.tgz" \
           TRUSTSPAN_UPGRADE_EVIDENCE="$RUNNER_TEMP/coordinator-upgrade.json" \
+          TRUSTSPAN_ROUTING_EVIDENCE="$RUNNER_TEMP/staging-incident-routing.json" \
+          TRUSTSPAN_ADVISORY_EVIDENCE="$RUNNER_TEMP/staging-advisory-dispatch.json" \
+          TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE="$RUNNER_TEMP/evidence/installed-adapter-lifecycle" \
+          TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE="$RUNNER_TEMP/installed-identity-rotation.json" \
+          TRUSTSPAN_FAILED_UPGRADE_EVIDENCE="$RUNNER_TEMP/installed-failed-upgrade.json" \
+          TRUSTSPAN_PVC_RESTORE_EVIDENCE="$RUNNER_TEMP/installed-pvc-restore" \
+          TRUSTSPAN_ARTIFACT_SIGNER_STAGING="$RUNNER_TEMP/evidence/staging-artifact-signer.json" \
+          TRUSTSPAN_TRANSITION_EVIDENCE="$RUNNER_TEMP/evidence/staging-transition-outcome.json" \
+          TRUSTSPAN_SSH_EVIDENCE="$RUNNER_TEMP/evidence/staging-ssh-algorithm.json" \
+          TRUSTSPAN_IMPACT_SCOPE_EVIDENCE="$RUNNER_TEMP/evidence/staging-impact-scope.json" \
+          TRUSTSPAN_FEDERATION_EVIDENCE="$RUNNER_TEMP/evidence/staging-federation-refresh.json" \
+          TRUSTSPAN_DELEGATED_EVIDENCE="$RUNNER_TEMP/evidence/staging-delegated-identity.json" \
+          TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE="$RUNNER_TEMP/evidence/staging-webhook-runtime-recovery.json" \
+          TRUSTSPAN_MANUAL_PIN_EVIDENCE="$RUNNER_TEMP/evidence/staging-manual-pin.json" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
+      - name: Verify shorter renewal and native Linux deployments against isolated Vault PKI
+        run: |
+          docker build -f deploy/staging-linux-listener.Dockerfile --build-arg "COORDINATOR_IMAGE=trustspan-coordinator:$RELEASE_VERSION" \
+            -t "trustspan-staging-listener:$RELEASE_VERSION" .
+          TRUSTSPAN_NATIVE_RENEWAL=1 bash test/control/staging-vault-renewal.sh \
+            "trustspan-staging-listener:$RELEASE_VERSION" "$RUNNER_TEMP/evidence/staging-vault-renewal.json"
       - name: Verify acceptance evidence offline from the installed kit
         run: |
           set -euo pipefail
           docker run --rm --pull never --network none --read-only \
+            --env NODE_PATH=/app/node_modules \
+            --user "$(id -u):$(id -g)" \
             --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/evidence,dst=/proof,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/rsa-evidence,dst=/rsa,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/installed-partner-outage.json,dst=/installed-partner-outage.json,readonly" \
             --workdir /kit --entrypoint sh "trustspan-coordinator:$RELEASE_VERSION" -ec '
-              node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-incident-response
-              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-incident-response
+              for capture in pilot-capture installed-pilot-capture; do
+                for stage in baseline pending recovery; do
+                  node src/trust-pilot-capture.mjs "verify-$stage" "/proof/$capture/checkpoints.json" "/proof/$capture/$stage.json"
+                done
+                for stage in baseline pending; do
+                  node src/trust-pilot-capture.mjs "verify-$stage" "/proof/$capture/routing-checkpoints.json" "/proof/$capture/routing-$stage.json"
+                done
+                node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/routing-bundle.json" "/proof/$capture/verification.json" \
+                  "/proof/$capture/routing-review-receipt.json" "/proof/$capture/reviewer-public.pem" \
+                  --require-completed-evidence --require-routing-preflight --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$1"
+                node src/trust-pilot-capture.mjs verify-reapproval "/proof/$capture/checkpoints.json" "/proof/$capture/baseline.json" \
+                  "/proof/$capture/replacement-checkpoints.json" "/proof/$capture/replacement-baseline.json"
+                node src/trust-pilot-capture.mjs verify-reapproval \
+                  "/proof/$capture/archive-source-original-checkpoints.json" "/proof/$capture/archive-source-original-baseline.json" \
+                  "/proof/$capture/archive-source-reapproved-checkpoints.json" "/proof/$capture/archive-source-reapproved-baseline.json"
+                node src/trust-pilot-capture.mjs verify-reapproval "/proof/$capture/archive-absent-checkpoints.json" "/proof/$capture/archive-absent-baseline.json" \
+                  "/proof/$capture/archive-removed-checkpoints.json" "/proof/$capture/archive-removed-baseline.json"
+                if reason=$(node src/trust-pilot-capture.mjs verify-baseline "/proof/$capture/checkpoints.json" "/proof/$capture/baseline-ownership-drift.json" 2>&1); then
+                  echo "Changed ServiceNow ownership unexpectedly passed baseline review"
+                  exit 1
+                fi
+                case "$reason" in
+                  *"Current ServiceNow ownership differs for the partner path (ownerId)"*) ;;
+                  *) echo "$reason"; exit 1 ;;
+                esac
+                node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/bundle.json" "/proof/$capture/verification.json" \
+                  --require-baseline-graph --require-pending-response --require-reviewed-paths --require-notice-sequence --source-commit "$1"
+                if reason=$(node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/late-path-bundle.json" \
+                  "/proof/$capture/verification.json" --require-reviewed-paths --source-commit "$1" 2>&1); then
+                  echo "Unreviewed dependency unexpectedly passed strict pilot verification"
+                  exit 1
+                fi
+                case "$reason" in
+                  *"Review discovered and hidden required paths before qualifying the pilot"*) ;;
+                  *) echo "$reason"; exit 1 ;;
+                esac
+                node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/approved-handoff-bundle.json" "/proof/$capture/verification.json" \
+                  --require-baseline-graph --require-pending-response --require-notice-sequence --source-commit "$1"
+                for pair in bundle:review-receipt approved-handoff-bundle:handoff-review-receipt; do
+                  node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/${pair%:*}.json" "/proof/$capture/verification.json" \
+                    "/proof/$capture/${pair#*:}.json" "/proof/$capture/reviewer-public.pem" \
+                    --require-completed-evidence --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --require-cbom-imports --source-commit "$1"
+                done
+                node src/trust-pilot-capture.mjs verify-recovery "/proof/$capture/webhook-checkpoint-config.json" "/proof/$capture/webhook-recovery.json"
+                node src/trust-pilot-review.mjs verify-bundle "/proof/$capture/webhook-bundle.json" "/proof/$capture/verification.json" \
+                  --require-webhook-runtime --require-cbom-imports --require-reviewed-paths --source-commit "$1"
+                node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/webhook-bundle.json" "/proof/$capture/verification.json" \
+                  "/proof/$capture/webhook-review-receipt.json" "/proof/$capture/reviewer-public.pem" \
+                  --require-completed-evidence --require-webhook-runtime --require-cbom-imports --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$1"
+                node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/late-path-bundle.json" "/proof/$capture/verification.json" \
+                  "/proof/$capture/held-review-receipt.json" "/proof/$capture/reviewer-public.pem" --require-notice-sequence --require-discovery-checkpoints --source-commit "$1"
+                if reason=$(node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/late-path-bundle.json" "/proof/$capture/verification.json" \
+                  "/proof/$capture/held-review-receipt.json" "/proof/$capture/reviewer-public.pem" --require-reviewed-paths --source-commit "$1" 2>&1); then
+                  echo "Review receipt with an open scope hold unexpectedly qualified the pilot"
+                  exit 1
+                fi
+                case "$reason" in
+                  *"The receipt did not require reviewed workflow paths"*) ;;
+                  *) echo "$reason"; exit 1 ;;
+                esac
+              done
+              node test/control/verify-partner-outage.mjs /proof/partner-order-outage.json "$1" --require-authorized-pilot-order --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints --require-probe-receipt-timing --require-transport-confirmation --require-cbom-probe-receipts --require-cbom-import --require-discovery-checkpoints --require-order-receipt-window --require-native-webhook-receipts --require-webhook-receipt-timing
+              node test/control/verify-partner-outage.mjs /installed-partner-outage.json "$1" --require-coordinator-build --require-pilot-incident-window --require-control-outcome --require-preflight-capture --require-connector-origins --require-partner-relationship --require-pilot-export-builds --require-workflow-cbom --require-bound-cbom --require-bound-https-endpoints --require-probe-receipt-timing --require-transport-confirmation --require-cbom-probe-receipts --require-cbom-import --require-discovery-checkpoints --require-order-receipt-window --require-native-webhook-receipts --require-webhook-receipt-timing
               node test/control/verify-rsa-matrix.mjs /rsa "$1"
-              node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1"
-              node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1"
-              node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1"
-              node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1" --require-cache-evidence
-              node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence
-              node test/control/verify-graph-source-refresh.mjs /proof/graph-source-refresh.json "$1"
-              node test/control/verify-graph-source-refresh.mjs /proof/installed-graph-source-refresh.json "$1"
-              node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom
-              node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom
+              node test/control/verify-runtime-compromise.mjs /proof/installed-runtime-compromise.json "$1" --require-window-replay --require-operation-correlation --require-heartbeat-replay --require-window-boundaries --require-runtime-batch-receipt-timing --require-operation-receipt-timing --require-operation-session --require-runtime-routing --require-collector-coverage --require-collector-oauth
+              node test/control/verify-monitoring-archive.mjs /proof/installed-monitoring-restore.json "$1" \
+                --require-incident-continuity --snapshot /proof/installed-monitoring-backup.sqlite
+              node test/control/verify-estate-failover.mjs /proof/estate-failover.json "$1"
+              node test/control/verify-staging-vault-renewal.mjs /proof/staging-vault-renewal.json "$1" --require-advance-reminder --require-native-deployment --require-apache-deployment --require-handoff-bindings
+              node src/trust-retention.mjs compare --verification /proof/workflow-footprint/verification.json \
+                --earlier /proof/workflow-footprint/earlier-footprint.json --later /proof/workflow-footprint/later-footprint.json \
+                --earlier-snapshot /proof/workflow-footprint/earlier.sqlite --later-snapshot /proof/workflow-footprint/later.sqlite
+              node src/trust-retention.mjs compare --verification /proof/workflow-footprint/verification.json \
+                --earlier /proof/workflow-footprint/earlier-checkout.json --later /proof/workflow-footprint/later-checkout.json \
+                --earlier-snapshot /proof/workflow-footprint/earlier.sqlite --later-snapshot /proof/workflow-footprint/later.sqlite \
+                --earlier-capture /proof/workflow-footprint/earlier-capture.json --later-capture /proof/workflow-footprint/later-capture.json
+              node src/trust-retention.mjs compare --verification /proof/workflow-footprint/verification.json \
+                --earlier /proof/workflow-footprint/later-checkout.json --later /proof/workflow-footprint/recovered-delivery-checkout.json \
+                --earlier-snapshot /proof/workflow-footprint/later.sqlite --later-snapshot /proof/workflow-footprint/recovered-delivery.sqlite \
+                --earlier-capture /proof/workflow-footprint/later-capture.json --later-capture /proof/workflow-footprint/recovered-delivery-capture.json
+              node test/control/verify-delegated-action.mjs /proof/delegated-agent-action.json "$1" --require-verifier-receipts --require-delegated-scope --require-identity-impact --require-delegated-cbom
+              node test/control/verify-reload-drill.mjs /proof/process-reload-drill.json "$1" --require-ca-impact --require-workflow-outcome --require-reload-receipts --require-cbom-bundles
+              node test/control/verify-reload-drill.mjs /proof/installed-process-reload-drill.json "$1" --require-ca-impact --require-workflow-outcome --require-reload-receipts --require-cbom-bundles
+              node test/control/verify-pinned-consumer.mjs /proof/pinned-consumer-reload.json "$1" --require-timing-expiry
+              node test/control/verify-pinned-consumer.mjs /proof/installed-pinned-consumer-reload.json "$1" --require-timing-expiry
+              node test/control/verify-cohort-reload.mjs /proof/pinned-cohort-reload.json "$1" --require-reload-receipts --require-first-use-order --require-consumer-enrollment
+              node test/control/verify-cohort-reload.mjs /proof/installed-pinned-cohort-reload.json "$1" --require-reload-receipts --require-first-use-order --require-consumer-enrollment
+              node test/control/verify-cohort-reload.mjs /proof/unknown-predecessor-reload.json "$1" --require-reload-receipts --require-first-use-order --require-consumer-enrollment
+              node test/control/verify-cohort-reload.mjs /proof/installed-unknown-predecessor-reload.json "$1" --require-reload-receipts --require-first-use-order --require-consumer-enrollment
+              node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1" --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff --require-outcome-provenance
+              node test/control/staging-transition-outcome.mjs verify /proof/staging-transition-outcome.json "$1" --require-latest-selection --require-algorithm-lookup --require-policy-lookup
+              node test/control/staging-ssh-algorithm.mjs verify /proof/staging-ssh-algorithm.json "$1" --require-authentication-readiness
+              node test/control/staging-impact-scope.mjs verify /proof/staging-impact-scope.json "$1"
+              node test/control/staging-artifact-signer.mjs verify /proof/staging-artifact-signer.json "$1" --require-runtime-signature-transition
+              node test/control/staging-federation-refresh.mjs verify /proof/staging-federation-refresh.json "$1" --require-gateway-telemetry --require-federation-lookup --require-token-algorithm-lookup --require-coordinator-cache --require-federated-credential-lookup
+              node test/control/staging-delegated-identity.mjs verify /proof/staging-delegated-identity.json "$1"
+              node test/control/staging-manual-pin.mjs verify /proof/staging-manual-pin.json "$1" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-target-lookups
+              node test/control/staging-manual-pin.mjs verify /proof/staging-manual-pin-public-key.json "$1" --public-key-pin --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-key-impact --require-key-inventory --require-cbom-import --require-target-lookups --require-consumer-material-lookup
+              node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1" --require-cache-evidence --require-coordinator-cache --require-federated-credential-lookup --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry --require-federation-lookup --require-algorithm-lookup
+              node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence --require-coordinator-cache --require-federated-credential-lookup --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry --require-federation-lookup --require-algorithm-lookup
+              node test/control/verify-webhook-runtime.mjs /proof/webhook-runtime-recovery.json "$1" --require-webhook-signer-lookup --require-webhook-algorithm-lookup --require-webhook-signature-cbom --require-webhook-signature-transition --require-transition-verifier-cutoff
+              node test/control/verify-webhook-runtime.mjs /proof/installed-webhook-runtime-recovery.json "$1" --require-webhook-signer-lookup --require-webhook-algorithm-lookup --require-webhook-signature-cbom --require-webhook-signature-transition --require-transition-verifier-cutoff
+              node test/control/verify-webhook-runtime.mjs /proof/staging-webhook-runtime-recovery.json "$1" --require-owned-staging --require-webhook-signer-lookup --require-webhook-algorithm-lookup --require-webhook-signature-cbom --require-webhook-signature-transition --require-transition-verifier-cutoff --require-webhook-advisory
+              node test/control/verify-graph-alternative.mjs /proof/graph-alternative.json "$1" --require-receipt-holds
+              node test/control/verify-graph-alternative.mjs /proof/installed-graph-alternative.json "$1" --require-receipt-holds
+              node test/control/https-trust-anchor.mjs --verify /proof/https-trust-anchor.json "$1" --require-rsa-inventory --require-server-key-inventory --require-cbom-import
+              node test/control/https-trust-anchor.mjs --verify /proof/installed-https-trust-anchor.json "$1" --require-rsa-inventory --require-server-key-inventory --require-cbom-import
+              node test/control/verify-graph-source-refresh.mjs /proof/graph-source-refresh.json "$1" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
+              node test/control/verify-graph-source-refresh.mjs /proof/installed-graph-source-refresh.json "$1" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
+              for source in graph-source-qualification installed-graph-source-qualification; do
+                folder="/proof/$source"
+                node src/trust-graph-source-review.mjs --verify-qualification "$folder/verification.json" "$folder/qualification.json"
+              done
+              node src/trust-graph-source-review.mjs --verify-lifecycle /proof/graph-source-lifecycle/verification.json /proof/graph-source-lifecycle/lifecycle.json
+              for source in discovery-health installed-discovery-health; do
+                folder="/proof/$source"
+                for milestone in baseline partial before-failure failed restarted topology-denied restored storage-key-unavailable storage-key-restored credential-rotation; do
+                  node src/trust-verify.mjs trust-discovery-health "$folder/$milestone.json" "$folder/verification.json"
+                done
+                for milestone in current stale topology-denied restored synthetic storage-key; do
+                  node src/trust-verify.mjs trust-graph-impact "$folder/$milestone-impact.json" "$folder/verification.json"
+                done
+                for milestone in queued delivered; do
+                  node src/trust-verify.mjs trust-incident "$folder/storage-key-$milestone-incident.json" "$folder/verification.json"
+                done
+                node src/trust-verify.mjs trust-integration-history "$folder/integration-history.json" "$folder/verification.json"
+                node test/control/verify-discovery-issues.mjs "$folder"
+              done
+              node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom --require-short-renewal --require-renewal-routing --require-renewal-probe-receipts --require-artifact-impact --require-artifact-incident-context --require-artifact-runtime --require-artifact-signer-lookup --require-artifact-runtime-signer-lookup --require-artifact-runtime-retirement --require-artifact-retirement-impact --require-artifact-runtime-cbom --require-artifact-signature-transition --require-artifact-algorithm-lookup --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change --require-ca-retirement-controls --require-latest-transition-rollout --require-recorded-dispatch-holds --require-rollout-probe-receipts --require-consumer-receipt-chronology --require-retirement-receipt-timing --require-recorded-completion-holds --require-rollout-first-use
+              node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom --require-short-renewal --require-renewal-routing --require-renewal-probe-receipts --require-artifact-impact --require-artifact-incident-context --require-artifact-runtime --require-artifact-signer-lookup --require-artifact-runtime-signer-lookup --require-artifact-runtime-retirement --require-artifact-retirement-impact --require-artifact-runtime-cbom --require-artifact-signature-transition --require-artifact-algorithm-lookup --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change --require-ca-retirement-controls --require-latest-transition-rollout --require-recorded-dispatch-holds --require-rollout-probe-receipts --require-consumer-receipt-chronology --require-retirement-receipt-timing --require-recorded-completion-holds --require-rollout-first-use
+              for portfolio in workflow-portfolio installed-workflow-portfolio; do
+                node src/trust-portfolio.mjs "/proof/$portfolio/portfolio-input.json" --roster "/proof/$portfolio/reviewer-roster.json" --verify-review "/proof/$portfolio/signed-review.json" --reviewer-key "/proof/$portfolio/reviewer-public.pem"
+                node src/trust-portfolio.mjs "/proof/$portfolio/handoff-cutoff.json" \
+                  --roster "/proof/$portfolio/handoff-roster.json" --verify-review "/proof/$portfolio/handoff-signed-review.json" \
+                  --reviewer-key "/proof/$portfolio/reviewer-public.pem"
+                for scenario in post-cutoff-capture post-cutoff-notices cross-session-open; do
+                  node src/trust-portfolio.mjs "/proof/$portfolio/$scenario.json" --require-earlier-sessions
+                done
+                node src/trust-portfolio.mjs "/proof/$portfolio/cross-session-recovered.json" \
+                  --roster "/proof/$portfolio/incident-checkpoint-roster.json" --verify-review "/proof/$portfolio/incident-checkpoint-signed-review.json" \
+                  --reviewer-key "/proof/$portfolio/reviewer-public.pem"
+                node src/trust-portfolio.mjs "/proof/$portfolio/latest-selection-hold.json"
+                node src/trust-portfolio.mjs "/proof/$portfolio/late-probe-transition.json" \
+                  --roster "/proof/$portfolio/late-probe-roster.json" --verify-review "/proof/$portfolio/late-probe-signed-review.json" \
+                  --reviewer-key "/proof/$portfolio/reviewer-public.pem"
+              done
+              for scenario in both-open one-recovered; do
+                folder="/proof/connected-portfolio/$scenario"
+                node src/trust-portfolio.mjs "$folder/portfolio-input.json" --roster "$folder/reviewer-roster.json" --verify-review "$folder/signed-review.json" --reviewer-key "$folder/reviewer-public.pem"
+              done
+              node fixtures/verify-risk-routing.mjs /proof/advisory-routing "$1" --require-dispatch-evidence --require-probe-receipts --require-runtime-signatures --require-webhook-signature
+              node fixtures/verify-risk-routing.mjs /proof/installed-advisory-routing "$1" --require-dispatch-evidence --require-probe-receipts --require-runtime-signatures --require-webhook-signature
             ' offline-verification "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-pilot-capture
+          path: ${{ runner.temp }}/evidence/installed-pilot-capture/
+          if-no-files-found: error
       - name: Verify and store the signed coordinator upgrade evidence
         run: |
           docker run --rm -i --pull never --network none --read-only \
             --mount "type=bind,src=$PWD,dst=/source,readonly" \
             --workdir /source --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
             test/control/coordinator-upgrade.mjs verify - "$GITHUB_SHA" --require-workflow < "$RUNNER_TEMP/coordinator-upgrade.json"
+          docker run --rm -i --pull never --network none --read-only \
+            --mount "type=bind,src=$PWD,dst=/source,readonly" \
+            --workdir /source --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            test/control/coordinator-upgrade.mjs verify-rollback - "$GITHUB_SHA" < "$RUNNER_TEMP/installed-failed-upgrade.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-failed-upgrade
+          path: ${{ runner.temp }}/installed-failed-upgrade.json
+          if-no-files-found: error
+      - name: Verify deployed storage restoration offline
+        run: |
+          docker run --rm --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/installed-pvc-restore,dst=/proof,readonly" \
+            --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            test/control/staging-monitoring-restore.mjs verify-footprint /proof "$GITHUB_SHA" --require-captures --require-notification-health
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-pvc-restore
+          path: ${{ runner.temp }}/installed-pvc-restore/
+          if-no-files-found: error
+      - name: Verify installed incident routing offline
+        run: |
+          docker run --rm -i --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
+            --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            test/control/staging-incident-routing.mjs verify - "$GITHUB_SHA" --require-notification-health < "$RUNNER_TEMP/staging-incident-routing.json"
+      - name: Verify installed advisory dispatch offline
+        run: |
+          docker run --rm -i --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
+            --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            test/control/staging-advisory-dispatch.mjs verify - "$GITHUB_SHA" --require-probe-receipts < "$RUNNER_TEMP/staging-advisory-dispatch.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-advisory-dispatch
+          path: ${{ runner.temp }}/staging-advisory-dispatch.json
+          if-no-files-found: error
+      - name: Verify installed OIDC key rotation offline
+        run: |
+          docker run --rm -i --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
+            --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            test/control/staging-identity-rotation.mjs verify - "$GITHUB_SHA" < "$RUNNER_TEMP/installed-identity-rotation.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-identity-rotation
+          path: ${{ runner.temp }}/installed-identity-rotation.json
+          if-no-files-found: error
+      - name: Verify installed graph adapter lifecycle and workflow scope offline
+        run: |
+          set -euo pipefail
+          docker run --rm --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/evidence/installed-adapter-lifecycle,dst=/adapter,readonly" \
+            --workdir /app --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            src/trust-graph-source-review.mjs --verify-lifecycle /adapter/verification.json /adapter/lifecycle.json --require-incident --require-recovery-receipts \
+            | jq -e --arg revision "$GITHUB_SHA" '.qualification.coordinatorBuild.sourceRevision == $revision and (.incident.outcomes | length > 0)'
+          docker run --rm --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/evidence/installed-adapter-lifecycle,dst=/adapter,readonly" \
+            --workdir /app --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            src/trust-graph-source-review.mjs --verify-adapter-review /adapter/verification.json /adapter/lifecycle.json \
+            owned-staging-reviewers /adapter/graph-source-adapter.py /adapter/findings.txt /adapter/adapter-review.json --require-recovery-receipts \
+            | jq -e '.evidenceClass == "owned-staging" and .recoveryReceiptsVerified'
+          docker run --rm --pull never --network none --read-only \
+            --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/evidence/installed-adapter-lifecycle,dst=/adapter,readonly" \
+            --workdir /kit --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
+            test/control/staging-graph-path-scope.mjs /adapter/path-scope.json /adapter/verification.json "$GITHUB_SHA"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-adapter-lifecycle
+          path: ${{ runner.temp }}/evidence/installed-adapter-lifecycle/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-incident-routing
+          path: ${{ runner.temp }}/staging-incident-routing.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-connected-portfolio
+          path: ${{ runner.temp }}/evidence/connected-portfolio/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-coordinator-upgrade
           path: ${{ runner.temp }}/coordinator-upgrade.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-monitoring-restore
+          path: |
+            ${{ runner.temp }}/evidence/installed-monitoring-restore.json
+            ${{ runner.temp }}/evidence/installed-monitoring-backup.sqlite
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-estate-failover-fixture
+          path: ${{ runner.temp }}/evidence/estate-failover.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-webhook-runtime-recovery
+          path: ${{ runner.temp }}/evidence/staging-webhook-runtime-recovery.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-artifact-signer
+          path: ${{ runner.temp }}/evidence/staging-artifact-signer.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-transition-outcome
+          path: ${{ runner.temp }}/evidence/staging-transition-outcome.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-vault-renewal
+          path: ${{ runner.temp }}/evidence/staging-vault-renewal.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-workflow-footprint-fixture
+          path: ${{ runner.temp }}/evidence/workflow-footprint/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-runtime-compromise
+          path: ${{ runner.temp }}/evidence/installed-runtime-compromise.json
           if-no-files-found: error
   packaged-rsa:
     needs: build

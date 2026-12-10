@@ -24,10 +24,15 @@ jobs:
           go-version-file: staging/https-gate/go.mod
           cache: false
       - name: Check the staging policy and evidence contract
-        run: go test -race -v ./...
+        run: |
+          go test -race -v ./...
+          bash cloudflare-staging-test.sh
   cloudflare-staging:
+    concurrency:
+      group: trustspan-https-quick-tunnel
+      queue: max
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 7
     defaults:
       run:
         working-directory: staging/https-gate

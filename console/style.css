@@ -158,10 +158,23 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .trust-form + .trust-form { border-top: 1px solid var(--line); padding-top: .75rem; }
 .trust-field { display: grid; gap: .25rem; width: min(100%, 33rem); }
 .trust-field input { width: 100%; }
+.trust-cbom-import { width: min(100%, 33rem); overflow-wrap: anywhere; }
+.trust-cbom-import .trust-field { margin-block: .5rem; }
+.trust-cbom-import .meta { display: block; }
+.trust-cbom-assets { max-inline-size: 100%; min-inline-size: 0; }
+fieldset.trust-cbom-assets { margin-inline: 0; border: 1px solid var(--line); border-radius: .45rem; padding: .4rem .75rem .65rem; }
+.trust-cbom-assets > div { max-block-size: 16rem; overflow: auto; padding-inline: .25rem; }
+.trust-cbom-assets .trust-field { align-items: start; }
+.trust-cbom-import select { inline-size: 100%; min-inline-size: 0; }
+.trust-cbom-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .6rem .2rem; }
 .trust-paths { list-style: none; padding: 0; }
 .trust-path { width: 100%; padding-block: .5rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .trust-path p, .trust-form p, .trust-criterion { margin: .25rem 0; }
+.runtime-event-timing { display: flex; flex-wrap: wrap; gap: .12rem .85rem; }
 .trust-path input { margin-right: .45rem; }
+.rollout-waves { width: min(100%, 33rem); margin: 0; }
+.rollout-waves :is(.trust-path, .trust-path > div) { display: grid; gap: .5rem; }
+.rollout-waves button { justify-self: start; }
 .trust-draft { padding-block: .6rem; }
 .trust-draft summary { cursor: pointer; }
 

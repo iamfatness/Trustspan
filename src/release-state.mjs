@@ -231,6 +231,12 @@ export function reduceRelease(state, event, scope) {
     }
     return { ...state, status: 'verified' };
   }
+  if (event.action === 'withdraw') {
+    requireShape(event.data, ['operationId']);
+    assert.ok(state.status === 'deploying' && state.intent?.direction === 'promotion', 'No queued promotion can be withdrawn');
+    assert.equal(event.data.operationId, state.intent.operationId, 'Withdrawal belongs to a different operation');
+    return { ...state, status: 'expired', intent: null };
+  }
   if (event.action === 'expire') {
     requireShape(event.data, []);
     assert.ok(['awaiting-approval', 'approved'].includes(state.status), 'Only an undeployed release can be closed');

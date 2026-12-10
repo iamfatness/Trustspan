@@ -16,6 +16,9 @@ import { verifyDelegatedAction } from './control/verify-delegated-action.mjs';
 import { verifyMonitoringArchive } from './control/verify-monitoring-archive.mjs';
 import { scenarios, scenarioStatus } from '../site/demo/workspace-data.mjs';
 import { verifyDeployment } from '../src/trust-certificate-deployment.mjs';
+import { verifyPilotReviewReceipt } from '../src/trust-pilot-review-receipt.mjs';
+import { verifyPartnerFixture } from '../site/demo/partner-review.mjs';
+import { cyclonedxImportRehearsal } from '../site/cyclonedx-import-rehearsal.mjs';
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
 const get = path => site.fetch(new Request('https://trustspan.app' + path));
@@ -106,6 +109,49 @@ for (const filename of readdirSync(evidenceDirectory).filter(name => name.endsWi
   assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8', route);
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), readFileSync(new URL(filename, evidenceDirectory)), route);
 }
+assert.match(html, /href="\/evidence\/partner-order-review\.json" download/);
+const partnerReview = await get('/evidence/partner-order-review.json').json();
+const fixtureSource = '24172e11ae3bbccc0f4d225ea8cc4bcefae01e84';
+const replay = verifyPilotReviewReceipt(partnerReview.receipt, partnerReview.bundle, verificationScope(partnerReview.verification),
+  partnerReview.reviewerPublicKey, { requireNoticeSequence: true, requireDiscoveryCheckpoints: true, requireReviewedPaths: true,
+    sourceCommit: fixtureSource });
+assert.deepEqual(await verifyPartnerFixture(partnerReview), replay.review);
+assert.equal(replay.evidenceClass, 'fixture');
+assert.equal(replay.review.pendingOrder.acknowledgment, 'missing');
+assert.equal(replay.review.pendingTraceCoverage.status, 'unknown');
+const { baseline: pilotBaseline, pending: pilotPending, recovery: pilotRecovery } = replay.review.dependencyQueries;
+assert.equal(pilotBaseline.discovery.coverage.status, 'current');
+assert.deepEqual(pilotPending.discovery.coverage, { status: 'partial', reason: 'sampled' });
+for (const discovery of [pilotPending.discovery, pilotRecovery.discovery, replay.review.certificateImpact.discovery]) {
+  assert.equal(discovery.configurationSha256, pilotBaseline.discovery.configurationSha256);
+}
+assert.equal(replay.review.approvedRouting.handoffRecovery.status, 'confirmed');
+assert.equal(replay.review.routingPreflight.status, 'matched');
+assert.deepEqual(replay.review.routingPreflight.checks.map(item => item.role), ['primary', 'backup', 'handoff']);
+assert.ok(replay.review.routingPreflight.at <= replay.review.openingFailure.observedAt);
+assert.equal(replay.review.evidenceSha256.baselineRouting, replay.review.routingPreflight.receiptSha256);
+assert.deepEqual(replay.review.certificateImpact.tlsCertificateRoles, ['tls-server-certificate']);
+const [internalCertificateGap] = replay.review.certificateImpact.tlsCertificateCoverageGaps;
+assert.equal(internalCertificateGap.vantage, 'internal-order-observer');
+assert.equal(internalCertificateGap.owner.name, 'order operations');
+assert.equal(internalCertificateGap.certificateRole, 'tls-server-certificate');
+assert.deepEqual(replay.review.noticeSequence, { opening: 1, pendingThrough: 2, recovery: 3 });
+assert.equal(replay.review.controlCoverage.applicationOutcomeVerified, true);
+assert.equal(replay.review.internalObserverGap.status, 'stale');
+assert.equal(replay.review.cbomCoverage.unknownPairs, 1);
+assert.equal(replay.review.dependencyQueries.recovery.paths.internal.confidence, 'potential');
+for (const field of ['review', 'bundle', 'verification']) {
+  await assert.rejects(verifyPartnerFixture({ ...partnerReview, [field]: { ...partnerReview[field], changed: true } }),
+    /Fixture files differ from the signed review/);
+}
+const signature = partnerReview.receipt.signature.replace(/^./, first => first === 'A' ? 'B' : 'A');
+await assert.rejects(verifyPartnerFixture({ ...partnerReview, receipt: { ...partnerReview.receipt, signature } }),
+  /Invalid fixture review signature/);
+const reviewDashboard = await get('/demo/dashboard/').text();
+assert.match(reviewDashboard, /id="partner-review-load"/);
+assert.match(reviewDashboard, /href="\/evidence\/partner-order-review\.json" download/);
+assert.equal(get('/demo/partner-review.mjs').status, 200);
+
 assert.match(html, /href="\/evidence\/partner-order-outage\.json"/);
 const partnerOutageResponse = get('/evidence/partner-order-outage.json');
 assert.equal(partnerOutageResponse.status, 200);
@@ -136,6 +182,27 @@ assert.deepEqual(transitionTotals, { attempts: 16, failed: 2, hybrid: 4, inconcl
 const transitionCoverage = verifyTransitionCoverage(negotiated.report, negotiated.workflowHealth, transitionScope);
 assert.equal(transitionCoverage.probeReceiptsVerified, 16);
 assert.deepEqual(transitionCoverage.observerCoverage.map(row => row.observer).sort(), ['settlement', 'storefront']);
+assert.match(html, /href="\/evidence\/tls-transition-order-readiness\.json" download/);
+const readinessResponse = get('/demo/transition-readiness.json');
+assert.equal(readinessResponse.status, 200);
+const readinessDemo = await readinessResponse.json();
+assert.equal(readinessDemo.evidenceClass, 'fixture');
+assert.equal(readinessDemo.workflow, 'checkout-migration');
+assert.deepEqual(Object.keys(readinessDemo.checkpoints), ['failed', 'pending', 'recovered', 'cutoff', 'differentOrder']);
+const expectedReadiness = {
+  failed: ['hold', 'failed'], pending: ['hold', 'unverified'], recovered: ['meets-criteria', 'passed'],
+  cutoff: ['hold', 'unverified'], differentOrder: ['hold', 'unverified'],
+};
+for (const [name, [status, applicationOutcome]] of Object.entries(expectedReadiness)) {
+  const checkpoint = readinessDemo.checkpoints[name];
+  assert.equal(checkpoint.aggregate.adoptionPercent, 100, name);
+  assert.equal(checkpoint.criteria.minimumAdoptionPercent, 100, name);
+  assert.equal(checkpoint.status, status, name);
+  assert.equal(checkpoint.cohorts.find(cohort => cohort.observer === 'settlement').applicationOutcome, applicationOutcome, name);
+  assert.equal(checkpoint.cohorts.find(cohort => cohort.observer === 'storefront').applicationOutcome, 'passed', name);
+}
+assert.equal(readinessDemo.checkpoints.cutoff.assessedAt, readinessDemo.window.to);
+assert.ok(readinessDemo.checkpoints.recovered.assessedAt > readinessDemo.window.to);
 const archivePath = '/evidence/monitoring-archive-restore.json';
 assert.ok(html.includes('href="' + archivePath + '"'));
 const archive = verifyMonitoringArchive(await get(archivePath).json(), '8c6e0557901bda40604a17898696a6b0f71b9681');
@@ -165,6 +232,45 @@ const reloadReview = verifyReloadReview({
 }, { before: reload.states.awaitingLoad, after: reload.states.ready, beforeImpact: reload.impact.before, afterImpact: reload.impact.after }, reloadScope);
 assert.deepEqual(reloadReview.remainingImpact.map(item => item.supportGroup), ['partner-support']);
 assert.equal(verifyTrustExport(reload.states.lostCollector, 'trust-consumer-report', reloadScope).ready, 0);
+assert.match(html, /href="\/evidence\/staging-manual-pin\.json" download/);
+const manualDemo = await get('/demo/manual-reload.json').json();
+assert.equal(manualDemo.evidenceClass, 'owned-staging');
+assert.equal(manualDemo.workflow, 'manual-pin-checkout');
+const { waiting: manualWaiting, earlyProbe: manualEarly, differentLeaf: manualPrevious, recovered: manualRecovery } = manualDemo.checkpoints;
+assert.equal(manualWaiting.stageStatus, 'loaded-different-digest');
+assert.equal(manualWaiting.outcome, 'unverified');
+assert.equal(manualWaiting.timing.reloadMs, null);
+assert.equal(manualWaiting.timing.firstUseMs, null);
+assert.match(manualEarly.reason, /predates the replacement load/);
+assert.match(manualPrevious.reason, /different certificate from the exercised pin/);
+for (const checkpoint of [manualEarly, manualPrevious]) {
+  assert.equal(checkpoint.stageStatus, 'ready');
+  assert.equal(checkpoint.outcome, 'unverified');
+  assert.equal(checkpoint.timing.firstUseMs, manualRecovery.timing.firstUseMs);
+}
+assert.equal(manualRecovery.outcome, 'passed');
+assert.equal(manualRecovery.supportGroup, 'checkout-support');
+assert.ok(Number.isInteger(manualRecovery.timing.firstUseMs));
+const cyclonedxPath = '/evidence/staging-cyclonedx-import.json';
+assert.ok(html.includes('href="' + cyclonedxPath + '" download'));
+assert.ok(html.includes('href="/demo/dashboard/#coverage?review=cyclonedx"'));
+const cyclonedxEvidence = await get(cyclonedxPath).json();
+const cyclonedxDemo = await get('/demo/cyclonedx-import.json').json();
+assert.deepEqual(cyclonedxDemo, cyclonedxImportRehearsal(cyclonedxEvidence));
+assert.equal(cyclonedxDemo.evidenceClass, 'owned-staging');
+const { earlyProbe: firstKey, differentLeaf: previousKey, unknownPublicKey: missingKey, recovered: reusedKey } = cyclonedxDemo.checkpoints;
+assert.equal(firstKey.publicKeySha256, reusedKey.publicKeySha256);
+assert.notEqual(firstKey.certificateSha256, reusedKey.certificateSha256);
+assert.notEqual(previousKey.publicKeySha256, reusedKey.publicKeySha256);
+assert.equal(missingKey.tlsServerKeyCoverage, 'unknown');
+assert.equal(missingKey.certificateSha256, firstKey.certificateSha256);
+assert.equal(Object.hasOwn(missingKey, 'publicKeySha256'), false);
+const wrongSelection = structuredClone(cyclonedxEvidence);
+wrongSelection.cbomImport.componentRefs = ['previous-leaf'];
+assert.throws(() => cyclonedxImportRehearsal(wrongSelection));
+const wrongSource = structuredClone(cyclonedxEvidence);
+wrongSource.cbomImport.bom.version++;
+assert.throws(() => cyclonedxImportRehearsal(wrongSource), /imported selection differs from signed workflow health/);
 const upgradePath = '/evidence/coordinator-upgrade.json';
 assert.ok(html.includes('href="' + upgradePath + '"'));
 const upgradeEvidence = await get(upgradePath).json();
@@ -208,9 +314,15 @@ for (const [name, verify] of [['emergency-rotation', verifyEmergencyRotation], [
   assert.ok(html.includes('href="' + reportPath + '"'));
   const response = get(reportPath);
   assert.equal(response.status, 200);
-  const result = verify(await response.json(), 'dba393dcc96720f9bb7a7818f5b8736163320260', { requireSignedCbom: true });
+  const emergency = name === 'emergency-rotation';
+  const expectedSource = emergency ? '0fef23caa499c944bcc30e0fa12a09f405798e1a' : 'dba393dcc96720f9bb7a7818f5b8736163320260';
+  const result = verify(await response.json(), expectedSource, { requireSignedCbom: true, requireEmergencyDispatch: emergency });
   assert.equal(result.scenario, name);
-  if (name === 'emergency-rotation') assert.equal(result.signedInventoriesVerified, 4);
+  if (emergency) {
+    assert.equal(result.signedInventoriesVerified, 4);
+    assert.equal(result.expiredExceptionWithdrawalVerified, true);
+    assert.equal(result.emergencyWaveDispatchesVerified, 2);
+  }
 }
 assert.match(html, /href="\/evidence\/v0\.2-baseline\.json"/);
 assert.match(html, /href="\/evidence\/v0\.2-regression\.json"/);
@@ -255,6 +367,12 @@ assert.match(dashboardHtml, /href="#partner">Recover a pending partner order<\/a
 assert.match(dashboardHtml, /href="#transition">TLS transition<\/a>/);
 assert.match(dashboardHtml, /href="#coverage">Trust coverage<\/a>/);
 assert.match(dashboardHtml, /href="\/evidence\/negotiated-transition\.json"/);
+assert.match(dashboardHtml, /id="transition-readiness-checkpoint"/);
+assert.match(dashboardHtml, /id="manual-reload-checkpoint"/);
+assert.match(dashboardHtml, /id="cyclonedx-fixture-checkpoint"/);
+assert.match(dashboardHtml, /href="\/evidence\/staging-cyclonedx-import\.json" download/);
+assert.match(dashboardHtml, /href="\/evidence\/staging-manual-pin\.json" download/);
+assert.match(dashboardHtml, /href="\/evidence\/tls-transition-order-readiness\.json" download/);
 const partnerScenario = scenarios.find(scenario => scenario.id === 'partner');
 const nginxScenario = scenarios.find(scenario => scenario.id === 'nginx-certificate');
 const apacheScenario = scenarios.find(scenario => scenario.id === 'apache-certificate');
@@ -302,6 +420,78 @@ assert.equal(renewalSchedule.queued.status, 'awaiting-csr');
 assert.equal(renewalSchedule.completed.actionId, renewalIssuer.proposal.id);
 assert.equal(renewalSchedule.completed.replacementFingerprint, renewalIssuer.providerResult.fingerprint);
 assert.equal(verifyTrustExport(renewalFixture.evidence, 'issuer-action-report', renewalScope).client, 'verified');
+assert.match(html, /href="\/evidence\/staging-vault-renewal\.json" download/);
+assert.match(dashboardHtml, /id="vault-renewal-checkpoint"/);
+const stagedRenewal = await get('/demo/vault-renewal.json').json();
+assert.equal(stagedRenewal.evidenceClass, 'owned-staging');
+assert.ok(stagedRenewal.replacementValiditySeconds < stagedRenewal.predecessorValiditySeconds);
+const { lagging, pending: orderPending, restarted, lifetime, ready: renewalReady } = stagedRenewal.checkpoints;
+const west = review => review.checks.find(row => row.observer === 'west-client');
+assert.equal(west(lagging).blocker, 'replacement-not-observed');
+assert.equal(west(lagging).replacementObserved, false);
+for (const review of [orderPending, restarted]) {
+  assert.equal(review.status, 'issued-awaiting-client');
+  assert.equal(west(review).replacementObserved, true);
+  assert.equal(west(review).blocker, 'application-outcome-missing');
+  assert.equal(review.checks.find(row => row.observer === 'east-client').blocker, null);
+}
+assert.equal(lifetime.lifetimeLimit, 12);
+assert.equal(lifetime.status, 'replacement-lifetime-exceeded');
+assert.equal(renewalReady.lifetimeLimit, 24);
+assert.equal(renewalReady.status, 'client-verified');
+assert.ok(renewalReady.checks.every(check => check.applicationOutcome === 'passed' && check.blocker === null));
+assert.equal(stagedRenewal.ownerReminderVerified, true);
+assert.equal(stagedRenewal.deadlineMet, true);
+assert.ok(renewalReady.at < stagedRenewal.advancedAt);
+const vaultNative = stagedRenewal.native;
+for (const [prefix, server] of [['native', /^NGINX \d+\.\d+\.\d+$/], ['apache', /^Apache HTTP Server \d+\.\d+\.\d+$/]]) {
+  const [held, rollback, installed] = ['held', 'rollback', 'verified'].map(name => vaultNative[prefix + '-' + name]);
+  assert.match(held.server, server);
+  assert.equal(held.status, 'held');
+  assert.equal(held.served, true);
+  assert.ok(held.checks.every(check => check.outcome === 'failed'));
+  for (const [review, status] of [[rollback, 'rollback-verified'], [installed, 'verified']]) {
+    assert.match(review.server, server);
+    assert.equal(review.status, status);
+    assert.equal(review.served, true);
+    assert.ok(review.checks.every(check => check.outcome === 'passed'));
+  }
+  assert.ok(held.at < rollback.at && rollback.at < installed.at);
+}
+
+assert.match(html, /href="\/evidence\/planned-rollout-review\.json" download/);
+assert.match(dashboardHtml, /id="planned-rollout-checkpoint"/);
+const rolloutDemo = await get('/demo/planned-rollout.json').json();
+assert.equal(rolloutDemo.evidenceClass, 'fixture');
+const { queued: rolloutQueued, wrongOrder: rolloutWrongOrder, completed: rolloutComplete } = rolloutDemo.checkpoints;
+for (const [review, gate, lane] of [[rolloutQueued, 'dispatch', 'rehearsal'], [rolloutWrongOrder, 'completion', 'live']]) {
+  assert.equal(review.status, 'held');
+  assert.equal(review.retired, false);
+  assert.equal(review.hold.gate, gate);
+  assert.equal(review.hold.lane, lane);
+  assert.equal(review.hold.destination, 'rotation-west');
+  assert.match(review.hold.reason, /different operation/);
+  assert.equal(review.hold.unresolvedConsumers[0].consumer, 'west-runtime');
+  assert.equal(review.hold.unresolvedConsumers[0].applicationOutcome, 'unverified');
+}
+assert.equal(rolloutComplete.retired, true);
+assert.equal(rolloutComplete.waveTargetsVerified, 2);
+assert.deepEqual(rolloutComplete.dispatchHoldHistory[0], rolloutQueued.dispatchHoldHistory[0]);
+assert.equal(rolloutComplete.completionHoldHistory.length, 2);
+assert.deepEqual(rolloutComplete.completionHoldHistory[0], rolloutWrongOrder.completionHoldHistory[0]);
+assert.equal(rolloutComplete.completionHoldHistory[0].proofSha256, rolloutWrongOrder.hold.proofSha256);
+assert.equal(rolloutComplete.completionHoldHistory[1].unresolvedConsumers[0].receiptHold.code, 'probe-receipt-outside-window');
+assert.match(html, /href="\/evidence\/workflow-portfolio-review\.json" download/);
+assert.match(dashboardHtml, /id="portfolio-fixture-checkpoint"/);
+const portfolioDemo = await get('/demo/workflow-portfolio.json').json();
+assert.equal(portfolioDemo.evidenceClass, 'fixture');
+const { open: portfolioOpen, recovered: portfolioRecovered } = portfolioDemo.checkpoints;
+assert.equal(portfolioOpen.unresolved, 2);
+assert.equal(portfolioRecovered.unresolved, 1);
+assert.equal(portfolioRecovered.recovered, 1);
+assert.equal(portfolioRecovered.carriedIn, 1);
+assert.ok(portfolioOpen.window.to < portfolioRecovered.window.to);
+assert.deepEqual(portfolioRecovered.workflows.map(workflow => [workflow.recovered, workflow.ownerFallbacks]), [[false, 1], [true, 0]]);
 const vaultScenario = scenarios.find(scenario => scenario.id === 'vault-initial');
 assert.match(dashboardHtml, /href="#vault-initial">Request a certificate from Vault/);
 assert.equal(scenarioStatus(vaultScenario, { 'vault-initial': 3 }).status, 'Signed · serial read-back pending');
@@ -322,6 +512,7 @@ const firstOrderReport = verifyTrustExport(firstOrder.evidence, 'issuer-action-r
 assert.equal(firstOrderReport.action, 'issue');
 assert.equal(firstOrderReport.issuer, 'provider-applied');
 assert.equal(restoreScenario.evidenceLink, archivePath);
+assert.equal(restoreScenario.evidenceClass, 'Signed fixture');
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 3 }).status, 'Held · one target still pending');
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 4 }).status, 'Monitoring ready · checkout incident open');
 assert.equal(scenarioStatus(restoreScenario, { 'monitoring-restore': 5 }).tone, 'verified');
@@ -341,6 +532,8 @@ for (const [id, evidenceLink] of [['federation', federatedAccessPath], ['delegat
 for (const [id, pausedAt, completedAt] of [['emergency-rotation', 2, 4], ['artifact-recovery', 4, 5]]) {
   const scenario = scenarios.find(candidate => candidate.id === id);
   assert.equal(scenario.evidenceLink, '/evidence/' + id + '.json');
+  assert.equal(scenario.evidenceClass, 'Signed fixture');
+  assert.equal(scenario.environment, 'Fixture');
   assert.match(scenarioStatus(scenario, { [id]: pausedAt }).status, /^Held/);
   assert.equal(scenarioStatus(scenario, { [id]: completedAt }).status, 'Change verified');
 }

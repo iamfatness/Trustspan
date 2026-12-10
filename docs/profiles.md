@@ -8,6 +8,10 @@ Trustspan uses one lab and one evidence approach across websites, data transport
 | Authenticated data transport | Mutually authenticated HTTPS streams a four-MiB upload and download. Both directions validate bytes and SHA-256 content digest. Negative cases exercise a mismatched digest and a missing client certificate. | Cross-vendor service authentication, connection loss and retries, large-object throughput and memory, identity and certificate rollover, and verification after a TLS termination boundary if required. |
 | Financial messaging | Two implementations verify signed payments and exercise rollover, revocation, and duplicate handling. The traffic run measures payment latency through cutover and repeats a payment after a receiver process restart. | Rail-specific usage rules, partner-defined latency and capacity budgets, independent profile review, and hardware-backed signing. |
 
+The payment harness also runs standalone ML-KEM-768 agreement between OpenSSL and Bouncy Castle. It records successful agreement and a different derived secret after a same-length ciphertext change. The JSON and JUnit reports include these fixture results alongside the separately observed TLS group. [Run the harness](../README.md#run-the-payment-harness) · [Conformance requirements](profile.md#security-objectives)
+
+The [PKCS #11 fixture replay](pkcs11-signer.md#replay-the-software-fixture) verifies the detached ISO 20022 payment and tests the same signature against a changed amount and another certificate.
+
 ## Who can use it
 
 | Team | Workflow |

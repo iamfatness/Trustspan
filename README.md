@@ -68,10 +68,10 @@ For an OpenSSL-only diagnostic, run `node src/interop.mjs --openssl-only`. JSON 
 
 ## ISO 20022 fixture validation
 
-To check the fixture header and body against the pinned ISO message editions, download the schemas from the ISO 20022 archive and provide their local paths. The validator reports their SHA-256 hashes.
+To check the fixture header and body against the pinned ISO message editions, download the schemas from the ISO 20022 archive and provide their local paths. Pinned mode checks the payment and both schema digests before validation. Its JSON output records the three digests for offline review.
 
 ```sh
-java java/SchemaCheck.java fixtures/payment.xml head.001.001.02.xsd pacs.008.001.08.xsd
+java java/SchemaCheck.java --pinned fixtures/payment.xml head.001.001.02.xsd pacs.008.001.08.xsd
 ```
 
 The fixture passed against both official archive XSDs. See the [recorded schema provenance](docs/payment-schema-evidence.md). The lab wrapper and rail-specific requirements are outside this schema check. The automated lab run is independent of the schema download service. [ISO 20022 message archive](https://www.iso20022.org/catalogue-messages/iso-20022-messages-archive)

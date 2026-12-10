@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
   <link rel="stylesheet" href="/demo/workspace.css?v=certificate-lifecycle">
-  <script type="module" src="/demo/workspace.mjs?v=certificate-lifecycle"></script>
+  <script type="module" src="/demo/workspace.mjs?v=cyclonedx-import"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -129,6 +129,32 @@
       </section>
       <section id="workspace-coverage" aria-labelledby="workspace-title" hidden>
         <p>Follow a checkout dependency as its source expires. Inspect what verifiers load and use during a key rollover, and compare cryptographic inventory before and after rotation.</p>
+        <section class="incident-detail" aria-labelledby="partner-review-title">
+          <h2 id="partner-review-title">Signed partner-order recovery</h2>
+          <p>Inspect how an installed coordinator verified the route configuration, response handoff, and acknowledgment of the same order.</p>
+          <div class="actions">
+            <button type="button" id="partner-review-load">Load signed fixture</button>
+            <a href="/evidence/partner-order-review.json" download>Download fixture for offline replay</a>
+          </div>
+          <p id="partner-review-status" class="notice" role="status"></p>
+          <dl class="incident-facts" id="partner-review-facts" hidden></dl>
+        </section>
+        <section class="incident-detail" aria-labelledby="portfolio-fixture-title">
+          <h2 id="portfolio-fixture-title">Signed workflow portfolio</h2>
+          <p>Compare two synthetic checkout workflows at each reporting cutoff. The review includes incidents already open at the start.</p>
+          <p id="portfolio-fixture-status" class="notice" role="status"></p>
+          <div id="portfolio-fixture-results" hidden>
+            <div class="trust-field">
+              <label for="portfolio-fixture-checkpoint">Portfolio checkpoint</label>
+              <select id="portfolio-fixture-checkpoint">
+                <option value="open">Both incidents open</option>
+                <option value="recovered">One checkout recovered</option>
+              </select>
+            </div>
+            <dl id="portfolio-fixture-facts" class="incident-facts" aria-live="polite"></dl>
+          </div>
+          <p><a href="/evidence/workflow-portfolio-review.json" download>Download both signed portfolio reviews</a></p>
+        </section>
         <div class="demo-grid">
           <section class="incident-detail" aria-labelledby="graph-fixture-title">
             <h2 id="graph-fixture-title">Directed dependency graph</h2>
@@ -164,6 +190,43 @@
               <dl class="incident-facts" id="reload-fixture-facts" aria-live="polite"></dl>
             </div>
             <p><a href="/evidence/process-reload-drill.json">Open the signed reload fixture</a></p>
+          </section>
+          <section class="incident-detail" aria-labelledby="manual-reload-title">
+            <h2 id="manual-reload-title">Manual certificate pin refresh</h2>
+            <p>In Trustspan-owned Kubernetes staging, a checkout client retains its old pin until an operator reloads it. The application result still needs evidence from the same operation.</p>
+            <p id="manual-reload-status" class="notice" role="status"></p>
+            <div id="manual-reload-results" hidden>
+              <div class="trust-field">
+                <label for="manual-reload-checkpoint">Manual refresh checkpoint</label>
+                <select id="manual-reload-checkpoint">
+                  <option value="waiting">Replacement delivered</option>
+                  <option value="earlyProbe">Probe ran before the load</option>
+                  <option value="differentLeaf">Probe saw the previous certificate</option>
+                  <option value="recovered">Replacement and order verified</option>
+                </select>
+              </div>
+              <dl class="incident-facts" id="manual-reload-facts" aria-live="polite"></dl>
+            </div>
+            <p><a href="/evidence/staging-manual-pin.json" download>Download the signed staging evidence</a></p>
+          </section>
+          <section class="incident-detail" aria-labelledby="cyclonedx-fixture-title">
+            <h2 id="cyclonedx-fixture-title" tabindex="-1">Imported checkout trust material</h2>
+            <p>Compare CycloneDX declarations and signed HTTPS fingerprints for a synthetic checkout in Trustspan-owned Kubernetes staging.</p>
+            <p id="cyclonedx-fixture-status" class="notice" role="status"></p>
+            <button id="cyclonedx-fixture-retry" type="button" hidden>Retry loading checkpoints</button>
+            <div id="cyclonedx-fixture-results" hidden>
+              <div class="trust-field">
+                <label for="cyclonedx-fixture-checkpoint">Checkout inventory checkpoint</label>
+                <select id="cyclonedx-fixture-checkpoint">
+                  <option value="earlyProbe">Replacement key observed</option>
+                  <option value="differentLeaf">Previous certificate and key</option>
+                  <option value="unknownPublicKey">Server key Unknown</option>
+                  <option value="recovered">Reissued · same key</option>
+                </select>
+              </div>
+              <dl class="incident-facts" id="cyclonedx-fixture-facts" aria-live="polite"></dl>
+            </div>
+            <p><a href="/evidence/staging-cyclonedx-import.json" download>Download the signed inventory and workflow health</a></p>
           </section>
           <section class="incident-detail" aria-labelledby="cbom-fixture-title">
             <h2 id="cbom-fixture-title">Checkout cryptographic inventory</h2>
@@ -229,6 +292,25 @@
           </div>
           <p><a href="/evidence/negotiated-transition.json">Open the signed TLS fixture</a> · <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/candidate-package.md#verify-negotiated-tls-transition-counts">Verify the fixture offline</a></p>
         </section>
+        <section class="incident-detail" aria-labelledby="transition-readiness-title">
+          <h2 id="transition-readiness-title">Checkout migration readiness</h2>
+          <p>Review a separate synthetic checkout rehearsal. Both locations reach the approved hybrid TLS adoption target. The rollout still depends on the application confirming the same order.</p>
+          <p id="transition-readiness-status" class="notice" role="status"></p>
+          <div id="transition-readiness-results" hidden>
+            <div class="trust-field">
+              <label for="transition-readiness-checkpoint">Readiness checkpoint</label>
+              <select id="transition-readiness-checkpoint">
+                <option value="failed">Application reports a failed order</option>
+                <option value="pending" selected>Order awaiting acknowledgment</option>
+                <option value="recovered">Application acknowledges the same order</option>
+                <option value="cutoff">Review the earlier observation cutoff</option>
+                <option value="differentOrder">Application acknowledges a different order</option>
+              </select>
+            </div>
+            <dl class="incident-facts" id="transition-readiness-facts" aria-live="polite"></dl>
+          </div>
+          <p><a href="/evidence/tls-transition-order-readiness.json" download>Download signed readiness evidence</a></p>
+        </section>
       </section>
       <section id="workspace-integrations" aria-labelledby="workspace-title" hidden>
         <p>Harbor &amp; Pine’s simulated integration setup. Open a connector to see its scope and the data Trustspan uses.</p>
@@ -292,6 +374,55 @@
               <summary>Explore the signed component fixtures</summary>
               <p class="notice">These independently signed fixtures exercise issuance and deployment separately. Progress and downloads for this walkthrough are simulated.</p>
               <ul id="case-supporting-links"></ul>
+            </details>
+            <details id="vault-renewal-rehearsal" class="workspace-history" hidden>
+              <summary>Review the installed Vault rehearsal</summary>
+              <p>Trustspan-owned staging used a real Vault issuer, dedicated NGINX and Apache listeners, two TLS observers, and synthetic checkout orders.</p>
+              <p id="vault-renewal-status" class="notice" role="status"></p>
+              <div id="vault-renewal-results" hidden>
+                <div class="trust-field">
+                  <label for="vault-renewal-checkpoint">Renewal evidence checkpoint</label>
+                  <select id="vault-renewal-checkpoint">
+                    <optgroup label="Scheduled renewal">
+                      <option value="lagging">West still sees the previous leaf</option>
+                      <option value="pending">West sees the replacement · order pending</option>
+                      <option value="restarted">Coordinator restarts · order still pending</option>
+                      <option value="lifetime">Approved 12-hour limit blocks advancement</option>
+                      <option value="ready">Both orders verified within the revised limit</option>
+                      <option value="completed">Schedule advanced before expiry</option>
+                    </optgroup>
+                    <optgroup label="Native NGINX deployment">
+                      <option value="native-held">Renewed leaf served · lookup pending</option>
+                      <option value="native-rollback">Rollback restores checkout</option>
+                      <option value="native-verified">Renewed leaf and checkout verified</option>
+                    </optgroup>
+                    <optgroup label="Native Apache deployment">
+                      <option value="apache-held">Renewed leaf served · lookup pending</option>
+                      <option value="apache-rollback">Rollback restores checkout</option>
+                      <option value="apache-verified">Renewed leaf and checkout verified</option>
+                    </optgroup>
+                  </select>
+                </div>
+                <dl id="vault-renewal-facts" class="incident-facts" aria-live="polite"></dl>
+              </div>
+              <p><a href="/evidence/staging-vault-renewal.json" download>Download the signed Vault rehearsal</a></p>
+            </details>
+            <details id="planned-rollout-rehearsal" class="workspace-history" hidden>
+              <summary>Review signed planned rollout evidence</summary>
+              <p>A separate checkout fixture rotates trust in two targets. Follow the signed hold from dispatch through final retirement.</p>
+              <p id="planned-rollout-status" class="notice" role="status"></p>
+              <div id="planned-rollout-results" hidden>
+                <div class="trust-field">
+                  <label for="planned-rollout-checkpoint">Rollout evidence checkpoint</label>
+                  <select id="planned-rollout-checkpoint">
+                    <option value="queued">Wrong order holds dispatch</option>
+                    <option value="wrongOrder">Wrong order holds completion</option>
+                    <option value="completed">Signed retirement completed</option>
+                  </select>
+                </div>
+                <dl id="planned-rollout-facts" class="incident-facts" aria-live="polite"></dl>
+              </div>
+              <p><a href="/evidence/planned-rollout-review.json" download>Download the signed rollout checkpoints</a></p>
             </details>
             <section class="workspace-history" id="case-history" aria-labelledby="case-history-title" hidden>
               <h3 id="case-history-title">Response history</h3>

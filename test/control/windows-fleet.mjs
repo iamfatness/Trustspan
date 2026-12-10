@@ -12,7 +12,12 @@ import { evidenceKeyId, openSignedEnvelope, seal, target as scopeTarget } from '
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
-import { assessImpact } from '../../src/trust-impact.mjs';
+import { assessImpact, impactReport } from '../../src/trust-impact.mjs';
+import { TrustGraph } from '../../src/trust-graph.mjs';
+import { inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
+import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
+import { transitionReport } from '../../src/trust-transitions.mjs';
+import { verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { TrustSetup } from '../../src/trust-setup.mjs';
 import { TrustTopology } from '../../src/trust-topology.mjs';
 import { signWindowsFleet, WindowsFleet } from '../../src/trust-windows-fleet.mjs';
@@ -53,9 +58,9 @@ const from = { id: 'entry:checkout', name: 'Customer' };
 const to = { id: service, name: 'Checkout gateway', ci: { id: 'e'.repeat(32), name: 'Windows checkout', fqdn: hostA, owner, support: owner } };
 const path = { id: hash({ from: from.id, to: to.id }), from, to, sources: ['trace', 'cmdb'] };
 
-function makeCertificate(name) {
+function makeCertificate(name, extensions = []) {
   execFileSync('openssl', ['req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc', '-days', '1',
-    '-subj', '/CN=' + hostA, '-addext', 'subjectAltName=DNS:' + hostA, '-keyout', name + '.key', '-out', name + '.pem'],
+    '-subj', '/CN=' + hostA, '-addext', 'subjectAltName=DNS:' + hostA, ...extensions, '-keyout', name + '.key', '-out', name + '.pem'],
   { cwd: dir, stdio: 'ignore' });
   const cert = new X509Certificate(read(name + '.pem'));
   return { sha256: cert.fingerprint256.replaceAll(':', '').toLowerCase(), raw: cert.raw.toString('base64') };
@@ -289,8 +294,17 @@ try {
   const message = operation => sequence(0x30, field(0x02, [1]), operation);
   const attribute = (name, value) => sequence(0x30, str(name), sequence(0x31, str(value)));
   const done = message(sequence(0x65, field(0x0a, [0]), str(''), str('')));
+  const anchor = makeCertificate('directory-ca', ['-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign']);
+  const unrelatedAnchor = makeCertificate('unrelated-ca', ['-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign']);
+  write('directory-leaf.ext', 'basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:' + hostA + '\n');
+  execFileSync('openssl', ['req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-noenc',
+    '-subj', '/CN=' + hostA, '-keyout', 'directory-leaf.key', '-out', 'directory-leaf.csr'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('openssl', ['x509', '-req', '-in', 'directory-leaf.csr', '-CA', 'directory-ca.pem', '-CAkey', 'directory-ca.key',
+    '-CAcreateserial', '-days', '1', '-extfile', 'directory-leaf.ext', '-out', 'directory-leaf.pem'], { cwd: dir, stdio: 'ignore' });
+  const leaf = new X509Certificate(read('directory-leaf.pem')).fingerprint256.replaceAll(':', '').toLowerCase();
   let directoryName = hostA;
-  const directoryServer = createServer({ cert: read('successor.pem'), key: read('successor.key') }, socket => {
+  const directoryServer = createServer({ cert: read('directory-leaf.pem'), key: read('directory-leaf.key'),
+    ecdhCurve: 'X25519MLKEM768' }, socket => {
     let request = Buffer.alloc(0);
     socket.on('data', chunk => {
       request = Buffer.concat([request, chunk]);
@@ -307,7 +321,7 @@ try {
     await once(directoryServer, 'listening');
     const endpoint = { hostname: hostA, port: directoryServer.address().port, operation: 'ldaps-root-dse' };
     const entry = { id: 'entry:directory', name: 'Client network' };
-    const directoryPath = { id: hash({ from: entry.id, to: to.id }), from: entry, to, sources: ['manual'] };
+    const directoryPath = { id: hash({ from: entry.id, to: to.id }), from: entry, to, sources: ['configured-entry'] };
     trust.discover(target, { workflows: [{ id: 'directory', name: 'Directory metadata', entry: to, edges: [directoryPath] }], unmatched: [] });
     const locations = [['east', observer], ['west', secondObserver]];
     const workflow = trust.confirm(target, 'directory', 'operator', {
@@ -318,33 +332,116 @@ try {
     trust.monitor(target, workflow.id, 'operator', { version: workflow.version, policy });
     const config = { ...endpoint, url: 'ldaps://' + hostA + ':' + endpoint.port, lane: 'live', policy,
       targetSha256: scope.selected.targetSha256, version: workflow.version, workflow: workflow.id, path: directoryPath.id,
-      expectedIdentity: successor.sha256, disallowedIdentities: [old.sha256], caFile: join(dir, 'successor.pem'),
+      expectedIdentity: leaf, disallowedIdentities: [old.sha256], caFile: join(dir, 'directory-ca.pem'), trustAnchorSha256: anchor.sha256,
       dns: { name: hostA, zone: domain, recordType: 'A', requireDnssec: false, expectedAddresses: ['127.0.0.1'] } };
     const observerKeys = new Map(locations.map(([id, key]) => [id, write(id + '-ldaps.pem', key.privateKey)]));
-    const observe = async (id, extra = {}) => trust.observe(target, workflow.id, await runTrustProbe({
-      ...config, signingKeyFile: observerKeys.get(id), vantage: id, ...extra,
-    }, { networkLookup: async () => [{ address: '127.0.0.1' }] }));
-    const report = () => trust.healthReport(target, workflow.id);
+    const probe = (id, extra = {}) => runTrustProbe({ ...config, signingKeyFile: observerKeys.get(id), vantage: id, ...extra },
+      { networkLookup: async () => [{ address: '127.0.0.1' }] });
+    const observe = async (id, extra) => trust.observe(target, workflow.id, await probe(id, extra));
+    const report = at => trust.healthReport(target, workflow.id, at);
     const verify = document => verifyTrustExport(document, 'workflow-health', scope);
-    assert.equal((await observe('east')).operation, 'passed');
+    await assert.rejects(probe('east', { trustAnchorSha256: unrelatedAnchor.sha256 }), /only the pinned TLS CA/);
+    const caBundle = write('directory-bundle.pem', read('directory-ca.pem') + read('unrelated-ca.pem'));
+    await assert.rejects(probe('east', { caFile: caBundle }), /only the pinned TLS CA/);
+    const { trustAnchorSha256, ...unpinnedConfig } = config;
+    const probeWithoutAnchorPin = () => runTrustProbe({ ...unpinnedConfig, caFile: caBundle,
+      signingKeyFile: observerKeys.get('east'), vantage: 'east' }, { networkLookup: async () => [{ address: '127.0.0.1' }] });
+    const unpinnedResult = openSignedEnvelope(await probeWithoutAnchorPin(), 'workflow-check', scope.trust.evidenceKeys).payload;
+    assert.equal(unpinnedResult.trust, 'accepted');
+    assert.equal(unpinnedResult.transport.trustAnchorSha256, undefined);
+    await assert.rejects(probe('east', { retiredChallenge: { caFile: caBundle } }), /CA retirement controls require HTTPS/);
+    const accepted = await observe('east');
+    assert.equal(accepted.operation, 'passed');
+    assert.equal(accepted.identitySha256, leaf);
+    assert.equal(accepted.transport.trustAnchorSha256, anchor.sha256);
+    const incorrectSigner = seal(accepted, secondObserver.privateKey);
+    assert.throws(() => trust.observe(target, workflow.id, incorrectSigner), /enrolled LDAPS observer/);
+    const wrongPort = endpoint.port === 636 ? 3269 : 636;
+    const wrongAcceptedEndpoint = seal({ ...accepted, endpoint: { ...endpoint, port: wrongPort } }, observer.privateKey);
+    assert.throws(() => trust.observe(target, workflow.id, wrongAcceptedEndpoint), /enrolled LDAPS endpoint/);
     const missing = report();
     assert.equal(verify(missing).status, 'unverified');
-    const rejected = await observe('west', { caFile: join(dir, 'old.pem') });
+    const wrongCa = { caFile: join(dir, 'unrelated-ca.pem'), trustAnchorSha256: unrelatedAnchor.sha256 };
+    const rejected = await observe('west', wrongCa);
     assert.equal(rejected.trust, 'rejected');
-    assert.equal((await observe('west', { caFile: join(dir, 'old.pem') })).trust, 'rejected');
+    assert.equal(rejected.transport?.trustAnchorSha256, undefined);
+    assert.equal((await observe('west', wrongCa)).trust, 'rejected');
     const trustBroken = report();
     assert.equal(verify(trustBroken).status, 'broken');
     const incident = document => openSignedEnvelope(document, 'workflow-health', [scope.coordinator]).payload.incident;
     assert.equal(incident(trustBroken).open, true);
-    const wrongEndpoint = seal({ ...rejected, endpoint: { ...endpoint, port: endpoint.port === 636 ? 3269 : 636 } }, secondObserver.privateKey);
+    const wrongEndpoint = seal({ ...rejected, endpoint: { ...endpoint, port: wrongPort } }, secondObserver.privateKey);
     assert.throws(() => trust.observe(target, workflow.id, wrongEndpoint), /enrolled LDAPS endpoint/);
     directoryName = hostB;
     const wrongDirectory = await observe('west');
     assert.equal(wrongDirectory.trust, 'accepted');
     assert.equal(wrongDirectory.operation, 'failed');
-    const operationFailed = report();
+    assert.equal(wrongDirectory.transport.trustAnchorSha256, anchor.sha256);
+    const forgedRetirement = seal({ ...wrongDirectory, retirement: { identitySha256: unrelatedAnchor.sha256, outcome: 'rejected',
+      anchorControl: { leafSha256: leaf, endpointSha256: hash(endpoint), candidateAnchorSha256: anchor.sha256 } } }, secondObserver.privateKey);
+    assert.throws(() => trust.observe(target, workflow.id, forgedRetirement), /CA retirement controls require HTTPS/);
+    const at = Date.now();
+    const operationFailed = report(at);
     assert.equal(verify(operationFailed).status, 'broken');
     assert.deepEqual(incident(operationFailed), incident(trustBroken));
+    const graph = new TrustGraph(trust, topology);
+    const view = graph.view(target, workflow.id, at);
+    const subject = view.nodes.find(item => item.kind === 'certificate' && item.ref === anchor.sha256);
+    const graphEvidence = graph.report(target, workflow.id, { revision: view.revision, subject: subject.id,
+      direction: 'consumers', action: 'revoke' }, at).evidence;
+    assert.ok(verifyTrustExport(graphEvidence, 'trust-graph-impact', scope).matchesByConfidence.confirmed > 0);
+    const graphPayload = openSignedEnvelope(graphEvidence, 'trust-graph-impact', [scope.coordinator]).payload;
+    const edge = graphPayload.graph.edges.find(item => item.to === subject.id && item.relation === 'trusts');
+    assert.ok(edge.sources.some(source => source.status === 'observed' && source.fromRef === entry.id && source.vantage === 'west'));
+    const graphRevision = ({ revision, at, name, configuration, evidenceSources, documents, ...projection }) => hash(projection);
+    delete graphPayload.graph.requiredLdapsLocations;
+    graphPayload.graph.revision = graphPayload.input.revision = graphRevision(graphPayload.graph);
+    assert.throws(() => verifyTrustExport(seal(graphPayload, scope.privateKey), 'trust-graph-impact', scope), /enrolled LDAPS observer/);
+    const impact = impactReport(trust, topology, target, { kind: 'certificate', id: anchor.sha256 }, at).evidence;
+    assert.equal(verifyTrustExport(impact, 'trust-impact', scope).observed, 2);
+    const impactPayload = openSignedEnvelope(impact, 'trust-impact', [scope.coordinator]).payload;
+    const west = impactPayload.workflows[0].matches.find(match => match.vantage === 'west');
+    assert.equal(west.certificateRole, 'trust-anchor');
+    assert.notEqual(west.status, 'healthy');
+    assert.equal(west.owner.id, owner.id);
+    delete west.ldapsLocation;
+    assert.throws(() => verifyTrustExport(seal(impactPayload, scope.privateKey), 'trust-impact', scope), /enrolled LDAPS observer/);
+    const { bom, mtlsReceipts } = inventoryCbom(trust, topology, target, at, undefined, [], true, { workflowId: workflow.id });
+    const cbom = signCbom(bom, scope, mtlsReceipts, undefined, { workflowHealthSha256: hash(operationFailed) });
+    const coverage = verifyCbomCoverage(cbom, operationFailed, scope);
+    assert.ok(coverage.pairs.some(item => item.observer === 'west' && item.certificateSha256 === leaf &&
+      item.transport.trustAnchorSha256 === anchor.sha256));
+    const transition = transitionReport(trust, target, { workflow: workflow.id, purpose: 'tls-key-establishment', lane: 'live',
+      policy: null, from: new Date(at - 10_000).toISOString(), to: new Date(at).toISOString(),
+      selections: { legacy: ['x25519'], successor: ['mlkem768'], hybrid: ['x25519mlkem768'] }, includeReceipts: true }, at).evidence;
+    const transitionPayload = openSignedEnvelope(transition, 'trust-transition', [scope.coordinator]).payload;
+    assert.equal(transitionPayload.cohorts.length, 2);
+    for (const cohort of transitionPayload.cohorts) assert.deepEqual(cohort.ldapsEndpoint, endpoint);
+    const transitionReview = verifyTransitionCoverage(transition, operationFailed, scope, at);
+    const group = accepted.transport.keyExchange?.toLowerCase() ?? null;
+    assert.ok(group === null || group === 'x25519mlkem768');
+    assert.equal(transitionReview.totals.hybrid, group ? 2 : 0);
+    assert.equal(transitionReview.totals.inconclusive, group ? 0 : 2);
+    transitionPayload.cohorts[0].ldapsEndpoint.port = wrongPort;
+    assert.throws(() => verifyTrustExport(seal(transitionPayload, scope.privateKey), 'trust-transition', scope), /enrolled LDAPS endpoint/);
+    delete transitionPayload.cohorts[0].ldapsEndpoint;
+    assert.throws(() => verifyTrustExport(seal(transitionPayload, scope.privateKey), 'trust-transition', scope), /enrolled LDAPS observer/);
+    const later = at + 2;
+    const empty = transitionReport(trust, target, { workflow: workflow.id, purpose: transitionPayload.purpose, lane: 'live',
+      policy: null, from: new Date(at + 1).toISOString(), to: new Date(later).toISOString(),
+      selections: transitionPayload.selections, includeReceipts: true }, later).evidence;
+    const laterHealth = report(later);
+    assert.equal(verifyTransitionCoverage(empty, laterHealth, scope, later).totals.attempts, 0);
+    const emptyPayload = openSignedEnvelope(empty, 'trust-transition', [scope.coordinator]).payload;
+    const missingPin = structuredClone(emptyPayload);
+    delete missingPin.cohorts[0].ldapsEndpoint;
+    const missingEndpoint = seal(missingPin, scope.privateKey);
+    assert.equal(verifyTrustExport(missingEndpoint, 'trust-transition', scope, new Map(), later).totals.attempts, 0);
+    assert.throws(() => verifyTransitionCoverage(missingEndpoint, laterHealth, scope, later), /LDAPS endpoint differs from the signed workflow/);
+    emptyPayload.cohorts[0].ldapsEndpoint.port = wrongPort;
+    const changedEndpoint = seal(emptyPayload, scope.privateKey);
+    verifyTrustExport(changedEndpoint, 'trust-transition', scope);
+    assert.throws(() => verifyTransitionCoverage(changedEndpoint, laterHealth, scope, later), /LDAPS endpoint differs from the signed workflow/);
     directoryName = hostA;
     assert.equal((await observe('west')).operation, 'passed');
     const recovered = report();
@@ -353,9 +450,42 @@ try {
     const timeline = trust.incident(target, workflow.id, incident(recovered).id);
     assert.equal(timeline.events[0].findings[0].supportGroup.id, owner.id);
     assert.deepEqual(timeline.deliveries.map(item => item.kind).sort(), ['trust-incident-opened', 'trust-incident-recovered']);
+    trust.observe(target, workflow.id, await probeWithoutAnchorPin());
+    const unpinnedAt = Date.now();
+    const unpinnedHealth = report(unpinnedAt);
+    const unpinnedInventory = inventoryCbom(trust, topology, target, unpinnedAt, undefined, [], true, { workflowId: workflow.id });
+    const binding = { workflowHealthSha256: hash(unpinnedHealth) };
+    const unpinnedCbom = signCbom(unpinnedInventory.bom, scope, unpinnedInventory.mtlsReceipts, undefined, binding);
+    const reviewed = verifyCbomCoverage(unpinnedCbom, unpinnedHealth, scope);
+    assert.equal(reviewed.observedTrustAnchorPairs, 1);
+    assert.equal(reviewed.unknownTrustAnchorPairs, 1);
+    assert.equal(reviewed.pairs.find(item => item.observer === 'east').tlsCoverage, 'observed');
+    assert.equal(reviewed.pairs.find(item => item.observer === 'east').tlsTrustAnchorCoverage, 'unknown');
+    const altered = structuredClone(unpinnedInventory.bom);
+    const gap = altered.services.flatMap(service => service.properties).find(item =>
+      item.name === 'trustspan:tls-trust-anchor-coverage' && item.value === 'unknown');
+    gap.value = 'observed';
+    assert.throws(() => verifyCbomCoverage(signCbom(altered, scope, unpinnedInventory.mtlsReceipts, undefined, binding), unpinnedHealth, scope),
+      /Invalid CBOM TLS trust anchor coverage/);
+    const unpinnedView = graph.view(target, workflow.id, unpinnedAt);
+    const unpinnedGraph = graph.report(target, workflow.id, { revision: unpinnedView.revision, subject: subject.id,
+      direction: 'consumers', action: 'revoke' }, unpinnedAt).evidence;
+    const unpinnedGraphReview = verifyTrustExport(unpinnedGraph, 'trust-graph-impact', scope);
+    assert.deepEqual(unpinnedGraphReview.tlsTrustAnchorGaps.map(gap => gap.vantage), ['east']);
+    const alteredGraph = openSignedEnvelope(unpinnedGraph, 'trust-graph-impact', [scope.coordinator]).payload;
+    alteredGraph.graph.tlsTrustAnchorGaps = [];
+    alteredGraph.graph.revision = alteredGraph.input.revision = graphRevision(alteredGraph.graph);
+    assert.throws(() => verifyTrustExport(seal(alteredGraph, scope.privateKey), 'trust-graph-impact', scope),
+      /TLS trust anchor gaps differ from signed client observations/);
+    const omitted = openSignedEnvelope(unpinnedGraph, 'trust-graph-impact', [scope.coordinator]).payload;
+    omitted.graph.edges = omitted.graph.edges.filter(item => item.id !== edge.id);
+    omitted.graph.revision = omitted.input.revision = graphRevision(omitted.graph);
+    assert.throws(() => verifyTrustExport(seal(omitted, scope.privateKey), 'trust-graph-impact', scope), /Graph omitted a signed TLS trust anchor/);
     if (process.env.TRUSTSPAN_LDAPS_WORKFLOW_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_LDAPS_WORKFLOW_EVIDENCE, JSON.stringify({
       source: 'Disposable LDAP response fixture using actual TLS, two signed client locations and a pinned endpoint',
-      verification, missing, trustBroken, operationFailed, recovered,
+      evidenceClass: 'fixture', sourceRevision: process.env.GITHUB_SHA ?? null,
+      verification, missing, trustBroken, operationFailed, recovered, graph: graphEvidence, impact, cbom, transition,
+      unpinnedHealth, unpinnedCbom, unpinnedGraph,
     }, null, 2) + '\n');
   } finally {
     await new Promise(resolve => directoryServer.close(resolve));

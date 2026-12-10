@@ -13,6 +13,10 @@ const escaped = value => String(value).replace(/[&<>"']/g,
 
 function suiteCases(report) {
   return [
+    ...report.kem.cases.flatMap(result => [
+      { id: 'TS-KEM-01', name: `${result.direction}: derives the same ML-KEM-768 shared secret` },
+      { id: 'TS-KEM-01', name: `${result.direction}: derives a different secret for changed ciphertext` },
+    ]),
     ...report.cms.cases.flatMap(result => [
       { id: 'TS-CMS-01', name: `${result.direction}: verifies original CMS` },
       { id: 'TS-CMS-01', name: `${result.direction}: rejects changed signed bytes` },
@@ -52,10 +56,13 @@ export function summary(report) {
   const cutover = report.tls.liveCutover.flatMap(sequence => sequence.steps);
   return [
     '# Trustspan conformance summary', '',
+    `- Evidence class: ${report.evidenceClass}`,
     `- Scope: ${report.scope}`,
     `- Profile: ${report.profile}`,
     `- Freshness policy: ${report.freshnessPolicy.version} at ${report.freshnessPolicy.fixtureReceivedAt}`,
     `- Fixture SHA-256: \`${report.fixtureSha256}\``,
+    `- Standalone ML-KEM-768 comparisons: ${report.kem.cases.length}`,
+    ...report.kem.cases.map(result => `  - ${result.direction}: matching secret for valid ciphertext, different secret for changed ciphertext`),
     `- Detached CMS comparisons: ${report.cms.cases.length}`,
     `- Signed payment wire outcomes: ${report.tls.cases.length}`,
     `- Outcomes during live cutover: ${cutover.length}`,

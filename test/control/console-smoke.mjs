@@ -8,23 +8,31 @@ import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { inventoryStatement } from '../../src/release-inventory.mjs';
 import { observeAdmission, signArtifactManifest } from '../../src/release-artifacts.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
-import { digest, evidenceKeyId, measurement, nonce, seal, target } from '../../src/operator-evidence.mjs';
+import { digest, evidenceKeyId, measurement, nonce, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
+import { signDecision } from '../../src/trust-decisions.mjs';
+import { signFederatedCache } from '../../src/trust-federated-cache.mjs';
+import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { dnsChangeApproval } from '../../src/trust-dns-actions.mjs';
+import { dnsPolicy } from '../../src/trust-dns.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { inspectTrustBundle } from '../../src/trust-bundles.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signGraphSnapshot } from '../../src/trust-graph.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { verifyWorkflowCoverage } from '../../src/trust-workflow-coverage.mjs';
+import { verifyCurrentConsumerReview } from '../../src/trust-reload-review.mjs';
+import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { signWindowsFleet } from '../../src/trust-windows-fleet.mjs';
 import { signWindowsDns } from '../../src/trust-windows-dns.mjs';
 import { runWindowsDnsAction } from '../../src/trust-windows-dns-runner.mjs';
 import { hash } from '../../src/release-state.mjs';
+import { caControlRequest, signRotationAuthorization, verifyRotationAuthorization } from '../../src/trust-emergency.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'trustspan-console-'));
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -107,10 +115,13 @@ try {
   const entry = { id: 'checkout-service', name: 'Checkout gateway', ci: { id: 'checkout-ci', fqdn: fleetHost, owner, support } };
   const browserEntry = { id: 'entry:checkout', name: 'Customer browser' };
   const partner = { id: 'partner', name: 'Settlement partner' };
+  const responseTeam = { id: 'incident-response', name: 'Incident response operations' };
+  const responseService = { id: 'incident-coordination', name: 'Incident coordination', ci: { id: 'coordination-ci', support: responseTeam } };
   const edges = [{ id: hash({ from: browserEntry.id, to: entry.id }), from: browserEntry, to: entry,
     sources: ['configured-entry'], lastSeen: null }, { id: hash({ from: entry.id, to: partner.id }), from: entry, to: partner,
     sources: ['cmdb'], lastSeen: null }];
   trustPreview.discover(selected.targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges }],
+    services: [entry, partner, responseService],
     unmatched: [{ id: 'partner', name: 'Settlement partner', reason: 'unmatched-ci' }] });
   db.close();
   const workflowAPI = base + '/api/v1/trust-workflows/' + selected.targetId + '/checkout';
@@ -373,17 +384,45 @@ try {
   await page.locator('.trust-workflow').getByText('Customer browser → Checkout gateway', { exact: true }).waitFor();
   assert.match(await page.locator('#trust-health-targets').innerText(), /Healthy[\s\S]*Payments support/);
   assert.equal(await page.getByRole('button', { name: 'Confirm required paths' }).count(), 0);
+  await page.getByText(/Notification delivery.*No pending notifications/).waitFor();
+  const notificationDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed notification health' }).click();
+  const notificationFile = await notificationDownload;
+  assert.equal(notificationFile.suggestedFilename(), selected.targetId + '-notification-health.json');
+  const notificationEvidence = JSON.parse(readFileSync(await notificationFile.path(), 'utf8'));
+  const notificationHealth = verifyTrustExport(notificationEvidence, 'trust-notification-health', scope);
+  assert.deepEqual(notificationHealth.backlog, { pending: 0, queued: 0, retrying: 0, unrouted: 0, held: 0, oldestPendingAt: null });
   const healthButton = page.getByRole('button', { name: 'Download live workflow evidence' });
   await healthButton.focus();
   const healthDownload = page.waitForEvent('download');
   await healthButton.press('Enter');
   const healthFile = await healthDownload;
   assert.equal(healthFile.suggestedFilename(), 'checkout-live-health.json');
-  assert.equal(verifyTrustExport(JSON.parse(readFileSync(await healthFile.path(), 'utf8')), 'workflow-health',
-    verificationScope(verification)).status, 'healthy');
+  const healthEvidence = JSON.parse(readFileSync(await healthFile.path(), 'utf8'));
+  assert.equal(verifyTrustExport(healthEvidence, 'workflow-health', verificationScope(verification)).status, 'healthy');
+  const cbomButton = page.getByRole('button', { name: 'Download workflow CBOM evidence' });
+  await healthButton.focus();
+  await healthButton.press('Tab');
+  assert.ok(await cbomButton.evaluate(button => button === document.activeElement));
+  const scopedCbomRoute = '**/api/v1/trust-settings/*/cbom?*';
+  await page.route(scopedCbomRoute, route => route.fulfill({ status: 503, json: { error: 'Inventory temporarily unavailable' } }));
+  await cbomButton.press('Enter');
+  await page.getByText('Inventory temporarily unavailable', { exact: true }).waitFor();
+  await page.unroute(scopedCbomRoute);
+  const workflowCbomDownload = page.waitForEvent('download');
+  await cbomButton.focus();
+  await cbomButton.press('Enter');
+  const cbomFile = await workflowCbomDownload;
+  assert.equal(cbomFile.suggestedFilename(), 'checkout-cbom-evidence.json');
+  const cbomEvidence = JSON.parse(readFileSync(await cbomFile.path(), 'utf8'));
+  const cbomReview = verifyWorkflowCbomEvidence(cbomEvidence, verificationScope(verification));
+  assert.equal(cbomReview.workflow, 'checkout');
+  assert.equal(cbomReview.workflowHealthBound, true);
+  assert.equal(cbomReview.at, cbomReview.healthAt);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await cbomButton.evaluate(button => button.scrollWidth <= button.clientWidth));
     if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await page.locator('.trust-workflow').screenshot({
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-workflow-evidence-' + width + '.png'),
     });
@@ -429,6 +468,7 @@ try {
   await page.getByRole('heading', { name: 'Dynatrace' }).waitFor();
   await page.getByRole('button', { name: 'Add destination' }).click();
   await page.getByLabel('Delivery type').selectOption('teams');
+  assert.equal(await page.getByLabel('Receiver signing key ID').isVisible(), false);
   await page.getByLabel('Workflow ID').fill('checkout');
   await page.getByLabel('Workflow name').fill('Checkout');
   const dynatrace = page.locator('section.trust-settings-section').filter({ has: page.getByRole('heading', { name: 'Dynatrace', exact: true }) });
@@ -448,14 +488,27 @@ try {
   await page.getByLabel('Seed CI sys IDs').fill('1'.repeat(32));
   await page.getByLabel('Incident console origin').fill('https://127.0.0.1:1');
   await page.getByLabel('Webhook URL').fill('https://127.0.0.1:1/teams?sig=browser-test-teams');
+  await page.getByRole('button', { name: 'Add destination' }).click();
+  const backupDestination = page.getByRole('group', { name: 'Destination', exact: true }).last();
+  await backupDestination.getByLabel('Delivery type').selectOption('webhook');
+  const receiptSigner = evidenceKeyId(observer.publicKey);
+  await backupDestination.getByLabel('Receiver signing key ID').fill(receiptSigner);
+  await backupDestination.getByRole('checkbox', { name: 'Use as incident backup' }).press('Space');
+  assert.ok(await backupDestination.getByRole('checkbox', { name: 'Use as incident backup' }).isChecked());
+  assert.equal(await backupDestination.getByLabel('ServiceNow support group sys ID').isVisible(), false);
+  await backupDestination.getByLabel('Webhook URL').fill('https://127.0.0.1:1/backup?sig=browser-test-backup');
   const saved = page.waitForResponse(response => response.url().endsWith('/integrations') && response.request().method() === 'POST');
   await page.getByRole('button', { name: 'Save and discover' }).click();
   const response = await saved;
   assert.ok(response.ok(), await response.text());
-  assert.doesNotMatch(await response.text(), /browser-test-dt|browser-test-sn|browser-test-teams/);
+  assert.doesNotMatch(await response.text(), /browser-test-dt|browser-test-sn|browser-test-teams|browser-test-backup/);
   assert.equal(response.request().postDataJSON().config.dynatrace.discoverSynthetic, true);
   assert.equal(response.request().postDataJSON().config.incidentOrigin, 'https://127.0.0.1:1');
+  assert.deepEqual(response.request().postDataJSON().config.notifications.map(route => route.backup ?? false), [false, true]);
+  assert.equal(response.request().postDataJSON().config.notifications[1].receiptSigner, receiptSigner);
   await page.getByText('Stored. Leave blank to keep it.').first().waitFor();
+  assert.ok(await backupDestination.getByRole('checkbox', { name: 'Use as incident backup' }).isChecked());
+  assert.equal(await backupDestination.getByLabel('Receiver signing key ID').inputValue(), receiptSigner);
   await page.setViewportSize({ width: 390, height: 840 });
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.ok(await discoverSynthetic.isChecked());
@@ -466,6 +519,10 @@ try {
       await page.setViewportSize({ width, height: 840 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await destinations.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-alert-links-' + width + '.png') });
+      const selectedBackup = backupDestination.getByRole('checkbox', { name: 'Use as incident backup' });
+      await selectedBackup.focus();
+      assert.ok(await selectedBackup.isChecked());
+      await backupDestination.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-backup-settings-' + width + '.png') });
     }
     await page.setViewportSize({ width: 390, height: 840 });
   }
@@ -1375,6 +1432,8 @@ try {
   await page.getByRole('button', { name: 'Download CycloneDX CBOM' }).click();
   assert.equal((await cbomDownload).suggestedFilename(), 'trustspan-cbom.json');
   await settingsView.selectOption('transitions');
+  await page.getByLabel('Cryptographic purpose').selectOption('ssh-key-establishment');
+  await page.getByText('Enter comma-separated SSH key exchange names, such as curve25519-sha256.').waitFor();
   await page.getByLabel('Cryptographic purpose').selectOption('tls-server-public-key');
   await page.getByLabel('Successor selections').fill('rsa:2048');
   await page.getByRole('button', { name: 'Measure transition' }).click();
@@ -1386,7 +1445,7 @@ try {
   assert.equal(transitionFile.suggestedFilename(), 'trust-transition-checkout.json');
   const report = JSON.parse(readFileSync(await transitionFile.path(), 'utf8'));
   assert.equal(verifyTrustExport(report, 'trust-transition', scope).probeReceiptsVerified, undefined);
-  const includeReceipts = page.getByRole('checkbox', { name: 'Include signed TLS probe receipts' });
+  const includeReceipts = page.getByRole('checkbox', { name: 'Include signed receipts' });
   await includeReceipts.check();
   await page.getByRole('button', { name: 'Measure transition' }).click();
   await page.getByRole('heading', { name: 'Signed probe attempts · live' }).waitFor();
@@ -1396,7 +1455,9 @@ try {
   const reportWithReceipts = JSON.parse(readFileSync(await receiptFile.path(), 'utf8'));
   assert.equal(verifyTrustExport(reportWithReceipts, 'trust-transition', scope).probeReceiptsVerified, 1);
   await page.getByLabel('Cryptographic purpose').selectOption('delegated-credential');
-  await includeReceipts.waitFor({ state: 'hidden' });
+  await includeReceipts.waitFor({ state: 'visible' });
+  assert.equal(await includeReceipts.isChecked(), true);
+  await includeReceipts.uncheck();
   await page.getByLabel('Cryptographic purpose').selectOption('tls-server-public-key');
   assert.equal(await includeReceipts.isChecked(), false);
   await page.getByRole('button', { name: 'Measure transition' }).click();
@@ -1473,6 +1534,28 @@ try {
   await inbox.getByLabel('Mitigation note').fill('Restored the approved checkout certificate and started client verification.');
   await inbox.getByRole('button', { name: 'Add mitigation note' }).click();
   await inbox.getByText('Mitigation by operator-console', { exact: true }).waitFor();
+  const reassign = inbox.getByText('Reassign response', { exact: true });
+  await reassign.press('Enter');
+  const newResponseGroup = inbox.getByLabel('New response group');
+  await newResponseGroup.selectOption(responseTeam.id);
+  const reason = inbox.getByLabel('Reason for reassignment');
+  assert.equal(await reason.evaluate(input => input.form.checkValidity()), false);
+  await reason.fill('Escalated checkout recovery to the incident response team.');
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    for (const width of [390, 1440]) {
+      await inbox.setViewportSize({ width, height: 900 });
+      await reason.focus();
+      assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await inbox.locator('[data-incident-assignment]').screenshot({
+        path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-reassign-' + width + '.png'),
+      });
+    }
+  }
+  await inbox.getByRole('button', { name: 'Notify new response group' }).click();
+  await inbox.getByText('Response assigned to ' + responseTeam.name + ' by operator-console', { exact: true }).waitFor();
+  assert.ok(await reassign.evaluate(input => input === document.activeElement));
+  await inbox.locator('.incident-facts').getByText(responseTeam.name, { exact: true }).waitFor();
+  await inbox.locator('.incident-facts').getByText('Assigned team delivery Unknown', { exact: true }).waitFor();
   await inbox.getByRole('button', { name: 'Back to incidents' }).click();
   await inbox.getByRole('button', { name: /Checkout.*Trust failure/ }).focus();
   await inbox.setViewportSize({ width: 1440, height: 980 });
@@ -1505,11 +1588,18 @@ try {
       { ...checkout, id: 'f'.repeat(64), workflow: 'refund', name: 'Refund approval' },
     ] } });
   });
+  let assignmentAcceptedAt = null;
   await inbox.route('**/incident?id=*', async route => {
     const response = await route.fetch();
     const report = await response.json();
     await route.fulfill({ response, json: { ...report, response: { ...report.response,
       requirements: report.response.requirements.map(row => ({ ...row, status: 'verified' })),
+      assignmentDelivery: { acceptedAt: assignmentAcceptedAt, sharedOrBackupAccepted: true },
+      notification: { status: 'delivered', deliveredAt: new Date().toISOString(), events: [{
+        kind: 'trust-incident-opened', backup: { route: 'incident-backup' },
+        routes: [{ kind: 'teams', name: 'payments-operations', status: 'destination-rejected', attempts: 1 },
+          { kind: 'webhook', name: 'incident-backup', status: 'delivered', attempts: 1 }],
+      }] },
       otherRequirements: [{ from: 'Payments', to: 'Order settlement service', vantage: 'Partner gateway',
         status: 'unverified', supportGroup: 'Financial operations support',
         outcome: 'settlement queued', detail: 'Waiting for the signed settlement result.' }],
@@ -1524,6 +1614,20 @@ try {
   assert.equal(await group.getByRole('button', { name: /Invoice approval/ }).count(), 1);
   assert.equal(await group.getByRole('button', { name: /Refund approval/ }).count(), 0);
   await group.getByRole('button', { name: /Checkout.*Trust failure/ }).click();
+  await inbox.locator('.incident-facts').getByText('Assigned team delivery Unknown · Shared or backup destination accepted',
+    { exact: true }).waitFor();
+  await inbox.getByText('Delivery by destination', { exact: true }).click();
+  await inbox.getByText('Delivered to backup · incident-backup', { exact: true }).waitFor();
+  await inbox.getByText(/payments-operations · Rejected by destination/).waitFor();
+  if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+    for (const width of [390, 1440]) {
+      await inbox.setViewportSize({ width, height: 900 });
+      assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await inbox.locator('details').filter({ hasText: 'Delivery by destination' }).screenshot({
+        path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-backup-' + width + '.png'),
+      });
+    }
+  }
   await inbox.getByRole('heading', { name: 'Suspected relationship' }).waitFor();
   await inbox.getByText('Shared credential observed · cause unverified', { exact: true }).waitFor();
   await inbox.getByRole('heading', { name: 'Other required checks' }).waitFor();
@@ -1537,6 +1641,19 @@ try {
     assert.ok(await inbox.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await inbox.locator('#incident-detail').screenshot({
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-relationships-' + width + '.png'),
+    });
+  }
+  assignmentAcceptedAt = new Date().toISOString();
+  await inbox.getByRole('button', { name: 'Back to incidents' }).click();
+  await inbox.getByRole('button', { name: /Checkout.*Trust failure/ }).click();
+  const teamDelivery = inbox.locator('.incident-facts').getByText(/^Assigned team delivery confirmed · /u);
+  await teamDelivery.waitFor();
+  for (const width of [390, 1440]) {
+    await inbox.setViewportSize({ width, height: 980 });
+    await teamDelivery.scrollIntoViewIfNeeded();
+    assert.ok(await teamDelivery.evaluate(node => node.scrollWidth <= node.clientWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await inbox.locator('.incident-facts').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-incident-team-delivery-' + width + '.png'),
     });
   }
   await inbox.close();
@@ -1592,6 +1709,48 @@ try {
   const signer = key => digest(createPublicKey(key).export({ type: 'spki', format: 'der' }));
   await page.getByLabel('Location and signing key digest, one pair per line').filter({ visible: true }).fill(
     'east-client=' + signer(observer.publicKey) + '\nwest-client=' + signer(partnerObserver.publicKey));
+  const httpsEndpoint = page.getByLabel('HTTPS endpoint for Checkout gateway', { exact: true });
+  const httpsObservers = page.getByText('Observer locations for Checkout gateway', { exact: true }).locator('..');
+  const beforeHttpsViewport = page.viewportSize();
+  await httpsEndpoint.fill('http://checkout.corp.example/orders');
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  await page.getByText('Enter an HTTPS URL without credentials or a fragment.', { exact: true }).waitFor();
+  const checkoutUrl = 'https://checkout.corp.example:8443/orders?mode=check';
+  await httpsEndpoint.fill(checkoutUrl);
+  const oldHttpsField = await httpsEndpoint.elementHandle();
+  const confirmPaths = () => page.waitForResponse(response => response.url().endsWith('/checkout/confirm') &&
+    response.request().method() === 'POST');
+  const savedHttps = confirmPaths();
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  const savedHttpsResponse = await savedHttps;
+  assert.equal(savedHttpsResponse.status(), 200);
+  assert.ok(!savedHttpsResponse.request().postData().includes(checkoutUrl), 'The request path and query are represented only by a digest');
+  const httpsPin = { hostname: 'checkout.corp.example', port: 8443, requestTargetSha256: digest('/orders?mode=check') };
+  assert.deepEqual((await savedHttpsResponse.json()).vantages[edges[0].id].map(location => location.endpoint), [httpsPin, httpsPin]);
+  await page.waitForFunction(element => !element.isConnected, oldHttpsField);
+  await page.locator('summary').getByText('Checkout', { exact: true }).click();
+  const keepEndpoint = page.getByRole('checkbox', { name: 'Keep enrolled HTTPS endpoint' }).filter({ visible: true });
+  await keepEndpoint.waitFor();
+  assert.equal(await keepEndpoint.isChecked(), true);
+  const keptHttps = confirmPaths();
+  const previousKeep = await keepEndpoint.elementHandle();
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  assert.deepEqual((await (await keptHttps).json()).vantages[edges[0].id][0].endpoint, httpsPin);
+  await page.waitForFunction(element => !element.isConnected, previousKeep);
+  await page.locator('summary').getByText('Checkout', { exact: true }).click();
+  await keepEndpoint.waitFor();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await httpsObservers.evaluate(element => element.scrollWidth <= element.clientWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) {
+      await httpsObservers.screenshot({ path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-https-endpoint-' + width + '.png') });
+    }
+  }
+  await page.setViewportSize(beforeHttpsViewport);
+  await keepEndpoint.focus();
+  await page.keyboard.press('Space');
+  assert.equal(await keepEndpoint.isChecked(), false);
   const ldapsEndpoint = page.getByLabel('LDAPS endpoint for Checkout gateway', { exact: true });
   await ldapsEndpoint.fill('ldaps://dc.corp.example:3269');
   const oldLdapsField = await ldapsEndpoint.elementHandle();
@@ -1655,6 +1814,10 @@ try {
   await page.getByLabel('Verifier source ID').filter({ visible: true }).fill('checkout-verifier');
   await page.getByLabel('Verifier signing key digest').filter({ visible: true }).fill(signer(verifierObserver.publicKey));
   await page.getByLabel('Retired credential digest').filter({ visible: true }).fill(hash('fixture-retired-grant'));
+  const delegatedActor = hash('checkout agent');
+  const delegatedPrincipal = hash('checkout principal');
+  await page.getByLabel('Expected acting agent digest').filter({ visible: true }).fill(delegatedActor);
+  await page.getByLabel('Expected represented principal digest').filter({ visible: true }).fill(delegatedPrincipal);
   await page.getByText('Trust consumers for Checkout gateway', { exact: true }).click();
   await page.getByRole('button', { name: 'Add trust consumer' }).click();
   await page.getByLabel('Consumer ID', { exact: true }).fill('checkout-bundle');
@@ -1685,10 +1848,75 @@ try {
   await page.getByText('Awaiting a signed decision for this operation.', { exact: true }).filter({ visible: true }).waitFor();
   const enrolled = await fetch(base + '/api/v1/trust-workflows/' + selected.targetId,
     { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
+  assert.equal(enrolled.workflows[0].decisions[edges[0].id].actorSha256, delegatedActor);
+  assert.equal(enrolled.workflows[0].decisions[edges[0].id].principalSha256, delegatedPrincipal);
   assert.equal(enrolled.workflows[0].consumers[0].id, 'checkout-bundle');
   assert.equal(enrolled.workflows[0].consumers[0].declaredDigest, consoleBundle.digest);
   assert.deepEqual(enrolled.workflows[0].consumers[0].declaredBundle, consoleBundle);
   assert.equal(enrolled.workflows[0].telemetry[0].source, 'edge-listener');
+  await openView(page, 'Trust setup');
+  await settingsView.selectOption('graph');
+  const identityLookup = page.getByText('Find a delegated identity', { exact: true });
+  await identityLookup.press('Enter');
+  const identitySearch = identityLookup.locator('..');
+  const lookupRole = identitySearch.getByLabel('Identity role', { exact: true });
+  const identityDigest = identitySearch.getByLabel('Identity digest', { exact: true });
+  const identityTrace = identitySearch.getByRole('button', { name: 'Trace identity consumers', exact: true });
+  const downloadIdentityLookup = async () => {
+    const pending = page.waitForEvent('download');
+    await identitySearch.getByRole('button', { name: 'Download signed graph report' }).click();
+    return JSON.parse(readFileSync(await (await pending).path(), 'utf8'));
+  };
+  await identityDigest.fill(delegatedActor.toUpperCase());
+  await identityDigest.press('Enter');
+  const identityCoverage = identitySearch.getByRole('heading', { name: 'Unknown delegated identity coverage' });
+  await identityCoverage.waitFor();
+  const identityResult = identityCoverage.locator('..');
+  const bindingsHeading = identityResult.getByRole('heading', { name: 'Agent and principal bindings' });
+  const identityBindings = bindingsHeading.locator('xpath=following-sibling::details[1]');
+  await identityBindings.locator('summary').press('Enter');
+  const operationsOwner = 'Payments support';
+  await identityBindings.getByText('Enrolled agent ' + delegatedActor.slice(0, 12) + ' · Enrolled principal ' +
+    delegatedPrincipal.slice(0, 12) + ' · ' + operationsOwner, { exact: true }).first().waitFor({ state: 'visible' });
+  const agentLookupEvidence = await downloadIdentityLookup();
+  const agentLookupReview = verifyTrustExport(agentLookupEvidence, 'trust-target-graph-impact', scope);
+  assert.equal(agentLookupReview.subject.kind, 'workload');
+  assert.equal(agentLookupReview.subject.ref, delegatedActor);
+  assert.deepEqual(agentLookupReview.delegation[0].bindings.map(row => [row.vantage, row.owner.name, row.status]),
+    [['east-client', operationsOwner, 'unknown'], ['west-client', operationsOwner, 'unknown']]);
+  const previousViewport = page.viewportSize();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS) {
+      await identitySearch.locator('form').screenshot({ path: join(process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS, 'delegated-lookup-' + width + '.png') });
+      await identityResult.screenshot({ path: join(process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS, 'delegated-coverage-' + width + '.png') });
+    }
+  }
+  await page.setViewportSize(previousViewport);
+  await lookupRole.selectOption('principalSha256');
+  assert.equal(await identityCoverage.count(), 0);
+  await identityTrace.click();
+  await identitySearch.getByText('No workflows matched this principal in the search.', { exact: true }).waitFor();
+  const noPrincipalEvidence = await downloadIdentityLookup();
+  const noPrincipal = verifyTrustExport(noPrincipalEvidence, 'trust-target-graph-impact', scope);
+  assert.equal(noPrincipal.subject.ref, delegatedActor);
+  assert.equal(noPrincipal.matched, 0);
+  await identityDigest.fill(delegatedPrincipal);
+  await identityTrace.click();
+  await identityCoverage.waitFor();
+  const principalLookupEvidence = await downloadIdentityLookup();
+  const principalLookupReview = verifyTrustExport(principalLookupEvidence, 'trust-target-graph-impact', scope);
+  assert.equal(principalLookupReview.subject.kind, 'service-account');
+  assert.equal(principalLookupReview.subject.ref, delegatedPrincipal);
+  assert.equal(principalLookupReview.matched, 1);
+  if (process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS, 'agent-impact.json'), JSON.stringify(agentLookupEvidence) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS, 'principal-impact.json'), JSON.stringify(principalLookupEvidence) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
+  }
+  await openView(page, 'Trust health');
+  console.log('Chrome verified role-specific delegated identity search, attributed Unknown observers, and signed agent and principal reports.');
   const nextDigest = hash('fixture successor bundle');
   for (const [stage, digest, source] of [['issued', nextDigest, issuingObserver], ['distributed', nextDigest, distributionObserver],
     ['loaded', consoleBundle.digest, runtimeObserver]]) {
@@ -1725,12 +1953,25 @@ try {
   assert.equal((await send('approver', 'telemetry', telemetry)).status, 403);
   assert.equal((await send('collector', 'monitor', { version: enrolled.workflows[0].version, policy })).status, 403);
   assert.equal((await fetch(base + '/api/v1/releases', { headers: { authorization: 'Bearer ' + roles.collector } })).status, 403);
+  await wait(25);
   assert.equal((await send('collector', 'telemetry', telemetry)).status, 200);
   await openView(page, 'Trust health');
   const consumerStatus = page.getByText('checkout-bundle · east-client · loaded different digest', { exact: true });
   await consumerStatus.click();
   await page.getByText('loaded · different digest', { exact: true }).waitFor();
   await page.getByText('exercised · unknown', { exact: true }).waitFor();
+  await page.getByText('Same-operation application outcome · Unknown', { exact: true }).waitFor();
+  await page.getByText(/Reload · Unknown · First observed use · Unknown/).waitFor();
+  const currentDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download current consumer evidence' }).click();
+  const currentFile = await currentDownload;
+  assert.equal(currentFile.suggestedFilename(), 'checkout-consumer-review.json');
+  const currentReview = verifyCurrentConsumerReview(JSON.parse(readFileSync(await currentFile.path(), 'utf8')), verificationScope(verification));
+  assert.equal(currentReview.workflow, 'checkout');
+  const [reviewedConsumer] = currentReview.consumers;
+  assert.equal(reviewedConsumer.stageStatus, 'loaded-different-digest');
+  assert.equal(reviewedConsumer.timing.reloadMs, null);
+  assert.equal(reviewedConsumer.applicationOutcome.status, 'unverified');
   const processExport = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download signed consumer report' }).click();
   assert.equal((await processExport).suggestedFilename(), 'checkout-consumers.json');
@@ -1738,10 +1979,49 @@ try {
   await runtimeDetails.locator('summary').click();
   await runtimeDetails.getByText('edge-listener · east-client · degraded').waitFor();
   await runtimeDetails.getByRole('button', { name: 'View recent runtime events' }).click();
-  await runtimeDetails.getByRole('listitem').getByText(/failed · handshake rejected/).waitFor();
+  const runtimeFailure = runtimeDetails.getByRole('listitem').filter({ hasText: 'failed · handshake rejected' });
+  await runtimeFailure.getByText(/Coordinator receipt/).waitFor();
+  const [displayedObservation, displayedReceipt] = await runtimeFailure.locator('time').evaluateAll(items => items.map(item => item.dateTime));
+  assert.equal(displayedObservation, telemetryTime);
+  assert.ok(displayedReceipt > displayedObservation, 'The console shows the recorded receipt rather than the observation time');
+  const { payload: signedTelemetry } = openSignedEnvelope(telemetry, 'workflow-telemetry', verificationScope(verification).trust.evidenceKeys);
+  const incompleteTelemetry = signTelemetry({ ...signedTelemetry, observedAt: new Date().toISOString(), coverage: 'unavailable',
+    coverageReason: 'grail-access-denied', batchSha256: hash('fixture coverage heartbeat'), events: [] }, telemetryObserver.privateKey);
+  assert.equal((await send('collector', 'telemetry', incompleteTelemetry)).status, 200);
+  await runtimeDetails.getByRole('button', { name: 'View recent runtime events' }).click();
+  await runtimeDetails.getByText(/Grail access denied/).waitFor();
+  const credentialUnavailable = signTelemetry({ ...signedTelemetry, observedAt: new Date().toISOString(), coverage: 'unavailable',
+    coverageReason: 'grail-authentication-unavailable', batchSha256: hash('fixture unavailable Grail credential'), events: [] }, telemetryObserver.privateKey);
+  assert.equal((await send('collector', 'telemetry', credentialUnavailable)).status, 200);
+  await runtimeDetails.getByRole('button', { name: 'View recent runtime events' }).click();
+  await runtimeDetails.getByText(/Grail credential unavailable/).waitFor();
   const runtimeDownload = page.waitForEvent('download');
   await runtimeDetails.getByRole('button', { name: 'Download signed runtime report' }).click();
-  assert.equal((await runtimeDownload).suggestedFilename(), 'checkout-runtime.json');
+  const runtimeFile = await runtimeDownload;
+  assert.equal(runtimeFile.suggestedFilename(), 'checkout-runtime.json');
+  const runtimeReport = JSON.parse(readFileSync(await runtimeFile.path(), 'utf8'));
+  const checkedReceipt = verifyTrustExport(runtimeReport, 'trust-runtime-report', verificationScope(verification))
+    .runtimeEventReceipts.find(item => item.eventSha256 === hash('fixture TLS rejection'));
+  assert.equal(checkedReceipt.receivedAt, displayedReceipt);
+  const runtimeReview = verifyTrustExport(runtimeReport, 'trust-runtime-report', verificationScope(verification));
+  assert.ok(runtimeReview.heartbeatCoverage.some(row => row.source === 'edge-listener' && row.status === 'receipt-verified'));
+  assert.equal(runtimeReview.sourceCoverage.find(row => row.source === 'edge-listener').collectionIssues[0].reason, 'grail-authentication-unavailable');
+  const resumedTelemetry = signTelemetry({ ...signedTelemetry, observedAt: new Date().toISOString(),
+    batchSha256: hash('fixture restored heartbeat'), events: [] }, telemetryObserver.privateKey);
+  assert.equal((await send('collector', 'telemetry', resumedTelemetry)).status, 200);
+  const runtimeEventsRoute = '**/checkout/runtime-report';
+  await page.route(runtimeEventsRoute, async route => {
+    const response = await route.fetch();
+    const report = await response.json();
+    const event = report.sources.find(row => row.rule.source === 'edge-listener').recent[0];
+    event.event.operationSha256 = hash('console migrated runtime probe');
+    event.correlated = { probeAt: event.event.at, probeResult: 'unverified', receivedAt: { probe: null, verifier: null, outcome: null },
+      verifier: null, outcome: null };
+    await route.fulfill({ response, json: report });
+  });
+  await runtimeDetails.getByRole('button', { name: 'View recent runtime events' }).click();
+  await runtimeDetails.getByText('Probe receipt time Unknown', { exact: true }).waitFor();
+  await page.unroute(runtimeEventsRoute);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -1819,6 +2099,115 @@ try {
   }
   await settingsView.selectOption('graph');
   await page.getByRole('heading', { name: 'Directed trust graph' }).waitFor();
+  const meshLookup = page.getByText('Find an X.509 certificate', { exact: true });
+  await meshLookup.press('Enter');
+  const meshSearch = meshLookup.locator('..');
+  const meshFingerprint = meshSearch.getByLabel('Certificate fingerprint', { exact: true });
+  const meshTrace = meshSearch.getByRole('button', { name: 'Trace certificate consumers', exact: true });
+  const replayMeshDownload = async () => {
+    const pending = page.waitForEvent('download');
+    await meshSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+    return verifyTrustExport(JSON.parse(readFileSync(await (await pending).path(), 'utf8')), 'trust-target-graph-impact', scope);
+  };
+  for (const fingerprint of [meshClient, meshIssuer]) {
+    await meshFingerprint.fill(fingerprint);
+    const response = page.waitForResponse(response => response.url().endsWith('/graph-impact') && response.request().method() === 'POST');
+    await meshTrace.click();
+    assert.ok((await response).ok(), 'The enrolled target accepts the exact mTLS certificate search');
+    await meshSearch.getByText(/1 workflow entry reached/).waitFor();
+    const replay = await replayMeshDownload();
+    assert.deepEqual([replay.subject.ref, replay.affectedWorkflows, replay.workflowDependencies[0].workflow], [fingerprint, 1, 'checkout']);
+  }
+  await meshFingerprint.fill(hash('unseen mesh certificate'));
+  await meshTrace.click();
+  await meshSearch.getByText('No workflows matched this certificate in the search.', { exact: true }).waitFor();
+  const meshCoverageHeading = meshSearch.getByRole('heading', { name: 'Unknown certificate coverage' });
+  const meshCoverage = meshCoverageHeading.locator('..');
+  await meshCoverage.locator('summary').getByText('Checkout', { exact: true }).press('Enter');
+  await meshCoverage.getByText(/mTLS client or issuer · edge-listener · No current signed match in mTLS listener telemetry/).waitFor();
+  const meshAbsent = await replayMeshDownload();
+  assert.equal(meshAbsent.matched, 0);
+  assert.ok(meshAbsent.coverageWorkflows.find(item => item.workflow === 'checkout').gaps.some(gap =>
+    gap.certificateRole === 'mtls-peer' && gap.source === 'edge-listener' && gap.vantage === 'east-client'));
+  console.log('Chrome verified exact mTLS client and issuer search, Unknown listener coverage, and signed downloads.');
+  await meshLookup.press('Enter');
+  const policyLookup = page.getByText('Find a workflow policy', { exact: true });
+  await policyLookup.press('Enter');
+  const policySearch = policyLookup.locator('..');
+  const policyDigest = policySearch.getByLabel('Policy digest', { exact: true });
+  const tracePolicy = policySearch.getByRole('button', { name: 'Trace policy consumers', exact: true });
+  await policyDigest.fill(policy.toUpperCase());
+  await tracePolicy.click();
+  await policySearch.getByRole('heading', { name: 'Live policy evidence', exact: true }).waitFor();
+  const policyDownload = page.waitForEvent('download');
+  await policySearch.getByRole('button', { name: 'Download signed graph report' }).click();
+  const policyReceipt = verifyTrustExport(JSON.parse(readFileSync(await (await policyDownload).path(), 'utf8')), 'trust-target-graph-impact', scope);
+  const livePolicy = policyReceipt.policyEvaluations.find(item => item.workflow === 'checkout');
+  assert.equal(livePolicy.policy, policy);
+  assert.ok(livePolicy.requiredPairs > 0 && livePolicy.evidenceSha256);
+  await policyDigest.fill(hash('absent console monitoring policy'));
+  await tracePolicy.click();
+  await policySearch.getByText('No workflows matched this policy in the search.', { exact: true }).waitFor();
+  await policyLookup.press('Enter');
+  console.log('Chrome verified active policy lookup, signed same-cutoff coverage, and a no-match policy search.');
+  const storeLookup = page.getByText('Find a trust-store digest', { exact: true });
+  await storeLookup.press('Enter');
+  const storeSearch = storeLookup.locator('..');
+  const storeDigest = storeSearch.getByLabel('Trust-store digest', { exact: true });
+  const traceStore = storeSearch.getByRole('button', { name: 'Trace trust material consumers', exact: true });
+  await storeDigest.fill(consoleBundle.digest);
+  await traceStore.click();
+  await storeSearch.getByText(/1 workflow entry reached/).waitFor();
+  const storeDownload = page.waitForEvent('download');
+  await storeSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+  const storeReceipt = verifyTrustExport(JSON.parse(readFileSync(await (await storeDownload).path(), 'utf8')), 'trust-target-graph-impact', scope);
+  assert.deepEqual([storeReceipt.subject.ref, storeReceipt.workflowDependencies[0].workflow], [consoleBundle.digest, 'checkout']);
+  assert.ok(storeReceipt.coverageWorkflows.find(row => row.workflow === 'checkout').gaps.some(gap =>
+    gap.consumer.id === 'checkout-bundle' && gap.consumer.use === 'unknown'));
+  await storeDigest.fill(hash('unseen console trust-store material'));
+  await traceStore.click();
+  await storeSearch.getByText('No workflows matched this trust material in the search.', { exact: true }).waitFor();
+  await storeSearch.getByRole('heading', { name: 'Unknown trust-store coverage', exact: true }).waitFor();
+  await storeLookup.press('Enter');
+  console.log('Chrome verified direct trust-store digest lookup, Unknown runtime coverage, and the signed target report.');
+  const artifactLookup = page.getByText('Find an artifact signing key', { exact: true });
+  await artifactLookup.press('Enter');
+  const artifactSearch = artifactLookup.locator('..');
+  const artifactSigner = evidenceKeyId(publisher.publicKey);
+  await artifactSearch.getByLabel('Artifact signing key fingerprint', { exact: true }).fill(artifactSigner.toUpperCase());
+  const artifactRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/graph-impact'));
+  await artifactSearch.getByRole('button', { name: 'Trace artifact signer consumers', exact: true }).click();
+  assert.deepEqual((await artifactRequest).postDataJSON(), {
+    artifactSignerSha256: artifactSigner, action: 'revoke', scope: 'target', direction: 'consumers',
+  });
+  await artifactSearch.getByText('No workflows matched this artifact signing key in the search.', { exact: true }).waitFor();
+  const artifactCoverage = artifactSearch.getByRole('heading', { name: 'Unknown installed artifact coverage', exact: true }).locator('..');
+  await artifactCoverage.locator('summary').getByText('Checkout', { exact: true }).press('Enter');
+  await artifactCoverage.getByText(/No current signed installed-artifact evidence/).waitFor();
+  const artifactDownload = page.waitForEvent('download');
+  await artifactSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+  const artifactReceipt = verifyTrustExport(JSON.parse(readFileSync(await (await artifactDownload).path(), 'utf8')), 'trust-target-graph-impact', scope);
+  assert.deepEqual([artifactReceipt.subject.ref, artifactReceipt.matched, artifactReceipt.coverageProtocol], [artifactSigner, 0, 'installed-artifact-signer']);
+  assert.ok(artifactReceipt.coverageWorkflows.find(item => item.workflow === 'checkout').gaps.some(gap => gap.path === edges[0].id));
+  await artifactLookup.press('Enter');
+  console.log('Chrome verified exact artifact signing-key search and signed Unknown deployment coverage after admission.');
+  const artifactAlgorithmLookup = page.getByText('Find a cryptographic algorithm', { exact: true });
+  await artifactAlgorithmLookup.press('Enter');
+  const artifactAlgorithmSearch = artifactAlgorithmLookup.locator('..');
+  await artifactAlgorithmSearch.getByLabel('Algorithm purpose').selectOption('artifact-signature');
+  await artifactAlgorithmSearch.getByLabel('Algorithm', { exact: true }).fill('Ed25519');
+  await artifactAlgorithmSearch.getByRole('button', { name: 'Trace algorithm consumers', exact: true }).click();
+  await artifactAlgorithmSearch.getByText('No workflows matched this algorithm in the search.', { exact: true }).waitFor();
+  await artifactAlgorithmSearch.getByRole('heading', { name: 'Unknown artifact signature coverage', exact: true }).waitFor();
+  const artifactAlgorithmDownload = page.waitForEvent('download');
+  await artifactAlgorithmSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+  const artifactAlgorithm = verifyTrustExport(JSON.parse(readFileSync(await (await artifactAlgorithmDownload).path(), 'utf8')),
+    'trust-target-graph-impact', scope);
+  assert.deepEqual([artifactAlgorithm.subject.ref, artifactAlgorithm.matched], ['artifact-signature:ed25519', 0]);
+  assert.ok(artifactAlgorithm.coverageWorkflows.find(row => row.workflow === 'checkout').gaps.some(gap =>
+    gap.path === edges[0].id && gap.reason === 'No current signed installed-artifact evidence'));
+  await artifactAlgorithmLookup.press('Enter');
+  console.log('Chrome verified target-wide artifact algorithm search, attributed Unknown coverage, and offline replay.');
   const sources = page.getByText('Graph sources and declared relationships', { exact: true });
   await sources.click();
   await page.getByText('Enroll or update a graph source', { exact: true }).click();
@@ -1832,10 +2221,23 @@ try {
   assert.equal(graphSource.id, 'checkout-trust');
   const checkoutGraph = { kind: 'service', ref: entry.id, name: entry.name };
   const queueGraph = { kind: 'queue', ref: 'settlement-queue', name: 'Settlement queue' };
-  const posted = signGraphSnapshot({ targetSha256: selected.targetSha256, workflow: 'checkout', version: savedGraph.version,
+  const adapterSnapshot = { targetSha256: selected.targetSha256, workflow: 'checkout', version: savedGraph.version,
     enrollment: graphSource.enrollment, source: graphSource.id, observedAt: new Date().toISOString(), coverage: 'complete',
-    edges: [{ from: checkoutGraph, to: queueGraph, relation: 'publishes-to' }] }, graphObserver.privateKey);
-  assert.equal((await send('collector', 'graph-source', posted)).status, 200);
+    edges: [{ from: checkoutGraph, to: queueGraph, relation: 'publishes-to' }] };
+  const collectorConfig = put('graph-collector.json', { snapshot: adapterSnapshot, signingKeyFile: put('graph-adapter.pem', graphObserver.privateKey),
+    coordinator: { origin: base, target: selected.targetId, tokenEnv: 'TRUSTSPAN_GRAPH_FIXTURE_TOKEN' } });
+  const graphCollector = fileURLToPath(new URL('../../src/trust-graph-collector.mjs', import.meta.url));
+  const runCollector = () => JSON.parse(execFileSync(process.execPath, [graphCollector, collectorConfig], {
+    encoding: 'utf8', env: { ...process.env, TRUSTSPAN_GRAPH_FIXTURE_TOKEN: roles.collector },
+  }));
+  const applied = runCollector();
+  const duplicate = runCollector();
+  for (const [result, disposition] of [[applied, 'applied'], [duplicate, 'duplicate']]) {
+    assert.equal(result.disposition, disposition);
+    const receipt = verifyTrustExport(result.receipt, 'trust-graph-source-receipt', verificationScope(verification));
+    assert.equal(receipt.disposition, disposition);
+    assert.equal(receipt.snapshotSha256, hash(signGraphSnapshot(adapterSnapshot, graphObserver.privateKey)));
+  }
   await page.getByRole('button', { name: 'Reload graph' }).click();
   await page.getByLabel('Start at', { exact: true }).selectOption({ label: 'Settlement queue · queue' });
   await sources.click();
@@ -1867,22 +2269,138 @@ try {
   await page.getByLabel('Trace', { exact: true }).selectOption('consumers');
   await page.getByLabel('Search scope', { exact: true }).selectOption('target');
   await page.getByRole('button', { name: 'Trace trust relationships' }).click();
-  await page.getByText(/1 workflow searched/).waitFor();
+  await page.getByText('1 workflow searched · 1 workflow entry reached', { exact: true }).filter({ visible: true }).waitFor();
   const targetDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download signed graph report' }).click();
   const targetRecord = await targetDownload;
   assert.equal(verifyTrustExport(JSON.parse(readFileSync(await targetRecord.path(), 'utf8')), 'trust-target-graph-impact',
     verificationScope(verification)).affectedWorkflows, 1);
+  const retiredGrant = hash('fixture-retired-grant');
+  await page.getByLabel('Start at', { exact: true }).selectOption(hash({ kind: 'credential', ref: retiredGrant }));
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByRole('heading', { name: 'Retired credential checks' }).waitFor();
+  const retiredChecks = page.locator('h4:has-text("Retired credential checks") + details');
+  await retiredChecks.locator('summary').click();
+  for (const observer of ['east-client', 'west-client']) {
+    await retiredChecks.getByText('Checkout gateway · ' + observer + ' · Unknown', { exact: true }).waitFor();
+  }
+  const retiredDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed graph report' }).click();
+  const retiredReview = verifyTrustExport(JSON.parse(readFileSync(await (await retiredDownload).path(), 'utf8')), 'trust-target-graph-impact',
+    verificationScope(verification));
+  assert.deepEqual(retiredReview.retirementControls[0].checks.map(check => [check.path, check.vantage, check.status]), [
+    [edges[0].id, 'east-client', 'unknown'], [edges[0].id, 'west-client', 'unknown'],
+  ]);
+  const tlsGraph = await fetch(graphUrl, { headers: { authorization: 'Bearer ' + roles.operator } }).then(response => response.json());
+  const tlsSubject = { kind: 'algorithm', ref: 'server-public-key:rsa:2048', name: 'rsa:2048 · server-public-key',
+    id: hash({ kind: 'algorithm', ref: 'server-public-key:rsa:2048' }) };
+  const sshSubject = { kind: 'algorithm', ref: 'ssh-key-establishment:curve25519-sha256', name: 'curve25519-sha256 · ssh-key-establishment',
+    id: hash({ kind: 'algorithm', ref: 'ssh-key-establishment:curve25519-sha256' }) };
+  const gateway = tlsGraph.nodes.find(node => node.ref === entry.id);
+  const returnsGateway = { id: hash('browser returns gateway'), name: 'Partner returns gateway' };
+  const coveragePath = hash('browser returns path');
+  const tlsFixture = '**/graph?workflow=checkout';
+  const tlsResults = '**/graph-impact?workflow=checkout';
+  await page.route(tlsFixture, route => route.fulfill({ json: { ...tlsGraph, nodes: [...tlsGraph.nodes, tlsSubject, sshSubject] } }));
+  await page.route(tlsResults, async route => {
+    const { subject, scope } = route.request().postDataJSON();
+    assert.ok([tlsSubject.id, sshSubject.id].includes(subject));
+    assert.equal(scope, 'target');
+    const ssh = subject === sshSubject.id;
+    return route.fulfill({ json: { scanned: 2, ...(ssh && { coverageProtocol: 'ssh' }),
+      workflows: [{ name: 'Checkout', subject: ssh ? sshSubject : tlsSubject, direction: 'consumers',
+      nodes: tlsGraph.nodes, edges: tlsGraph.edges, gaps: [], alternatives: [], rootAffected: true,
+      matches: [{ node: gateway, owner: tlsGraph.owner, ownerSource: 'workflow', route: [], confidence: 'confirmed' }] }],
+    coverageWorkflows: [{ workflow: 'returns', name: 'Returns and partner refunds', owner: { name: 'Returns support' },
+      nodes: [returnsGateway], gaps: [{ node: returnsGateway.id, path: coveragePath, vantage: 'west-client',
+        ...(ssh ? {} : { certificateRole: 'trust-anchor', owner: { name: 'Partner returns support' }, ownerSource: 'path' }),
+        reason: ssh ? 'No current verified SSH host observation' : 'No current accepted TLS observation' },
+        ...(!ssh ? [{ node: returnsGateway.id, path: coveragePath, vantage: 'west-client', certificateRole: 'tls-server-certificate',
+          owner: { name: 'Partner returns support' }, ownerSource: 'path', reason: 'No current accepted TLS observation' }] : [])] }],
+    evidence: JSON.parse(readFileSync(await targetRecord.path(), 'utf8')) } });
+  });
+  await page.getByRole('button', { name: 'Reload graph' }).click();
+  await page.getByLabel('Start at', { exact: true }).selectOption(tlsSubject.id);
+  await page.getByLabel('Trace', { exact: true }).selectOption('consumers');
+  await page.getByLabel('Search scope', { exact: true }).selectOption('target');
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByText('2 workflows searched · 1 workflow entry reached', { exact: true }).waitFor();
+  await page.getByText('Checkout · 1 relationship', { exact: true }).waitFor();
+  const unknownTls = page.getByRole('heading', { name: 'Unknown TLS coverage' });
+  await unknownTls.waitFor();
+  const returnsCoverage = page.locator('summary').getByText('Returns and partner refunds', { exact: true });
+  await returnsCoverage.press('Enter');
+  assert.equal(await page.getByText('Partner returns gateway · west-client', { exact: true }).count(), 2);
+  await page.getByText('Workflow support group · Returns support', { exact: true }).waitFor();
+  for (const role of ['TLS trust anchor', 'TLS server certificate']) {
+    await page.getByText(role + ' · No current accepted TLS observation · Support group Partner returns support', { exact: true }).waitFor();
+  }
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await unknownTls.locator('..').screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-target-tls-coverage-' + width + '.png'),
+    });
+  }
+  await page.getByLabel('Trace', { exact: true }).selectOption('dependencies');
+  assert.equal(await unknownTls.count(), 0);
+  await page.getByLabel('Start at', { exact: true }).selectOption(sshSubject.id);
+  await page.getByLabel('Trace', { exact: true }).selectOption('consumers');
+  await page.getByLabel('Search scope', { exact: true }).selectOption('target');
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByRole('heading', { name: 'Unknown SSH coverage' }).waitFor();
+  await returnsCoverage.press('Enter');
+  await page.getByText('No current verified SSH host observation', { exact: true }).waitFor();
+  assert.equal(await unknownTls.count(), 0);
+  await page.unroute(tlsFixture);
+  await page.unroute(tlsResults);
   const issuerFingerprint = hash('browser issuer leaf');
   const renewalLineage = 'checkout-gateway-production-certificate';
+  const currentJobId = hash('browser current renewal job');
   const completedJobId = hash('browser completed renewal job');
   const completedAt = '2026-01-09T19:00:00.000Z';
   const renewalExpiry = '2030-01-10T19:00:00.000Z';
+  const renewalRevision = hash('renewal schedule revision');
+  const renewalReplacement = hash('browser replacement identity');
+  const advancedExpiry = '2030-02-10T19:00:00.000Z';
+  let readyRenewal = false;
+  let advancedRenewal = false;
+  let advanceAttempts = 0;
   const completion = seal({ kind: 'certificate-renewal-completion', jobId: completedJobId, at: completedAt }, coordinator.privateKey);
+  const renewalProgress = seal({ kind: 'certificate-renewal-progress', jobId: currentJobId, at: completedAt }, coordinator.privateKey);
   let renewalEvidenceAttempts = 0;
+  let renewalReviewRequests = 0;
+  let rawProgressRequests = 0;
   await page.route('**/api/v1/trust-settings/*/issuer-renewal?*', async route => {
     const url = new URL(route.request().url());
+    if (url.searchParams.get('operation') === 'advance') {
+      assert.equal(route.request().method(), 'POST');
+      assert.equal(url.searchParams.get('id'), currentJobId);
+      assert.deepEqual(route.request().postDataJSON(), { revision: renewalRevision });
+      if (++advanceAttempts === 1) return route.fulfill({ status: 409, json: { error: 'Verify the renewed leaf before advancing.' } });
+      advancedRenewal = true;
+      return route.fulfill({ json: { fingerprint: renewalReplacement, expiresAt: advancedExpiry } });
+    }
     assert.equal(route.request().method(), 'GET');
+    if (url.searchParams.get('operation') === 'progress') {
+      assert.equal(url.searchParams.get('id'), currentJobId);
+      if (url.searchParams.get('format') === 'review') {
+        renewalReviewRequests++;
+        return route.fulfill({ json: { evidence: renewalProgress, review: { at: completedAt,
+          status: readyRenewal ? 'client-verified' : 'replacement-lifetime-exceeded', scheduleRevision: renewalRevision,
+          replacementFingerprint: renewalReplacement, replacementExpiresAt: advancedExpiry,
+          replacementValiditySeconds: 24 * 3600, maximumReplacementLifetimeHours: readyRenewal ? 24 : 12,
+          replacementLifetimeLimitMet: readyRenewal,
+          clientChecks: readyRenewal ? [] : [
+            { workflow: 'checkout', observer: 'east-client', supportGroup: 'payments', blocker: 'probe-receipt-time-unknown',
+              replacementObserved: true, probeReceivedAt: null, applicationOutcome: 'passed', operationSha256: hash('east order') },
+            { workflow: 'checkout', observer: 'west-client', supportGroup: 'settlement', blocker: 'application-outcome-missing',
+              replacementObserved: true, probeReceivedAt: completedAt, applicationOutcome: 'missing', operationSha256: hash('west order') },
+          ] } } });
+      }
+      rawProgressRequests++;
+      return route.fulfill({ json: renewalProgress });
+    }
     assert.equal(url.searchParams.get('operation'), 'evidence');
     assert.equal(url.searchParams.get('id'), completedJobId);
     if (++renewalEvidenceAttempts === 1) {
@@ -1904,11 +2422,11 @@ try {
   await page.route('**/api/v1/trust-settings/*/issuers', route => route.fulfill({ json: {
     storageReady: true, targetSha256: selected.targetSha256, actions: [initialVaultRecord, issuerRecord].filter(Boolean),
     renewals: {
-      policies: [{ lineage: renewalLineage, owner: 'operator-console', dueAt: '2029-12-11T19:00:00.000Z',
-        expiresAt: renewalExpiry, fingerprint: issuerFingerprint }],
+      policies: [{ lineage: renewalLineage, owner: 'operator-console', dueAt: '2029-12-11T19:00:00.000Z', revision: renewalRevision,
+        expiresAt: advancedRenewal ? advancedExpiry : renewalExpiry, fingerprint: advancedRenewal ? renewalReplacement : issuerFingerprint }],
       jobs: [
-        { id: hash('browser current renewal job'), lineage: renewalLineage, current: true, status: 'issued-awaiting-client',
-          escalation: 'urgent', replacementFingerprint: hash('browser replacement identity') },
+        { id: currentJobId, lineage: renewalLineage, current: !advancedRenewal, status: 'issued-awaiting-client',
+          escalation: 'urgent', replacementFingerprint: renewalReplacement, ...(advancedRenewal && { completedAt }) },
         { id: completedJobId, lineage: renewalLineage, current: false, status: 'client-verified', completedAt },
         { id: hash('older renewal without signed completion'), lineage: renewalLineage, current: false, status: 'client-verified' },
       ],
@@ -1947,6 +2465,24 @@ try {
   const renewalSummary = page.getByText(renewalLineage + ' · urgent · issued awaiting client', { exact: true });
   await renewalSummary.click();
   const renewalRow = renewalSummary.locator('..');
+  await renewalRow.getByRole('button', { name: 'Review client checks' }).click();
+  await renewalRow.getByRole('status').getByText('Client checks loaded.', { exact: true }).waitFor();
+  await renewalRow.getByText('Issued validity · 24 hours · approved limit 12 hours · Limit exceeded', { exact: true }).waitFor();
+  const eastRenewalCheck = renewalRow.getByRole('listitem').filter({ hasText: 'checkout · east-client' });
+  await eastRenewalCheck.getByText('Probe receipt time is Unknown', { exact: true }).waitFor();
+  await eastRenewalCheck.getByText('Current replacement observation · Verified', { exact: true }).waitFor();
+  const westRenewalCheck = renewalRow.getByRole('listitem').filter({ hasText: 'checkout · west-client' });
+  await westRenewalCheck.getByText('Awaiting acknowledgment for this operation', { exact: true }).waitFor();
+  await westRenewalCheck.getByText('Approved support group · settlement', { exact: true }).waitFor();
+  const downloadProgress = renewalRow.getByRole('button', { name: 'Download signed renewal progress' });
+  const progressDownload = page.waitForEvent('download');
+  await downloadProgress.press('Enter');
+  const progressFile = await progressDownload;
+  assert.equal(progressFile.suggestedFilename(), 'renewal-progress-' + currentJobId.slice(0, 12) + '.json');
+  assert.deepEqual(JSON.parse(readFileSync(await progressFile.path(), 'utf8')), renewalProgress);
+  assert.equal(renewalReviewRequests, 1);
+  assert.equal(rawProgressRequests, 0);
+  await renewalRow.getByRole('status').filter({ hasText: 'Downloaded.' }).waitFor();
   const downloadRenewal = renewalRow.getByRole('button', { name: /^Download signed completion/ });
   assert.equal(await downloadRenewal.count(), 1);
   await downloadRenewal.click();
@@ -1957,10 +2493,21 @@ try {
   const renewalFile = await renewalDownload;
   assert.equal(renewalFile.suggestedFilename(), 'renewal-completion-' + completedJobId.slice(0, 12) + '.json');
   assert.deepEqual(JSON.parse(readFileSync(await renewalFile.path(), 'utf8')), completion);
+  await renewalRow.getByRole('button', { name: 'Advance renewal schedule' }).waitFor({ state: 'hidden' });
+  readyRenewal = true;
+  await renewalRow.getByRole('button', { name: 'Review client checks' }).click();
+  const advanceSchedule = renewalRow.getByRole('button', { name: 'Advance renewal schedule' });
+  await advanceSchedule.click();
+  await renewalRow.getByRole('status').getByText('Verify the renewed leaf before advancing.', { exact: true }).waitFor();
+  await advanceSchedule.click();
+  const refreshedRenewal = page.getByText(renewalLineage + ' · Scheduled', { exact: true }).locator('..');
+  await refreshedRenewal.getByText(renewalReplacement, { exact: true }).waitFor();
+  assert.equal(advanceAttempts, 2);
+  assert.equal(await refreshedRenewal.getByRole('button', { name: /^Download signed completion/ }).count(), 2);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 980 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await renewalRow.screenshot({
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await refreshedRenewal.screenshot({
       path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-renewal-completion-' + width + '.png'),
     });
   }
@@ -2879,28 +3426,116 @@ try {
   const westRetired = hash('west retired issuer');
   const eastReplacement = hash('east replacement');
   const westReplacement = hash('west replacement');
+  const plannedId = hash('browser planned rollout');
+  const rolloutCheckpointAt = '2026-01-09T19:00:00.000Z';
+  const signedRollout = seal({ kind: 'trust-rollout', id: plannedId, at: rolloutCheckpointAt }, coordinator.privateKey);
+  let rolloutEvidenceRequests = 0;
+  const eastWorkflow = enrolled.workflows[0];
+  const caControls = Object.fromEntries([[selected.targetId, eastWorkflow.vantages], [westTarget, {}]].map(([target, vantages]) =>
+    [target, eastWorkflow.paths.flatMap(path => (vantages[path.id] ?? [null]).map(observer => ({
+      path: path.id, observer: observer?.id ?? null,
+      endpointSha256: hash([target, path.id, observer?.id ?? null, 'endpoint']),
+      leafSha256: hash([target, path.id, observer?.id ?? null, 'leaf']),
+    })))]));
   const rows = [enrolled, { ...enrolled, target: westTarget, snapshot: null,
-    workflows: [{ ...enrolled.workflows[0], version: westVersion }] }];
+    workflows: [{ ...eastWorkflow, version: westVersion, vantages: {},
+      consumers: enrolled.workflows[0].consumers.map(rule => ({ ...rule, id: 'west-bundle' })) }] }];
   const approvedWaves = [{ target: selected.targetId, releaseId: eastRelease, status: 'approved' },
     { target: westTarget, releaseId: westRelease, status: 'approved' }];
+  let plannedRollout = null;
   let emergencyPlan = null;
   let authorized = false;
+  let caAuthorized = false;
   await page.route('**/api/v1/trust-workflows', route => route.fulfill({ json: { targets: rows } }));
   await page.route('**/api/v1/releases', route => route.fulfill({ json: { releases: approvedWaves } }));
-  await page.route('**/api/v1/trust-rollouts', route => route.fulfill({ json: { rollouts: emergencyPlan ? [emergencyPlan] : [] } }));
+  await page.route('**/api/v1/trust-rollouts', route => route.fulfill({ json: { rollouts: [plannedRollout, emergencyPlan].filter(Boolean) } }));
+  await page.route('**/api/v1/trust-rollouts/' + plannedId + '/export*', async route => {
+    rolloutEvidenceRequests++;
+    const url = new URL(route.request().url());
+    assert.equal(url.searchParams.get('format'), 'review');
+    const proof = { criterion: 'consumer-outcome', lane: 'live', at: rolloutCheckpointAt,
+      reason: 'The signed workflow check refers to a different operation',
+      pairs: [{ path: eastWorkflow.paths[0].id, observer: 'east-client', status: 'verified', supportGroup: { id: 'payments', name: 'Payments' } }],
+      unresolvedConsumers: [{ consumer: 'checkout-bundle', vantage: 'east-client', status: 'application-outcome-unverified',
+        applicationOutcome: 'unverified', supportGroup: { id: 'payments', name: 'Payments' }, receiptHold: { operationSha256: hash('signed order'), probeReceivedAt: null } }],
+    };
+    const consumerTiming = [{ target: selected.targetId, consumers: [
+      { consumer: 'checkout-edge-bundle', observer: 'east-client',
+        supportGroup: { id: 'payments', name: 'Payments' }, refresh: 'automatic', status: 'ready',
+        timing: { distributionMs: 420, reloadMs: 675, firstUseMs: 210 }, firstUse: { receivedAt: rolloutCheckpointAt },
+        applicationOutcome: { status: 'passed', proof: { operationSha256: hash('later acknowledged order') } } },
+      { consumer: 'partner-manual-verifier-with-a-long-enrolled-name', observer: null,
+        supportGroup: { id: 'partner-operations', name: 'Partner operations' }, refresh: 'manual', status: 'exercised-missing',
+        timing: { distributionMs: 600, reloadMs: 1200, firstUseMs: null }, firstUse: null },
+    ] }];
+    return route.fulfill({ json: { evidence: signedRollout, consumerTiming, review: { status: 'held', workflow: 'checkout', at: rolloutCheckpointAt,
+      hold: { ...proof, gate: 'promotion', destination: westTarget, target: selected.targetId },
+      promotionHoldHistory: [{ ...proof, target: westTarget, affectedTarget: selected.targetId, actor: 'promotion-operator' }],
+      dispatchHoldHistory: [{ ...proof, target: westTarget, affectedTarget: selected.targetId }],
+      completionHoldHistory: [{ ...proof, gate: 'completion', destination: westTarget, target: westTarget, actor: 'operator-console' }],
+    } } });
+  });
   await page.route('**/checkout/rollout', async route => {
     const input = route.request().postDataJSON();
     assert.deepEqual(input.waves, [eastRelease, westRelease]);
+    if (!input.emergency) {
+      assert.equal(input.version, enrolled.workflows[0].version);
+      assert.equal(input.policy, eastPolicy);
+      assert.equal(input.retiredIdentity, eastRetired);
+      assert.equal(input.requireConsumerOutcomes, true);
+      assert.equal(input.requireLatestTransition, true);
+      assert.deepEqual(input.waveConsumerTargets, { [selected.targetId]: { 'checkout-bundle': eastReplacement },
+        [westTarget]: { 'west-bundle': westReplacement } });
+      assert.deepEqual(input.waveRetiredCaControls, caControls);
+      plannedRollout = { id: plannedId, workflowId: 'checkout', scope: selected.targetSha256, status: 'held',
+        requireLatestTransition: true, transitionApprovals: {},
+        blockedReason: 'Rollout held: ' + westTarget + ' needs passing shadow checks',
+        waves: approvedWaves.map(({ releaseId, ...item }, index) => ({ ...item, id: releaseId,
+          proposalSha256: hash(releaseId), workflowBinding: { retiredCaControls: input.waveRetiredCaControls[item.target],
+            targetSha256: hash(item.target), version: index ? westVersion : eastWorkflow.version,
+            policy: eastPolicy, retiredIdentity: eastRetired } })) };
+      await route.fulfill({ json: plannedRollout });
+      return;
+    }
+    assert.deepEqual(input.waveRetiredCaControls, caControls);
     assert.deepEqual(input.emergency, [
       { version: enrolled.workflows[0].version, policy: eastPolicy, retiredIdentity: eastRetired, consumerTargets: { 'checkout-bundle': eastReplacement } },
-      { version: westVersion, policy: westPolicy, retiredIdentity: westRetired, consumerTargets: { 'checkout-bundle': westReplacement } },
+      { version: westVersion, policy: westPolicy, retiredIdentity: westRetired, consumerTargets: { 'west-bundle': westReplacement } },
     ]);
     emergencyPlan = { id: rotationId, workflowId: 'checkout', emergency: true, status: 'held', orderApproved: false,
       blockedReason: 'Rollout held: an independent, current emergency order approval is required',
-      waves: approvedWaves.map(({ releaseId, ...item }) => ({ ...item, id: releaseId })) };
+      waves: approvedWaves.map(({ releaseId, ...item }, index) => ({ ...item, id: releaseId,
+        rotation: { ...input.emergency[index], retiredCaControls: input.waveRetiredCaControls[item.target] } })) };
     await route.fulfill({ json: emergencyPlan });
   });
+  await page.route('**/withdraw-wave', async route => {
+    assert.deepEqual(route.request().postDataJSON(), { release: westRelease, operationId: westRelease + '-3' });
+    plannedRollout.waves[1].status = 'expired';
+    plannedRollout.status = 'expired';
+    delete plannedRollout.queuedWithdrawal;
+    delete plannedRollout.blockedReason;
+    await route.fulfill({ json: plannedRollout });
+  });
   await page.route('**/rotation-authorization*', async route => {
+    const url = new URL(route.request().url());
+    if (url.pathname.includes(plannedId)) {
+      const request = caControlRequest(plannedRollout, plannedRollout.waves[1]);
+      if (route.request().method() === 'GET') {
+        assert.equal(url.searchParams.get('type'), 'ca-control');
+        await route.fulfill({ json: request });
+      } else {
+        assert.equal(route.request().headers().authorization, 'Bearer ' + roles.approver);
+        const now = new Date().toISOString();
+        verifyRotationAuthorization({ actor: 'approver-console', receivedAt: now, document: route.request().postDataJSON() },
+          request, { trust: { approvalKeys: [createPublicKey(reviewer.publicKey)] } }, now);
+        caAuthorized = true;
+        plannedRollout.status = 'deploying';
+        delete plannedRollout.queuedWithdrawal;
+        delete plannedRollout.blockedReason;
+        await route.fulfill({ json: plannedRollout });
+      }
+      return;
+    }
     if (route.request().method() === 'GET') await route.fulfill({ json: { rollout: rotationId, type: 'order' } });
     else {
       assert.deepEqual(route.request().postDataJSON(), { payload: 'synthetic browser upload' });
@@ -2912,6 +3547,111 @@ try {
     }
   });
   await openView(page, 'Trust health');
+  const planned = page.locator('details').filter({ has: page.locator('summary').getByText('Planned rollout', { exact: true }) }).first();
+  await planned.locator('summary').press('Enter');
+  await planned.getByLabel('Rollout rehearsal started').fill('2026-11-29T18:00');
+  await planned.getByLabel('Rollout policy SHA-256').fill(eastPolicy);
+  await planned.getByRole('checkbox', { name: 'Require signed application outcomes for consumer use' }).check();
+  await planned.getByLabel('Retired identity SHA-256 (optional)').fill(eastRetired);
+  await planned.getByLabel('Replacement digest for checkout-bundle in ' + selected.targetId).fill(eastReplacement);
+  const addWave = planned.getByRole('button', { name: 'Add wave' });
+  await addWave.press('Enter');
+  assert.equal(await planned.getByLabel('Wave release target').nth(1).evaluate(node => node === document.activeElement), true);
+  await planned.getByRole('button', { name: 'Remove wave' }).press('Enter');
+  assert.equal(await addWave.evaluate(node => node === document.activeElement), true);
+  await addWave.press('Enter');
+  await planned.getByLabel('Wave release target').nth(1).selectOption(westTarget);
+  const westDigest = planned.getByLabel('Replacement digest for west-bundle in ' + westTarget);
+  assert.equal(await westDigest.evaluate(node => node.required && !node.validity.valid), true);
+  await westDigest.fill(westReplacement);
+  await planned.getByRole('checkbox', { name: 'Require approved latest cryptographic selections' }).check();
+  const requireCa = planned.getByRole('checkbox', { name: 'Require approved HTTPS CA controls' });
+  await requireCa.check();
+  assert.equal(await planned.getByLabel('Retired CA SHA-256').evaluate(node => node.required), true);
+  const caSections = planned.locator('section').filter({ hasText: 'HTTPS CA controls for' });
+  const eastEndpoint = caSections.first().getByLabel('Endpoint SHA-256').first();
+  await eastEndpoint.fill('wrong digest');
+  assert.equal(await eastEndpoint.evaluate(node => node.validity.patternMismatch), true);
+  async function fillCaControls(planner) {
+    for (const [target, controls] of Object.entries(caControls)) {
+      const section = planner.locator('section').filter({ hasText: 'HTTPS CA controls for ' + target });
+      assert.equal(await section.getByLabel('Endpoint SHA-256').count(), controls.length);
+      for (const [position, control] of controls.entries()) {
+        await section.getByLabel('Endpoint SHA-256').nth(position).fill(control.endpointSha256);
+        await section.getByLabel('Served leaf SHA-256').nth(position).fill(control.leafSha256);
+      }
+    }
+  }
+  await fillCaControls(planned);
+  await requireCa.uncheck();
+  assert.equal(await eastEndpoint.isVisible(), false);
+  assert.equal(await eastEndpoint.isDisabled(), true);
+  await requireCa.check();
+  assert.equal(await eastEndpoint.inputValue(), caControls[selected.targetId][0].endpointSha256);
+  for (const width of [390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await planned.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-planned-rollout-' + width + '.png'),
+    });
+  }
+  await planned.getByRole('button', { name: 'Create gated rollout' }).click();
+  await page.getByText('Rollout held: ' + westTarget + ' needs passing shadow checks', { exact: true }).waitFor();
+  assert.ok(plannedRollout);
+  const rolloutCard = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'checkout · held', exact: true }) });
+  const timingScreenshots = process.env.TRUSTSPAN_ROLLOUT_TIMING_SCREENSHOTS;
+  if (timingScreenshots) await rolloutCard.screenshot({ path: join(timingScreenshots, 'rollout-review-before.png') });
+  await rolloutCard.getByRole('button', { name: 'Review signed rollout evidence' }).click();
+  await rolloutCard.getByText('Evidence target · ' + selected.targetId + ' · live · consumer outcome', { exact: true }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText('checkout-bundle · east-client · application outcome unverified', { exact: true }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText('Probe receipt · Unknown', { exact: true }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText('Recorded promotion holds', { exact: true }).waitFor();
+  await rolloutCard.getByText('Recorded dispatch holds', { exact: true }).waitFor();
+  await rolloutCard.getByText('Recorded completion holds', { exact: true }).waitFor();
+  const eastTiming = rolloutCard.locator('summary').filter({ hasText: selected.targetId + ' · 2 consumers' });
+  await eastTiming.press('Enter');
+  assert.equal(await eastTiming.evaluate(element => element === document.activeElement), true);
+  const timingDetails = eastTiming.locator('..');
+  await rolloutCard.getByText('First observed use · 210 ms', { exact: false }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText('First-use receipt · Unknown', { exact: true }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText('Same-operation application outcome · Verified', { exact: true }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText(hash('later acknowledged order'), { exact: true }).waitFor();
+  for (const width of [390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 980 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.ok(await timingDetails.evaluate(element => element.scrollWidth <= element.clientWidth));
+    if (timingScreenshots) await timingDetails.screenshot({ path: join(timingScreenshots, 'rollout-review-' + width + '.png') });
+  }
+  await rolloutCard.locator('summary').filter({ hasText: /^completion · / }).first().click();
+  await rolloutCard.getByText('Completion requested by · operator-console', { exact: true }).waitFor();
+  await rolloutCard.locator('summary').filter({ hasText: /^promotion · / }).last().click();
+  await rolloutCard.getByText('Promotion requested by · promotion-operator', { exact: true }).waitFor();
+  const heldEvidenceDownload = page.waitForEvent('download');
+  await rolloutCard.getByRole('button', { name: 'Download rollout evidence' }).click();
+  const holdFile = await heldEvidenceDownload;
+  assert.equal(holdFile.suggestedFilename(), 'checkout-rollout.json');
+  assert.deepEqual(JSON.parse(readFileSync(await holdFile.path(), 'utf8')), signedRollout);
+  assert.equal(rolloutEvidenceRequests, 1);
+  await rolloutCard.getByText('HTTPS CA controls · ' + caControls[selected.targetId].length, { exact: true }).first().click();
+  await rolloutCard.getByText('Endpoint SHA-256 · ' + caControls[selected.targetId][0].endpointSha256, { exact: true }).waitFor();
+  await rolloutCard.getByRole('button', { name: 'Download HTTPS CA control request for ' + selected.targetId }).waitFor();
+  assert.equal(await rolloutCard.getByRole('button', { name: 'Submit rotation authorization' }).count(), 0);
+  plannedRollout.waves[0].status = 'verified';
+  plannedRollout.waves[1].status = 'deploying';
+  plannedRollout.blockedReason = 'The candidate observation is stale';
+  plannedRollout.queuedWithdrawal = { release: westRelease, operationId: westRelease + '-3' };
+  await page.locator('#refresh-trust-health').click();
+  await page.getByText('The candidate observation is stale', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Withdraw queued wave' }).click();
+  await page.getByRole('button', { name: 'Replace recovered wave' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: /Download HTTPS CA control request/ }).count(), 0);
+  plannedRollout.waves[1].status = 'deploying';
+  plannedRollout.status = 'held';
+  plannedRollout.blockedReason = 'An independent CA control approval is required';
+  plannedRollout.queuedWithdrawal = { release: westRelease, operationId: westRelease + '-5' };
+  await page.locator('#refresh-trust-health').click();
+  await rolloutCard.getByRole('button', { name: 'Download HTTPS CA control request for ' + westTarget }).waitFor();
+
   const planner = page.locator('details').filter({ has: page.locator('summary').getByText('Emergency rotation', { exact: true }) }).first();
   await planner.locator('summary').click();
   await planner.getByLabel('Shadow checks started').fill('2026-11-29T18:00');
@@ -2922,14 +3662,55 @@ try {
   await planner.getByLabel('Wave release target').nth(1).selectOption(westTarget);
   await planner.getByLabel('Candidate policy for ' + westTarget).fill(westPolicy);
   await planner.getByLabel('Retired identity for ' + westTarget).fill(westRetired);
-  await planner.getByLabel('Replacement digest for checkout-bundle in ' + westTarget).fill(westReplacement);
+  await planner.getByLabel('Replacement digest for west-bundle in ' + westTarget).fill(westReplacement);
+  await planner.getByRole('checkbox', { name: 'Require approved HTTPS CA controls' }).check();
+  await fillCaControls(planner);
   await planner.getByRole('button', { name: 'Create emergency rotation' }).click();
   const rotation = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'checkout · Emergency rotation · held' }) });
+  await rotation.getByRole('button', { name: 'Download HTTPS CA control request for ' + selected.targetId }).waitFor();
   const orderDownload = page.waitForEvent('download');
   await rotation.getByRole('button', { name: 'Download emergency order' }).click();
   assert.equal((await orderDownload).suggestedFilename(), 'trustspan-rotation-order.json');
   await page.getByLabel('Role token').fill(roles.approver);
   await page.getByRole('button', { name: 'Connect' }).click();
+  await rolloutCard.getByLabel('Signed rotation authorization').waitFor();
+  const transitionUpload = { protected: 'console-approval-fixture', payload: 'transition-criteria', signature: 'fixture' };
+  await page.route('**/' + plannedId + '/transition-approval', async route => {
+    assert.equal(route.request().headers().authorization, 'Bearer ' + roles.approver);
+    assert.deepEqual(route.request().postDataJSON(), { target: selected.targetId, approval: transitionUpload });
+    plannedRollout.transitionApprovals[selected.targetId] = { document: transitionUpload };
+    await route.fulfill({ json: plannedRollout });
+  });
+  await rolloutCard.getByLabel('Signed transition approval for ' + selected.targetId).setInputFiles({
+    name: 'transition-approval.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(transitionUpload)),
+  });
+  await rolloutCard.getByRole('button', { name: 'Enroll transition approval' }).click();
+  await rolloutCard.getByText('Transition approval enrolled', { exact: true }).waitFor();
+  const caFile = page.waitForEvent('download');
+  await rolloutCard.getByRole('button', { name: 'Download HTTPS CA control request for ' + westTarget }).click();
+  const caDownload = await caFile;
+  assert.equal(caDownload.suggestedFilename(), 'trustspan-rotation-ca-control.json');
+  const downloadedCaRequest = JSON.parse(readFileSync(await caDownload.path(), 'utf8'));
+  assert.deepEqual(downloadedCaRequest, caControlRequest(plannedRollout, plannedRollout.waves[1]));
+  const caApproval = signRotationAuthorization(downloadedCaRequest, 'Approve the retired CA check for the browser fixture',
+    new Date().toISOString(), new Date(Date.now() + 300_000).toISOString(), reviewer.privateKey);
+  await rolloutCard.getByText('HTTPS CA controls · ' + caControls[westTarget].length, { exact: true }).last().click();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR) await rolloutCard.screenshot({
+      path: join(process.env.TRUSTSPAN_IMPACT_SCREENSHOT_DIR, 'trustspan-ca-control-approval-' + width + '.png'),
+    });
+  }
+  await rolloutCard.getByLabel('Signed rotation authorization').setInputFiles({
+    name: 'ca-control.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(caApproval)),
+  });
+  await rolloutCard.getByRole('button', { name: 'Submit rotation authorization' }).click();
+  const admitted = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'checkout · deploying', exact: true }) });
+  await admitted.waitFor();
+  assert.equal(caAuthorized, true);
+  assert.equal(await admitted.getByRole('button', { name: /Download HTTPS CA control request/ }).count(), 0);
+  assert.equal(await rotation.getByRole('button', { name: 'Submit rotation authorization' }).count(), 1);
   await rotation.getByLabel('Signed rotation authorization').setInputFiles({
     name: 'authorization.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ payload: 'synthetic browser upload' })),
   });
@@ -2980,6 +3761,7 @@ try {
     source: 'https://example.invalid/fixture-policy', disposition: 'actionable', urgency: 'urgent' };
   let reviewed = false;
   let notified = false;
+  let holdAfterChange = false;
   await page.route('**/risk-advisories*', async route => {
     const query = new URL(route.request().url()).searchParams;
     if (query.get('operation') === 'review') {
@@ -2988,14 +3770,24 @@ try {
       return route.fulfill({ json: { advisory: cirg } });
     }
     if (query.get('operation') === 'notify') {
-      assert.equal(route.request().postDataJSON().advisory, actionable.id);
+      assert.deepEqual(route.request().postDataJSON(), { advisory: actionable.id, revision: 'fixture-review',
+        workflow: 'checkout', notificationId: 'fixture-notification' });
       notified = true;
       return route.fulfill({ json: { id: 'fixture-notification' } });
+    }
+    if (query.has('notification')) {
+      assert.equal(query.get('notification'), 'fixture-notification');
+      return route.fulfill({ json: { fixture: 'signed notification' } });
     }
     const selected = query.get('advisory');
     if (!selected) return route.fulfill({ json: { reviewed: reviewed ? [{ advisory: cirg }, { advisory: actionable }] : [],
       reviewTemplate: cirg, notify: true } });
     const advisory = selected === cirg.id ? cirg : actionable;
+    if (holdAfterChange && selected === actionable.id) {
+      return route.fulfill({ json: { advisory, reviewer: 'operator', total: 0, next: null, offset: 0, results: [],
+        priorNotifications: [{ name: 'Checkout', workflow: 'checkout', notificationId: 'fixture-notification', notification: 'Held',
+          holdReason: 'fresh-match-required', at: '2026-01-01T00:00:00.000Z', notificationEvidence: true }] } });
+    }
     return route.fulfill({ json: { advisory, reviewer: 'operator', total: 1, revision: 'fixture-review', next: null,
       offset: 0, results: [{ name: 'Checkout', workflow: 'checkout', operation: 'Settle the customer order',
         owner: { name: 'Payments support' }, recipients: [],
@@ -3003,7 +3795,8 @@ try {
         checks: [{ from: 'Customer', to: 'Checkout', purpose: 'key-establishment', algorithm: 'ML-KEM', parameter: '768', state: 'observed' },
           { from: 'Customer', to: 'Checkout', purpose: 'certificate-signature', algorithm: 'ML-DSA', state: 'coverage-gap', detail: 'Parameter unverified' }],
         declarations: [], action: advisory.action, verification: advisory.verification,
-        canNotify: selected === actionable.id, ...(notified && selected === actionable.id && { notification: 'Queued' }),
+        canNotify: selected === actionable.id, notificationId: selected === actionable.id ? 'fixture-notification' : null,
+        ...(notified && selected === actionable.id && { notification: 'Queued', notificationEvidence: true }),
       }] } });
   });
   await settingsView.selectOption('risk-advisories');
@@ -3027,8 +3820,842 @@ try {
   await riskSection.getByLabel('Reviewed advisory', { exact: true }).selectOption(actionable.id);
   await riskSection.getByRole('button', { name: 'Notify responsible team' }).click();
   await riskSection.getByText('Owner notification · Queued', { exact: true }).waitFor();
+  const riskDownload = page.waitForEvent('download');
+  await riskSection.getByRole('button', { name: 'Download signed notification evidence' }).click();
+  assert.match((await riskDownload).suggestedFilename(), /^risk-notification-.*\.json$/);
+  holdAfterChange = true;
+  const advisoryPicker = riskSection.getByLabel('Reviewed advisory', { exact: true });
+  await advisoryPicker.selectOption(cirg.id);
+  await advisoryPicker.selectOption(actionable.id);
+  await riskSection.getByText('Earlier notifications', { exact: true }).waitFor();
+  await riskSection.getByText(/Held · fresh match required/).waitFor();
+  assert.equal(await riskSection.getByRole('button', { name: 'Notify responsible team' }).count(), 0);
+  const earlierDownload = page.waitForEvent('download');
+  await riskSection.getByRole('button', { name: 'Download signed notification evidence' }).click();
+  assert.match((await earlierDownload).suggestedFilename(), /^risk-notification-.*\.json$/);
   assert.ok(reviewed && notified);
-  console.log('Chrome verified trust and source enrollment, advisory review, owner notification, graph queries, issuer actions, signed reports, and emergency approval.');
+
+  const adapterVersion = await fetch(graphUrl, { headers: { authorization: 'Bearer ' + roles.operator } })
+    .then(response => response.json());
+  const adapterEndpoint = base + '/api/v1/trust-workflows/' + selected.targetId + '/checkout/graph-source';
+  const adapterArchive = { kind: 'service', ref: 'settlement-archive', name: 'Settlement archive' };
+  const adapterCall = { from: checkoutGraph, to: adapterArchive, relation: 'calls' };
+  const optionalPathId = hash({ from: checkoutGraph.ref, to: adapterArchive.ref });
+  let archiveSource = graphSource;
+  const refreshAdapterCall = async (version, present = true) => {
+    const snapshot = signGraphSnapshot({ ...adapterSnapshot, version, source: archiveSource.id, enrollment: archiveSource.enrollment,
+      observedAt: new Date().toISOString(),
+      edges: present ? [...adapterSnapshot.edges, adapterCall] : adapterSnapshot.edges }, graphObserver.privateKey);
+    const response = await fetch(adapterEndpoint, { method: 'POST',
+      headers: { authorization: 'Bearer ' + roles.collector, 'content-type': 'application/json' }, body: JSON.stringify(snapshot) });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).disposition, 'applied');
+  };
+  await refreshAdapterCall(adapterVersion.version);
+  const scopeRows = await fetch(base + '/api/v1/trust-workflows', { headers: { authorization: 'Bearer ' + roles.operator } })
+    .then(response => response.json());
+  const scopeWorkflow = scopeRows.targets.find(row => row.target === selected.targetId).workflows.find(item => item.id === 'checkout');
+  const reviewCandidate = scopeWorkflow.graphPathReview.paths.find(path => path.id === optionalPathId);
+  assert.ok(reviewCandidate?.reviewable && !reviewCandidate.reviewed, JSON.stringify(reviewCandidate));
+  const optionalDescription = reviewCandidate.from.name + ' → ' + reviewCandidate.to.name;
+  await page.unroute('**/api/v1/trust-workflows');
+  await openView(page, 'Trust health');
+  const externalPathsHeading = page.getByRole('heading', { name: 'Additional paths from the trust graph', exact: true, includeHidden: true });
+  await externalPathsHeading.waitFor({ state: 'attached' });
+  const scopePanel = externalPathsHeading.locator('xpath=ancestor::details[1]');
+  await scopePanel.getByText(optionalDescription + ' · Review pending', { exact: true }).waitFor({ state: 'attached' });
+  await page.getByLabel('Role token').fill(roles.operator);
+  await page.getByRole('button', { name: 'Connect' }).click();
+  await scopePanel.getByRole('button', { name: 'Confirm required paths', includeHidden: true }).waitFor({ state: 'attached' });
+  if (!(await scopePanel.evaluate(details => details.open))) await scopePanel.locator(':scope > summary').click();
+  const reviewPath = scopePanel.getByRole('checkbox', { name: 'Review as optional · ' + optionalDescription });
+  assert.equal(await reviewPath.count(), 1, await scopePanel.locator('h4 ~ .trust-path').allTextContents());
+  assert.equal(await reviewPath.isChecked(), false);
+  await reviewPath.check();
+  const reviewedPathResponse = confirmPaths();
+  await page.getByRole('button', { name: 'Confirm required paths' }).click();
+  const reviewedPathResult = await reviewedPathResponse;
+  const reviewedPath = await reviewedPathResult.json();
+  assert.equal(reviewedPathResult.status(), 200, reviewedPath.error);
+  assert.notEqual(reviewedPath.version, adapterVersion.version);
+  assert.deepEqual(reviewedPath.reviewedGraphPaths, [optionalPathId]);
+  assert.ok(!reviewedPath.paths.some(path => path.id === optionalPathId));
+  await refreshAdapterCall(reviewedPath.version);
+  await page.locator('#refresh-trust-health').click();
+  const reviewStatus = page.getByText(optionalDescription + ' · Reviewed as optional', { exact: true });
+  await reviewStatus.waitFor({ state: 'attached' });
+  assert.equal(await reviewPath.count(), 0);
+  const previousGraphSettings = await fetch(graphUrl, { headers: { authorization: 'Bearer ' + roles.operator } })
+    .then(response => response.json());
+  const { kind, signer: graphSigner, maxAgeSeconds } = graphSource;
+  const sourceUpdate = await fetch(graphUrl, { method: 'POST',
+    headers: { authorization: 'Bearer ' + roles.operator, 'content-type': 'application/json' },
+    body: JSON.stringify({ version: reviewedPath.version, revision: previousGraphSettings.configuration.revision, declared: [],
+      sources: [{ id: 'settlement-trust', kind, signer: graphSigner, maxAgeSeconds }] }) });
+  assert.equal(sourceUpdate.status, 200);
+  archiveSource = (await sourceUpdate.json()).sources[0];
+  await refreshAdapterCall(reviewedPath.version);
+  await page.locator('#refresh-trust-health').click();
+  const changedSources = scopePanel.getByRole('checkbox', { name: 'Review changed sources · ' + optionalDescription, includeHidden: true });
+  await changedSources.waitFor({ state: 'attached' });
+  if (!(await scopePanel.evaluate(details => details.open))) await scopePanel.locator(':scope > summary').click();
+  await changedSources.check();
+  const sourceReviewResponse = confirmPaths();
+  await scopePanel.getByRole('button', { name: 'Confirm required paths' }).click();
+  const sourceReviewResult = await sourceReviewResponse;
+  const sourceReview = await sourceReviewResult.json();
+  assert.equal(sourceReviewResult.status(), 200, sourceReview.error);
+  assert.notEqual(sourceReview.version, reviewedPath.version);
+  assert.deepEqual(sourceReview.reviewedPaths, reviewedPath.reviewedPaths);
+  assert.deepEqual(sourceReview.reviewedGraphPathDetails[optionalPathId].origins, [{ id: archiveSource.id, signer: graphSigner }]);
+
+  await refreshAdapterCall(sourceReview.version, false);
+  await page.locator('#refresh-trust-health').click();
+  const removePath = scopePanel.getByRole('checkbox', { name: 'Remove from reviewed scope · ' + optionalDescription, includeHidden: true });
+  await removePath.waitFor({ state: 'attached' });
+  if (!(await scopePanel.evaluate(details => details.open))) await scopePanel.locator(':scope > summary').click();
+  await removePath.check();
+  const removePathResponse = confirmPaths();
+  await scopePanel.getByRole('button', { name: 'Confirm required paths' }).click();
+  const removeResult = await removePathResponse;
+  const removed = await removeResult.json();
+  assert.equal(removeResult.status(), 200, removed.error);
+  assert.notEqual(removed.version, sourceReview.version);
+  assert.ok(!removed.reviewedPaths.includes(optionalPathId));
+  assert.deepEqual(removed.paths.map(path => path.id), reviewedPath.paths.map(path => path.id));
+
+  const issuerUrl = 'https://idp.fixture.test/OAuth/';
+  const issuerDigest = hash(issuerUrl);
+  const audienceClaim = 'urn:console:relying-party';
+  const audienceDigest = hash(audienceClaim);
+  const { targets: workflowTargets } = await fetch(base + '/api/v1/trust-workflows', { headers: { authorization: 'Bearer ' + roles.operator } })
+    .then(response => response.json());
+  const { snapshotHash } = workflowTargets.find(row => row.target === selected.targetId);
+  const previousVerifier = removed.decisions[edges[0].id];
+  const federationResponse = await send('operator', 'confirm', { snapshot: snapshotHash, requiredPaths: removed.paths.map(path => path.id),
+    maxAgeSeconds: removed.maxAgeSeconds, successCriterion: removed.successCriterion, vantages: removed.vantages,
+    outcomes: removed.outcomes, consumers: removed.consumers, telemetry: removed.telemetry,
+    decisions: { ...removed.decisions, [edges[0].id]: { profile: 'federated-session', action: previousVerifier.action,
+      source: previousVerifier.source, signer: previousVerifier.signer, retiredCredentialSha256: previousVerifier.retiredCredentialSha256,
+      issuerSha256: issuerDigest, audienceSha256: audienceDigest } } });
+  const federationSetup = await federationResponse.json();
+  assert.equal(federationResponse.status, 200, federationSetup.error);
+  await openView(page, 'Trust setup');
+  await settingsView.selectOption('graph');
+  await page.getByLabel('Start at', { exact: true }).selectOption(hash({ kind: 'audience', ref: audienceDigest }));
+  await page.getByLabel('Trace', { exact: true }).selectOption('consumers');
+  await page.getByLabel('Search scope', { exact: true }).selectOption('target');
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByRole('heading', { name: 'Unknown audience coverage' }).waitFor();
+  await page.getByRole('heading', { name: 'Issuer and audience bindings' }).waitFor();
+  const audienceBindings = page.locator('h4:has-text("Issuer and audience bindings") + details');
+  await audienceBindings.locator('summary').click();
+  await audienceBindings.getByText('checkout-verifier · east-client · Unknown', { exact: true }).waitFor();
+  await audienceBindings.getByText('Customer browser → Checkout gateway', { exact: true }).first().waitFor();
+  await audienceBindings.getByText('Enrolled issuer ' + issuerDigest.slice(0, 12) + ' · Enrolled audience ' + audienceDigest.slice(0, 12) + ' · Payments support',
+    { exact: true }).first().waitFor();
+  const audienceDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed graph report' }).click();
+  const audienceReview = verifyTrustExport(JSON.parse(readFileSync(await (await audienceDownload).path(), 'utf8')), 'trust-target-graph-impact',
+    verificationScope(verification));
+  assert.deepEqual(audienceReview.federation[0].bindings.map(binding =>
+    [binding.path, binding.vantage, binding.enrolledIssuerSha256, binding.enrolledAudienceSha256, binding.status]), [
+    [edges[0].id, 'east-client', issuerDigest, audienceDigest, 'unknown'],
+    [edges[0].id, 'west-client', issuerDigest, audienceDigest, 'unknown'],
+  ]);
+
+  const federationLookup = page.getByText('Find a federated issuer or audience', { exact: true });
+  await federationLookup.press('Enter');
+  const federationSearch = federationLookup.locator('..');
+  const federationFormat = federationSearch.getByLabel('Search by', { exact: true });
+  const federationValue = federationSearch.getByLabel('Issuer or audience value', { exact: true });
+  const federationTrace = federationSearch.getByRole('button', { name: 'Trace verifier consumers', exact: true });
+  const downloadFederationQuery = async () => {
+    const pending = page.waitForEvent('download');
+    await federationSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+    return JSON.parse(readFileSync(await (await pending).path(), 'utf8'));
+  };
+  await federationValue.fill('http://idp.fixture.test/OAuth/');
+  await federationTrace.click();
+  await federationSearch.getByText('Enter the exact HTTPS issuer URL without credentials, a query, or a fragment.', { exact: true }).waitFor();
+  await federationValue.fill(issuerUrl.slice(0, -1));
+  await federationTrace.click();
+  await federationSearch.getByText('No workflows matched this issuer in the search.', { exact: true }).waitFor();
+  const absentIssuer = verifyTrustExport(await downloadFederationQuery(), 'trust-target-graph-impact', verificationScope(verification));
+  assert.equal(absentIssuer.matched, 0);
+  const graphRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/graph-impact'));
+  await federationValue.fill(issuerUrl);
+  await federationValue.press('Enter');
+  const sent = (await graphRequest).postDataJSON();
+  assert.deepEqual(sent, { issuerSha256: issuerDigest, direction: 'consumers', action: 'revoke', scope: 'target' });
+  const issuerCoverage = federationSearch.getByRole('heading', { name: 'Unknown issuer coverage' });
+  await issuerCoverage.waitFor();
+  const directIssuerReport = await downloadFederationQuery();
+  const directIssuer = verifyTrustExport(directIssuerReport, 'trust-target-graph-impact', verificationScope(verification));
+  assert.equal(directIssuer.subject.ref, issuerDigest);
+  assert.deepEqual(directIssuer.coverageWorkflows[0].gaps.map(gap => [gap.vantage, gap.owner.name]),
+    [['east-client', 'Payments support'], ['west-client', 'Payments support']]);
+  const federationResults = issuerCoverage.locator('..');
+  await federationResults.getByText('Checkout', { exact: true }).first().press('Enter');
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS) {
+      await federationSearch.locator('form').screenshot({ path: join(process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS, 'federation-lookup-' + width + '.png') });
+      await federationResults.screenshot({ path: join(process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS, 'federation-coverage-' + width + '.png') });
+    }
+  }
+  await federationFormat.selectOption('issuer-digest');
+  assert.equal(await issuerCoverage.count(), 0);
+  await federationValue.fill(issuerDigest.toUpperCase());
+  await federationTrace.click();
+  await issuerCoverage.waitFor();
+  const issuerByDigest = verifyTrustExport(await downloadFederationQuery(), 'trust-target-graph-impact', verificationScope(verification));
+  assert.deepEqual(issuerByDigest.workflowDependencies, directIssuer.workflowDependencies);
+  await federationFormat.selectOption('audience-value');
+  await federationValue.fill(audienceClaim);
+  await federationTrace.click();
+  await federationSearch.getByRole('heading', { name: 'Unknown audience coverage' }).waitFor();
+  const directAudienceReport = await downloadFederationQuery();
+  const directAudience = verifyTrustExport(directAudienceReport, 'trust-target-graph-impact', verificationScope(verification));
+  assert.equal(directAudience.subject.ref, audienceDigest);
+  assert.deepEqual(directAudience.federation[0].bindings, audienceReview.federation[0].bindings);
+  if (process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS, 'issuer-impact.json'), JSON.stringify(directIssuerReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS, 'audience-impact.json'), JSON.stringify(directAudienceReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
+  }
+  console.log('Chrome verified direct issuer and audience lookup, digest-only requests, exact URL matching, Unknown coverage, and signed reports.');
+
+  assert.equal((await send('operator', 'monitor', { version: federationSetup.version, policy })).status, 200);
+  await wait(5);
+  const unavailableBinding = { targetSha256: selected.targetSha256, workflow: 'checkout', version: federationSetup.version,
+    path: edges[0].id, policy, lane: 'live', vantage: 'east-client', operationSha256: hash('console unavailable verifier') };
+  const observedAt = new Date().toISOString();
+  const unavailableReceipt = signDecision({ ...unavailableBinding, profile: 'federated-session', source: previousVerifier.source,
+    action: previousVerifier.action, purpose: 'operation', observedAt, eventSha256: hash('console unavailable event'), result: 'unverified',
+    reason: 'source-unavailable', credentialSha256: hash('console unknown credential'), issuerSha256: null, audienceSha256: null,
+    tokenSignatureAlgorithm: null }, verifierObserver.privateKey);
+  await wait(5);
+  const recordedUnavailable = await send('operator', 'verifier', unavailableReceipt);
+  assert.equal(recordedUnavailable.status, 200, await recordedUnavailable.text());
+  const outcomeRequirement = federationSetup.outcomes[edges[0].id];
+  const delayedOutcome = signWorkflowOutcome({ ...unavailableBinding, source: outcomeRequirement.source,
+    assertion: outcomeRequirement.assertion, provenance: outcomeRequirement.provenance, observedAt,
+    eventSha256: hash('console application receipt'), result: 'unverified' }, outcomeObserver.privateKey);
+  const recordedOutcome = await send('operator', 'outcome', delayedOutcome);
+  assert.equal(recordedOutcome.status, 200, await recordedOutcome.text());
+  const transitionTopology = await fetch(base + topologyAPI, { headers: { authorization: 'Bearer ' + roles.operator } })
+    .then(response => response.json());
+  const dnsConfig = transitionTopology.corrections.find(item => item.kind === 'dns' && item.value.path === edges[0].id).value.config;
+  const resolvedDnsPolicy = dnsPolicy(dnsConfig, dnsConfig.name);
+  const transitionDns = { zone: resolvedDnsPolicy.zone, name: resolvedDnsPolicy.name, type: resolvedDnsPolicy.type,
+    resolver: resolvedDnsPolicy.resolver, resolverSha256: resolvedDnsPolicy.resolverSha256,
+    policySha256: resolvedDnsPolicy.policySha256, status: 'resolved',
+    authenticated: false, addresses: ['192.0.2.10'], detail: 'Fixture hostname resolved' };
+  const federationCheck = binding => seal({ ...binding, schemaVersion: 1, kind: 'workflow-check',
+    observedAt: new Date().toISOString(), identitySha256: hash('test federation gateway'), trust: 'accepted',
+    operation: 'failed', detail: 'A fixture verifier could not confirm the operation', dns: transitionDns }, observer.privateKey);
+  const timedProbe = federationCheck(unavailableBinding);
+  const observedUnavailable = await send('operator', 'check', timedProbe);
+  assert.equal(observedUnavailable.status, 200, await observedUnavailable.text());
+  await openView(page, 'Trust health');
+  await page.getByText(/^Application outcome received · /u).waitFor();
+  const cacheReceipt = signFederatedCache({ targetSha256: selected.targetSha256, workflow: 'checkout', version: federationSetup.version,
+    path: edges[0].id, policy, lane: 'live', vantage: 'east-client', source: previousVerifier.source, action: previousVerifier.action,
+    issuerSha256: issuerDigest, audienceSha256: audienceDigest, observedAt,
+    credentials: [previousVerifier.retiredCredentialSha256] }, verifierObserver.privateKey);
+  const cacheSubmission = await send('collector', 'federated-cache', cacheReceipt);
+  assert.equal(cacheSubmission.status, 200);
+  const collectorCacheRead = await fetch(workflowAPI + '/federated-cache', { headers: { authorization: 'Bearer ' + roles.collector } });
+  assert.equal(collectorCacheRead.status, 403);
+  const cacheDetails = page.getByText('Federated verifier caches', { exact: true });
+  await cacheDetails.press('Enter');
+  const cachePanel = cacheDetails.locator('..');
+  await cachePanel.getByRole('button', { name: 'Review verifier cache evidence' }).click();
+  await cachePanel.getByText(/1 cached key observed/).waitFor();
+  await cachePanel.getByText(/Retired key in cache · present/).waitFor();
+  await cachePanel.getByText(/Cache evidence Unknown/).waitFor();
+  const pendingCacheDownload = page.waitForEvent('download');
+  await cachePanel.getByRole('button', { name: 'Download signed verifier cache report' }).click();
+  const cacheReport = verifyTrustExport(JSON.parse(readFileSync(await (await pendingCacheDownload).path(), 'utf8')),
+    'trust-federated-cache-report', scope);
+  const cacheRow = cacheReport.sources.find(item => item.observer === 'east-client');
+  assert.equal(cacheRow.evidenceSha256, hash(cacheReceipt));
+  assert.equal(cacheRow.businessOutcome, 'unverified');
+  assert.equal(cacheReport.sources.find(item => item.observer === 'west-client').status, 'unobserved');
+  console.log('Chrome verified scoped cache intake, observer coverage, and signed report download.');
+  await page.getByText('Verifier decision · unverified · checkout-verifier', { exact: true }).click();
+  await page.getByText(/^Verifier decision received · /u).waitFor({ state: 'visible' });
+  const timedHealthDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download live workflow evidence' }).first().click();
+  const timedHealth = JSON.parse(readFileSync(await (await timedHealthDownload).path(), 'utf8'));
+  const timedHealthScope = verificationScope(verification);
+  verifyTrustExport(timedHealth, 'workflow-health', timedHealthScope);
+  const timedHealthPayload = openSignedEnvelope(timedHealth, 'workflow-health', [timedHealthScope.coordinator]).payload;
+  const timedCheck = timedHealthPayload.paths.find(path => path.path.id === edges[0].id).locations.find(check => check.vantage === 'east-client');
+  assert.equal(timedCheck.outcome.observedAt, observedAt);
+  assert.equal(timedCheck.decisions[0].observedAt, observedAt);
+  assert.ok(timedCheck.outcome.receivedAt > observedAt && timedCheck.decisions[0].receivedAt > observedAt);
+  await openView(page, 'Trust setup');
+  await settingsView.selectOption('graph');
+  const keyFinder = page.getByText('Find a federated signing key', { exact: true });
+  await keyFinder.press('Enter');
+  const keySearch = keyFinder.locator('..');
+  await keySearch.getByLabel('Federated key thumbprint', { exact: true }).fill(previousVerifier.retiredCredentialSha256.toUpperCase());
+  await keySearch.getByRole('button', { name: 'Trace key consumers', exact: true }).click();
+  const keyEvidence = keySearch.locator('h4:has-text("Federated signing key evidence") + details');
+  await keyEvidence.locator('summary').click();
+  await keyEvidence.getByText(/Cache present · Accepted use unknown/).waitFor();
+  const downloadedKey = page.waitForEvent('download');
+  await keySearch.getByRole('button', { name: 'Download signed graph report' }).click();
+  const verifiedKey = verifyTrustExport(JSON.parse(readFileSync(await (await downloadedKey).path(), 'utf8')), 'trust-target-graph-impact', scope);
+  const keyEvidenceRow = verifiedKey.federatedCredentials.find(item => item.workflow === 'checkout').bindings
+    .find(item => item.vantage === 'east-client');
+  assert.deepEqual([keyEvidenceRow.cache, keyEvidenceRow.accepted, keyEvidenceRow.cacheEvidenceSha256],
+    ['present', 'unknown', hash(cacheReceipt)]);
+  await keyFinder.press('Enter');
+  console.log('Chrome verified exact federated key lookup and separately attributed cache and accepted-use coverage.');
+  await wait(5);
+  const missingVerifierProbe = federationCheck({ ...unavailableBinding, operationSha256: hash('console missing verifier') });
+  assert.equal((await send('operator', 'check', missingVerifierProbe)).status, 200);
+  await settingsView.selectOption('transitions');
+  await page.getByLabel('Cryptographic purpose').selectOption('federation-token-signature');
+  await page.getByRole('checkbox', { name: 'Include signed receipts' }).check();
+  await page.getByRole('button', { name: 'Measure transition' }).click();
+  await page.getByText('Verifier outcomes · 1 missing decision · 1 source unavailable', { exact: true }).first().waitFor();
+  const outcomesDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed transition report' }).click();
+  const verifierOutcomes = verifyTrustExport(JSON.parse(readFileSync(await (await outcomesDownload).path(), 'utf8')), 'trust-transition',
+    verificationScope(verification));
+  assert.deepEqual(verifierOutcomes.verifierOutcomes, { 'missing-decision': 1, 'source-unavailable': 1 });
+  assert.equal(verifierOutcomes.verifierReceiptsVerified, 1);
+  const clearFixtureProbeReceipt = probe => {
+    const fixture = new DatabaseSync(join(dir, 'test.sqlite'));
+    try {
+      fixture.exec('PRAGMA busy_timeout=5000');
+      const migrated = fixture.prepare('UPDATE trust_checks SET received_at=NULL WHERE scope=? AND workflow=? AND version=? AND document=?')
+        .run(selected.targetSha256, 'checkout', federationSetup.version, JSON.stringify(probe));
+      assert.equal(migrated.changes, 1);
+    } finally {
+      fixture.close();
+    }
+  };
+  clearFixtureProbeReceipt(timedProbe);
+  await page.getByRole('button', { name: 'Measure transition' }).click();
+  await page.getByText('1 probe has an unknown receipt time', { exact: true }).waitFor();
+  const legacyDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed transition report' }).click();
+  const legacyTransition = verifyTrustExport(JSON.parse(readFileSync(await (await legacyDownload).path(), 'utf8')), 'trust-transition',
+    verificationScope(verification));
+  assert.equal(legacyTransition.probeReceiptCutoff, true);
+  assert.equal(legacyTransition.probeReceiptTimeUnknown, 1);
+  assert.equal(legacyTransition.totals.attempts, 1);
+  assert.deepEqual(legacyTransition.verifierOutcomes, { 'missing-decision': 1 });
+
+  clearFixtureProbeReceipt(missingVerifierProbe);
+  await settingsView.selectOption('graph');
+  await page.getByText(/Probe receipt time is Unknown/u).first().waitFor({ state: 'attached' });
+  const certificate = hash({ kind: 'certificate', ref: hash('test federation gateway') });
+  await page.getByLabel('Start at', { exact: true }).selectOption(certificate);
+  await page.getByLabel('Trace', { exact: true }).selectOption('consumers');
+  await page.getByRole('button', { name: 'Trace trust relationships' }).click();
+  await page.getByRole('heading', { name: 'Affected consumers' }).waitFor();
+  const timedImpactDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed graph report' }).click();
+  const timedImpact = JSON.parse(readFileSync(await (await timedImpactDownload).path(), 'utf8'));
+  const timedImpactReview = verifyTrustExport(timedImpact, 'trust-graph-impact', verificationScope(verification));
+  assert.equal(timedImpactReview.workflowDependency.confidence, 'unknown');
+  assert.equal(timedImpactReview.probeReceiptTimingGaps[0].evidenceSha256, hash(missingVerifierProbe));
+  await settingsView.selectOption('cbom');
+  await page.getByText('Probe receipt time is Unknown.', { exact: true }).waitFor();
+  await openView(page, 'Trust health');
+  const untimedCbomDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download workflow CBOM evidence' }).first().click();
+  const untimedCbom = JSON.parse(readFileSync(await (await untimedCbomDownload).path(), 'utf8'));
+  const untimedCoverage = verifyWorkflowCbomEvidence(untimedCbom, verificationScope(verification));
+  assert.equal(untimedCoverage.unknownProbeReceiptPairs, 1);
+  assert.equal(untimedCoverage.pairs.find(item => item.probeReceipt.probeSha256 === hash(missingVerifierProbe)).tlsCoverage, 'unknown');
+
+  const importForm = page.locator('.trust-cbom-import');
+  const importSummary = importForm.locator('summary');
+  const importsStatus = importForm.getByRole('status');
+  const candidateFileInput = importForm.getByLabel('CycloneDX 1.6 JSON file');
+  const confirmWorkflow = page.getByRole('button', { name: 'Confirm required paths', exact: true });
+  const openImport = async () => {
+    const draft = importForm.locator('xpath=ancestor::details[1]');
+    await draft.locator(':scope > summary').click();
+    await importSummary.focus();
+    await importSummary.press('Enter');
+  };
+  const uploadedBom = (version, asset, fingerprint) => ({
+    bomFormat: 'CycloneDX', specVersion: '1.6', version, components: [{
+      type: 'cryptographic-asset', 'bom-ref': asset, name: asset,
+      cryptoProperties: asset === 'Checkout certificate' ?
+        { assetType: 'certificate', certificateProperties: { certificateFormat: 'X.509' } } :
+        { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } },
+      hashes: [{ alg: 'SHA-256', content: fingerprint }],
+    }],
+  });
+  const certificateBom = uploadedBom(1, 'Checkout certificate', hash('declared checkout leaf'));
+  const keyBom = uploadedBom(2, 'Checkout public key', hash('declared checkout key'));
+  const loadInventory = async (bom, fileName) => {
+    await candidateFileInput.setInputFiles({ name: fileName, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(bom)) });
+    await importForm.getByRole('checkbox', { name: new RegExp(bom.components[0].name) }).check();
+  };
+  const stageInventory = () => importForm.getByRole('button', { name: 'Add declaration' }).click();
+  const saveInventory = async () => {
+    const previousSummary = await importSummary.elementHandle();
+    const pending = confirmPaths();
+    await confirmWorkflow.click();
+    const response = await pending;
+    assert.equal(response.status(), 200, await response.text());
+    await page.waitForFunction(summary => !summary.isConnected, previousSummary);
+    await importsStatus.getByText('CycloneDX declarations saved.', { exact: true }).waitFor();
+    assert.equal(await importSummary.evaluate(el => document.activeElement === el), true);
+    return response.json();
+  };
+  await openImport();
+  await httpsEndpoint.fill(checkoutUrl);
+  await candidateFileInput.setInputFiles({ name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from('{') });
+  await importsStatus.getByText('Choose a valid JSON inventory.', { exact: true }).waitFor();
+  await loadInventory(certificateBom, 'checkout-certificate.cdx.json');
+  await confirmWorkflow.click();
+  await page.getByText('Add the selected inventory as a declaration or clear the file before confirming.', { exact: true }).waitFor();
+  await importForm.getByRole('button', { name: 'Clear file' }).click();
+  await importsStatus.getByText('File cleared.', { exact: true }).waitFor();
+  await loadInventory(certificateBom, 'checkout-certificate.cdx.json');
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await importForm.evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_CBOM_IMPORT_SCREENSHOTS) {
+      await importForm.screenshot({ path: join(process.env.TRUSTSPAN_CBOM_IMPORT_SCREENSHOTS, 'cyclonedx-selection-' + width + '.png') });
+    }
+  }
+  await stageInventory();
+  await importsStatus.getByText('Declaration pending. Confirm required paths to save.', { exact: true }).waitFor();
+  const importedCertificate = await saveInventory();
+  assert.notEqual(importedCertificate.version, federationSetup.version);
+  assert.deepEqual(importedCertificate.cbomDeclarations.map(({ path, bomSha256 }) => [path, bomSha256]),
+    [[edges[0].id, hash(certificateBom)]]);
+  await loadInventory(keyBom, 'checkout-key.cdx.json');
+  await stageInventory();
+  const importedBoth = await saveInventory();
+  assert.notEqual(importedBoth.version, importedCertificate.version);
+  assert.deepEqual(importedBoth.cbomDeclarations.map(item => item.bomSha256), [hash(certificateBom), hash(keyBom)].sort());
+
+  const staleImport = await send('operator', 'confirm', { ...confirm, cbomImportReview: {
+    revision: importedCertificate.version, keep: [], add: [],
+  } });
+  assert.equal(staleImport.status, 409);
+  assert.match(await staleImport.text(), /Workflow changed; reload before reviewing CycloneDX imports/);
+
+  const declaredCbomPending = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download workflow CBOM evidence' }).first().click();
+  const declaredCbom = JSON.parse(readFileSync(await (await declaredCbomPending).path(), 'utf8'));
+  const declaredCoverage = verifyWorkflowCbomEvidence(declaredCbom, timedHealthScope);
+  const declaredPair = declaredCoverage.pairs.find(pair => pair.path === edges[0].id);
+  assert.equal(declaredPair.tlsCoverage, 'unknown');
+  assert.equal(declaredPair.tlsServerKeyCoverage, 'unknown');
+  assert.deepEqual(declaredPair.cbomDeclarations.map(item => item.bomSha256), [hash(certificateBom), hash(keyBom)].sort());
+  if (process.env.TRUSTSPAN_CBOM_IMPORT_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_CBOM_IMPORT_SCREENSHOTS, 'workflow-cbom-evidence.json'), JSON.stringify(declaredCbom) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_CBOM_IMPORT_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
+    await importForm.screenshot({ path: join(process.env.TRUSTSPAN_CBOM_IMPORT_SCREENSHOTS, 'cyclonedx-saved-1440.png') });
+  }
+
+  await importForm.getByRole('checkbox', { name: new RegExp(hash(certificateBom).slice(0, 12)) }).uncheck();
+  await importsStatus.getByText('Declaration changes pending. Confirm required paths to save.', { exact: true }).waitFor();
+  const keptKey = await saveInventory();
+  assert.deepEqual(keptKey.cbomDeclarations.map(item => item.bomSha256), [hash(keyBom)]);
+  console.log('Chrome verified scoped CycloneDX import, signed offline coverage, stale revision rejection, and removal of a declaration.');
+
+  const returnsSupport = { id: 'returns-support', name: 'Partner returns support' };
+  const returnsService = { id: 'returns-service', name: 'Partner returns gateway',
+    ci: { id: 'returns-ci', owner: { id: 'returns-owner', name: 'Returns owner' }, support: returnsSupport } };
+  const returnsEntry = { id: 'entry:returns', name: 'Returns client' };
+  const returnsPath = { id: hash({ from: returnsEntry.id, to: returnsService.id }), from: returnsEntry, to: returnsService,
+    sources: ['configured-entry'], lastSeen: null };
+  const fixtureDb = new DatabaseSync(join(dir, 'test.sqlite'));
+  const scopedOperations = new TrustOperations(fixtureDb, new Map([[selected.targetId, { selected }]]));
+  const currentTopology = scopedOperations.snapshot(selected.targetId);
+  scopedOperations.discover(selected.targetId, { ...currentTopology, services: [...currentTopology.services, returnsService],
+    workflows: [...currentTopology.workflows, { id: 'returns', name: 'Returns and partner refunds', entry: returnsService, edges: [returnsPath] }] });
+  fixtureDb.close();
+  const sendReturns = (action, value) => fetch(workflowAPI.replace(/\/checkout$/, '/returns') + '/' + action, {
+    method: 'POST', headers: { authorization: 'Bearer ' + roles.operator, 'content-type': 'application/json' }, body: JSON.stringify(value),
+  });
+  const currentDiscovery = await fetch(workflowAPI.replace(/\/checkout$/, ''), { headers: { authorization: 'Bearer ' + roles.operator } })
+    .then(response => response.json());
+  const returnsEndpoint = { ...httpsPin, hostname: 'returns.corp.example' };
+  const enrolledReturns = await sendReturns('confirm', { ...confirm, snapshot: currentDiscovery.snapshotHash,
+    requiredPaths: [returnsPath.id], vantages: { [returnsPath.id]: [
+      { id: 'returns-client', signer: evidenceKeyId(partnerObserver.publicKey), endpoint: returnsEndpoint },
+    ] } });
+  const returnsWorkflow = await enrolledReturns.json();
+  assert.equal(enrolledReturns.status, 200, returnsWorkflow.error);
+  assert.equal((await sendReturns('monitor', { version: returnsWorkflow.version, policy })).status, 200);
+  const affectedKey = hash('reused fixture HTTPS peer key');
+  const otherKey = hash('different fixture HTTPS peer key');
+  const checkoutAuthority = 'fixture checkout authority';
+  const affectedCertificate = hash(checkoutAuthority);
+  const peerProbe = (binding, leaf, key, signer, anchor, keyExchange = 'X25519') => seal({ schemaVersion: 1, kind: 'workflow-check',
+    targetSha256: selected.targetSha256, policy, lane: 'live', observedAt: new Date().toISOString(), identitySha256: hash(leaf),
+    trust: 'accepted', operation: 'failed', operationSha256: hash({ binding, leaf, key, keyExchange }),
+    detail: 'Synthetic order check did not pass',
+    transport: { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange, publicKeyAlgorithm: 'ec',
+      rsaBits: null, curve: 'prime256v1', signatureOid: '1.2.840.10045.4.3.2', ...(key && { publicKeySha256: key }), ...(anchor && { trustAnchorSha256: anchor }) }, ...binding }, signer);
+  for (const [vantage, key, signer] of [['east-client', affectedKey, observer.privateKey], ['west-client', otherKey, partnerObserver.privateKey]]) {
+    const check = await send('operator', 'check', peerProbe({ workflow: 'checkout', version: keptKey.version, path: edges[0].id,
+      vantage, endpoint: httpsPin, dns: transitionDns }, 'fixture checkout leaf ' + vantage, key, signer, affectedCertificate));
+    assert.equal(check.status, 200, await check.text());
+  }
+  const checkReturns = async (key, leaf = 'a different fixture returns certificate', keyExchange) => {
+    const check = await sendReturns('check', peerProbe({ workflow: 'returns', version: returnsWorkflow.version, path: returnsPath.id,
+      vantage: 'returns-client', endpoint: returnsEndpoint }, leaf, key, partnerObserver.privateKey, undefined, keyExchange));
+    assert.equal(check.status, 200, await check.text());
+  };
+  await checkReturns(null);
+  await openView(page, 'Trust setup');
+  await settingsView.selectOption('graph');
+  const keyLookup = page.getByText('Find an HTTPS server key', { exact: true });
+  await keyLookup.focus();
+  await keyLookup.press('Enter');
+  const fingerprint = page.getByLabel('Public key fingerprint', { exact: true });
+  const find = page.getByRole('button', { name: 'Trace key consumers', exact: true });
+  const downloadKeyReview = async () => {
+    const pending = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download signed graph report' }).click();
+    return JSON.parse(readFileSync(await (await pending).path(), 'utf8'));
+  };
+  await fingerprint.fill('incorrect');
+  await find.click();
+  await page.getByText('Enter a 64-character hexadecimal public key fingerprint.', { exact: true }).waitFor();
+  const absentKey = hash('absent key');
+  await fingerprint.fill(absentKey);
+  await find.click();
+  await page.getByText('No workflows matched this key in the search.', { exact: true }).waitFor();
+  const absentKeyReport = await downloadKeyReview();
+  const absentKeyReview = verifyTrustExport(absentKeyReport, 'trust-target-graph-impact', scope);
+  assert.equal(absentKeyReview.subject.ref, absentKey);
+  assert.equal(absentKeyReview.matched, 0);
+  assert.equal(absentKeyReview.scanned, 2);
+  assert.equal(absentKeyReview.coverageWorkflows[0].gaps[0].vantage, 'returns-client');
+  await fingerprint.fill(affectedKey.toUpperCase());
+  await fingerprint.press('Enter');
+  const unknownKeyHeading = page.getByRole('heading', { name: 'Unknown HTTPS server key coverage' });
+  await unknownKeyHeading.waitFor();
+  const keyResults = unknownKeyHeading.locator('..');
+  await keyResults.getByText('2 workflows searched · 1 workflow entry reached', { exact: true }).waitFor();
+  await keyResults.locator('summary').getByText(/^Checkout · [0-9]+ relationships?$/).press('Enter');
+  const affectedGateway = keyResults.locator('summary').getByText('Checkout gateway · service · confirmed', { exact: true });
+  await affectedGateway.press('Enter');
+  await affectedGateway.locator('..').getByText('Support group · Payments support', { exact: true }).waitFor({ state: 'visible' });
+  await keyResults.locator('summary').getByText('Returns and partner refunds', { exact: true }).press('Enter');
+  await keyResults.getByText('Partner returns gateway · returns-client', { exact: true }).waitFor();
+  await keyResults.getByText('The signed probe did not identify the TLS server public key · Support group Partner returns support', { exact: true }).waitFor();
+  const missingKeyReport = await downloadKeyReview();
+  const keyReview = verifyTrustExport(missingKeyReport, 'trust-target-graph-impact', scope);
+  assert.equal(keyReview.subject.ref, affectedKey);
+  assert.equal(keyReview.coverageProtocol, 'tls-server-key');
+  assert.equal(keyReview.affectedWorkflows, 1);
+  assert.deepEqual(keyReview.coverageWorkflows[0].gaps.map(gap => [gap.vantage, gap.owner.id]), [['returns-client', returnsSupport.id]]);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS) {
+      await keyLookup.locator('..').locator('form').screenshot({ path: join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'https-key-lookup-' + width + '.png') });
+      await keyResults.screenshot({ path: join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'https-key-coverage-' + width + '.png') });
+    }
+  }
+  if (process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'no-key-match.json'), JSON.stringify(absentKeyReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'key-impact.json'), JSON.stringify(missingKeyReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
+  }
+  await checkReturns(affectedKey);
+  await find.click();
+  await page.getByText('2 workflows searched · 2 workflow entries reached', { exact: true }).waitFor();
+  assert.equal(await unknownKeyHeading.count(), 0);
+  const sharedKeyReview = verifyTrustExport(await downloadKeyReview(), 'trust-target-graph-impact', scope);
+  assert.deepEqual(sharedKeyReview.workflowDependencies.map(item => item.workflow).sort(), ['checkout', 'returns']);
+  await checkReturns(otherKey);
+  await find.click();
+  await page.getByText('2 workflows searched · 1 workflow entry reached', { exact: true }).waitFor();
+  assert.equal(await unknownKeyHeading.count(), 0);
+  console.log('Chrome verified exact HTTPS key lookup across certificates and workflows, attributed Unknown coverage, and signed impact export.');
+  await keyLookup.press('Enter');
+  const certLookup = page.getByText('Find an X.509 certificate', { exact: true });
+  await certLookup.press('Enter');
+  const certSearch = certLookup.locator('..');
+  const certInput = certSearch.getByLabel('Certificate fingerprint', { exact: true });
+  const certTrace = certSearch.getByRole('button', { name: 'Trace certificate consumers', exact: true });
+  await certInput.fill('short fingerprint');
+  await certTrace.click();
+  await certSearch.getByText('Enter a 64-character hexadecimal certificate fingerprint.', { exact: true }).waitFor();
+  const absentCertificate = hash('no known certificate for this graph');
+  await certInput.fill(absentCertificate);
+  await certTrace.click();
+  await certSearch.getByText('No workflows matched this certificate in the search.', { exact: true }).waitFor();
+  const downloadCertificateReport = async () => {
+    const pending = page.waitForEvent('download');
+    await certSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+    return JSON.parse(readFileSync(await (await pending).path(), 'utf8'));
+  };
+  const absentCertReport = await downloadCertificateReport();
+  const absentCert = verifyTrustExport(absentCertReport, 'trust-target-graph-impact', scope);
+  assert.equal(absentCert.subject.ref, absentCertificate);
+  assert.equal(absentCert.matched, 0);
+  assert.ok(absentCert.coverageWorkflows.find(item => item.workflow === 'returns').gaps.some(gap =>
+    gap.certificateRole === 'trust-anchor' && gap.vantage === 'returns-client' && gap.owner.id === returnsSupport.id));
+  await checkReturns(otherKey, checkoutAuthority);
+  await certInput.fill(affectedCertificate.toUpperCase());
+  await certInput.press('Enter');
+  const certCoverage = certSearch.getByRole('heading', { name: 'Unknown certificate coverage' });
+  await certCoverage.waitFor();
+  await certSearch.getByText('2 workflows searched · 2 workflow entries reached', { exact: true }).waitFor();
+  const certResult = certCoverage.locator('..');
+  await certResult.locator('summary').getByText('Returns and partner refunds', { exact: true }).press('Enter');
+  await certResult.getByText('TLS trust anchor · The signed probe did not identify the TLS trust anchor · Support group Partner returns support',
+    { exact: true }).waitFor({ state: 'visible' });
+  const matchedCertReport = await downloadCertificateReport();
+  const matchedCert = verifyTrustExport(matchedCertReport, 'trust-target-graph-impact', scope);
+  assert.equal(matchedCert.subject.ref, affectedCertificate);
+  assert.deepEqual(matchedCert.workflowDependencies.map(item => item.workflow).sort(), ['checkout', 'returns']);
+  assert.deepEqual(matchedCert.tlsCertificateRoles, ['trust-anchor', 'tls-server-certificate']);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS) {
+      await certSearch.locator('form').screenshot({ path: join(process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS, 'certificate-lookup-' + width + '.png') });
+      await certResult.screenshot({ path: join(process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS, 'certificate-coverage-' + width + '.png') });
+    }
+  }
+  if (process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS, 'matched-certificate.json'), JSON.stringify(matchedCertReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS, 'absent-certificate.json'), JSON.stringify(absentCertReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
+  }
+  console.log('Chrome verified fingerprint-only certificate lookup, shared trust-anchor and server-certificate use, Unknown coverage, and signed reports.');
+  await certLookup.press('Enter');
+  await checkReturns(otherKey, checkoutAuthority, null);
+  const algorithmLookup = page.getByText('Find a cryptographic algorithm', { exact: true });
+  await algorithmLookup.press('Enter');
+  const algorithmSearch = algorithmLookup.locator('..');
+  const algorithmInput = algorithmSearch.getByLabel('Algorithm', { exact: true });
+  const algorithmTrace = algorithmSearch.getByRole('button', { name: 'Trace algorithm consumers', exact: true });
+  const downloadAlgorithmReview = async () => {
+    const pending = page.waitForEvent('download');
+    await algorithmSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+    return JSON.parse(readFileSync(await (await pending).path(), 'utf8'));
+  };
+  await algorithmInput.fill('unsupported:colon');
+  await algorithmTrace.click();
+  await algorithmSearch.getByText(/Enter a supported algorithm reference/).waitFor();
+  await algorithmInput.fill('X25519MLKEM768');
+  await algorithmInput.press('Enter');
+  await algorithmSearch.getByText('No workflows matched this algorithm in the search.', { exact: true }).waitFor();
+  const algorithmGaps = algorithmSearch.getByRole('heading', { name: 'Unknown TLS coverage' });
+  await algorithmGaps.waitFor();
+  const algorithmResults = algorithmGaps.locator('..');
+  await algorithmResults.locator('summary').getByText('Returns and partner refunds', { exact: true }).press('Enter');
+  await algorithmResults.getByText('The signed probe did not identify the selected TLS algorithm · Support group Partner returns support',
+    { exact: true }).waitFor({ state: 'visible' });
+  const unknownAlgorithmReport = await downloadAlgorithmReview();
+  const unknownAlgorithm = verifyTrustExport(unknownAlgorithmReport, 'trust-target-graph-impact', scope);
+  assert.equal(unknownAlgorithm.matched, 0);
+  assert.equal(unknownAlgorithm.subject.ref, 'key-establishment:x25519mlkem768');
+  assert.ok(unknownAlgorithm.coverageWorkflows.find(item => item.workflow === 'returns').gaps.some(gap => gap.owner.id === returnsSupport.id));
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS) {
+      await algorithmSearch.locator('form').screenshot({ path: join(process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS, 'algorithm-lookup-' + width + '.png') });
+      await algorithmResults.screenshot({ path: join(process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS, 'algorithm-coverage-' + width + '.png') });
+    }
+  }
+  await checkReturns(otherKey, checkoutAuthority, 'x25519mlkem768');
+  await algorithmTrace.click();
+  await algorithmSearch.getByText('2 workflows searched · 1 workflow entry reached', { exact: true }).waitFor();
+  const observedAlgorithmReport = await downloadAlgorithmReview();
+  const observedAlgorithm = verifyTrustExport(observedAlgorithmReport, 'trust-target-graph-impact', scope);
+  assert.deepEqual(observedAlgorithm.workflowDependencies.map(item => [item.workflow, item.confidence]), [['returns', 'confirmed']]);
+  assert.ok(observedAlgorithm.coverageWorkflows.every(item => item.workflow !== 'returns'));
+  if (process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS, 'unknown-algorithm.json'), JSON.stringify(unknownAlgorithmReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS, 'observed-algorithm.json'), JSON.stringify(observedAlgorithmReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
+  }
+  console.log('Chrome verified direct algorithm lookup, signed zero matches with attributed Unknown coverage, and a known hybrid match.');
+  const coverageWorkflow = 'observer-freshness-checkout';
+  const coverageEntry = { id: 'coverage-checkout-gateway', name: 'Coverage checkout gateway',
+    ci: { id: 'coverage-checkout', owner, support: { id: 'coverage-support', name: 'Coverage support' } } };
+  const coverageFrom = { id: 'entry:' + coverageWorkflow, name: 'Checkout automation' };
+  const expiryCheckoutPath = { id: hash({ from: coverageFrom.id, to: coverageEntry.id }), from: coverageFrom, to: coverageEntry,
+    sources: ['configured-entry'] };
+  const ledgerEntry = { id: 'coverage-settlement-ledger', name: 'Coverage settlement ledger',
+    ci: { id: 'coverage-ledger', owner, support: { id: 'coverage-ledger-support', name: 'Ledger support' } } };
+  const ledgerPath = { id: hash({ from: coverageEntry.id, to: ledgerEntry.id }), from: coverageEntry, to: ledgerEntry, sources: ['cmdb'] };
+  const ledgerOutcome = { assertion: 'order-recorded', source: 'coverage-ledger', provenance: 'application' };
+  const ledgerVerifier = { profile: 'signed-webhook', source: 'coverage-order-verifier', action: 'verify-order',
+    signer: evidenceKeyId(verifierObserver.publicKey), issuerSha256: null, audienceSha256: null,
+    retiredCredentialSha256: hash('coverage-retired-publisher') };
+  const seededAt = Date.now();
+  const startedAt = seededAt - 120_000;
+  const freshnessPolicy = hash('observer freshness policy');
+  const coverageDb = new DatabaseSync(join(dir, 'test.sqlite'));
+  try {
+    coverageDb.exec('PRAGMA busy_timeout=5000');
+    const workflows = new TrustOperations(coverageDb, new Map([[selected.targetId, { ...scope, privateKey: coordinator.privateKey }]]));
+    const existing = workflows.snapshot(selected.targetId);
+    workflows.discover(selected.targetId, { ...existing, workflows: [...existing.workflows,
+      { id: coverageWorkflow, name: 'Checkout observer freshness', entry: coverageEntry, edges: [expiryCheckoutPath, ledgerPath] }],
+      services: [...existing.services, coverageEntry, ledgerEntry] }, startedAt);
+    const currentSnapshot = workflows.snapshot(selected.targetId);
+    const enrollment = workflows.confirm(selected.targetId, coverageWorkflow, 'operator-console', {
+      snapshot: hash(currentSnapshot), requiredPaths: [expiryCheckoutPath.id, ledgerPath.id], successCriterion: 'Observe checkout',
+      maxAgeSeconds: 60, vantages: { [expiryCheckoutPath.id]: [{ id: 'expired-observer', signer: evidenceKeyId(observer.publicKey) },
+        { id: 'current-observer', signer: evidenceKeyId(partnerObserver.publicKey) }] },
+      outcomes: { [ledgerPath.id]: { ...ledgerOutcome, signer: evidenceKeyId(outcomeObserver.publicKey) } },
+      decisions: { [ledgerPath.id]: ledgerVerifier },
+    }, startedAt);
+    workflows.monitor(selected.targetId, coverageWorkflow, 'operator-console', { version: enrollment.version, policy: freshnessPolicy }, startedAt);
+    const { payload: firstProbe } = openSignedEnvelope(workflowCheck, 'workflow-check', scope.trust.evidenceKeys);
+    for (const [vantage, key, time] of [['expired-observer', observer, seededAt - 61_000], ['current-observer', partnerObserver, seededAt]]) {
+      const probe = seal({ ...firstProbe, workflow: coverageWorkflow, path: expiryCheckoutPath.id, version: enrollment.version,
+        policy: freshnessPolicy, vantage, observedAt: new Date(time).toISOString() }, key.privateKey);
+      workflows.observe(selected.targetId, coverageWorkflow, probe, time);
+    }
+    const ledgerBinding = { targetSha256: selected.targetSha256, workflow: coverageWorkflow, path: ledgerPath.id,
+      version: enrollment.version, policy: freshnessPolicy, lane: 'live' };
+    const ledgerProbe = (operationSha256, time) => workflows.observe(selected.targetId, coverageWorkflow, seal({
+      ...firstProbe, ...ledgerBinding, operationSha256, observedAt: new Date(time).toISOString(),
+    }, observer.privateKey), time);
+    const earlierOrder = hash('earlier acknowledged order');
+    const earlierTime = seededAt - 61_000;
+    ledgerProbe(earlierOrder, earlierTime);
+    workflows.observeOutcome(selected.targetId, coverageWorkflow, signWorkflowOutcome({ ...ledgerBinding, ...ledgerOutcome,
+      operationSha256: earlierOrder, eventSha256: hash('earlier application result'), observedAt: new Date(earlierTime).toISOString(),
+      result: 'passed' }, outcomeObserver.privateKey), earlierTime);
+    for (const [purpose, result, reason, credentialSha256, offset] of [
+      ['operation', 'accepted', 'authorized', hash('coverage-active-publisher'), 100],
+      ['retirement', 'denied', 'revoked', ledgerVerifier.retiredCredentialSha256, 200],
+    ]) {
+      const time = earlierTime + offset;
+      const decision = signDecision({ ...ledgerBinding, operationSha256: earlierOrder, profile: ledgerVerifier.profile,
+        source: ledgerVerifier.source, action: ledgerVerifier.action, issuerSha256: null, audienceSha256: null,
+        eventSha256: hash('earlier verifier result ' + purpose), observedAt: new Date(time).toISOString(), purpose, result, reason,
+        credentialSha256 }, verifierObserver.privateKey);
+      workflows.observeDecision(selected.targetId, coverageWorkflow, decision, time);
+    }
+    ledgerProbe(hash('new unacknowledged order'), seededAt);
+  } finally {
+    coverageDb.close();
+  }
+  await openView(page, 'Trust health');
+  const freshnessCard = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Checkout observer freshness', exact: true }) });
+  const expiredObserver = freshnessCard.getByRole('listitem').filter({ hasText: /^expired-observer/ });
+  const currentObserver = freshnessCard.getByRole('listitem').filter({ hasText: /^current-observer/ });
+  await expiredObserver.getByText(/Probe expired/).waitFor();
+  assert.match(await expiredObserver.innerText(), /Unverified/);
+  assert.match(await currentObserver.innerText(), /Healthy/);
+  assert.equal(await currentObserver.locator('time').count(), 0);
+  await freshnessCard.getByText(/^Coverage support ·/).waitFor();
+  const freshnessDownload = page.waitForEvent('download');
+  await freshnessCard.getByRole('button', { name: 'Download live workflow evidence' }).click();
+  const offlineHealth = JSON.parse(readFileSync(await (await freshnessDownload).path(), 'utf8'));
+  const offlineCoverage = verifyWorkflowCoverage(offlineHealth, scope);
+  const expired = offlineCoverage.pairs.find(pair => pair.observer === 'expired-observer');
+  assert.equal(expired.status, 'unverified');
+  assert.equal(expired.supportGroup.id, 'coverage-support');
+  assert.equal(offlineCoverage.staleEvidencePairs, 1);
+  assert.equal(await expiredObserver.locator('time').getAttribute('datetime'), expired.staleAt);
+  const overdue = freshnessCard.getByText(/^Application coverage overdue/);
+  const ledger = offlineCoverage.pairs.find(pair => pair.path === ledgerPath.id);
+  assert.equal(offlineCoverage.applicationCoverageBasisVerified, true);
+  assert.equal(offlineCoverage.verifierCoverageBasisVerified, true);
+  assert.equal(ledger.status, 'unverified');
+  assert.deepEqual(ledger.receipts.map(receipt => receipt.freshness), ['current', 'missing', 'missing', 'missing']);
+  assert.equal(await overdue.locator('time').getAttribute('datetime'), ledger.receipts[1].coverageDeadline);
+  for (const [purpose, label] of [['operation', 'Verifier decision'], ['retirement', 'Retired credential check']]) {
+    const overdueDecision = freshnessCard.getByText(new RegExp('^' + label + ' coverage overdue'));
+    assert.equal(await overdueDecision.locator('time').getAttribute('datetime'),
+      ledger.receipts.find(receipt => receipt.purpose === purpose).coverageDeadline);
+  }
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await freshnessCard.evaluate(element => element.scrollWidth <= element.clientWidth));
+  }
+  console.log('Chrome verified the expired observer, support group, and probe cutoff against downloaded signed health.');
+  await openView(page, 'Trust setup');
+  await settingsView.selectOption('graph');
+  await page.getByRole('heading', { name: 'Directed trust graph' }).waitFor();
+  const webhookLookup = page.getByText('Find a webhook signing key', { exact: true });
+  await webhookLookup.press('Enter');
+  const webhookSearch = webhookLookup.locator('..');
+  const retiredPublisher = ledgerVerifier.retiredCredentialSha256;
+  await webhookSearch.getByLabel('Webhook signing key fingerprint', { exact: true }).fill(retiredPublisher.toUpperCase());
+  const webhookRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/graph-impact'));
+  await webhookSearch.getByRole('button', { name: 'Trace webhook signer consumers', exact: true }).click();
+  assert.deepEqual((await webhookRequest).postDataJSON(), {
+    webhookSignerSha256: retiredPublisher, action: 'revoke', scope: 'target', direction: 'consumers',
+  });
+  const webhookEvidence = webhookSearch.getByRole('heading', { name: 'Webhook signing evidence', exact: true })
+    .locator('xpath=following-sibling::details[1]');
+  await webhookEvidence.locator('summary').getByText('Checkout observer freshness', { exact: true }).press('Enter');
+  await webhookEvidence.getByText(/Accepted use Unknown · Retirement check Unknown/i).waitFor();
+  await webhookEvidence.getByText(/coverage-order-verifier · Default observer · Ledger support/).waitFor();
+  const webhookDownload = page.waitForEvent('download');
+  await webhookSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+  const webhookProof = verifyTrustExport(JSON.parse(readFileSync(await (await webhookDownload).path(), 'utf8')), 'trust-target-graph-impact', scope);
+  assert.equal(webhookProof.subject.ref, retiredPublisher);
+  const [publisherScope] = webhookProof.webhookSigners.find(item => item.workflow === coverageWorkflow).bindings;
+  assert.deepEqual([publisherScope.path, publisherScope.owner.id, publisherScope.accepted, publisherScope.retirement],
+    [ledgerPath.id, 'coverage-ledger-support', 'unknown', 'unknown']);
+  const webhookAlgorithmLookup = page.getByText('Find a cryptographic algorithm', { exact: true });
+  await webhookAlgorithmLookup.press('Enter');
+  const webhookAlgorithmForm = webhookAlgorithmLookup.locator('..');
+  await webhookAlgorithmForm.getByLabel('Algorithm purpose', { exact: true }).selectOption('webhook-signature');
+  await webhookAlgorithmForm.getByLabel('Algorithm', { exact: true }).fill('ED25519');
+  const webhookAlgorithmRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/graph-impact'));
+  await webhookAlgorithmForm.getByRole('button', { name: 'Trace algorithm consumers', exact: true }).click();
+  assert.deepEqual((await webhookAlgorithmRequest).postDataJSON(), {
+    algorithmRef: 'webhook-signature:ED25519', action: 'change-policy', scope: 'target', direction: 'consumers',
+  });
+  const webhookAlgorithmCoverage = webhookAlgorithmForm.getByRole('heading', { name: 'Unknown webhook signature algorithm coverage' });
+  await webhookAlgorithmCoverage.waitFor();
+  const webhookCoverageGroup = webhookAlgorithmForm.locator('details').filter({
+    has: page.locator('summary').filter({ hasText: /^Checkout observer freshness$/ }),
+  });
+  await webhookCoverageGroup.locator('summary').press('Enter');
+  await webhookCoverageGroup.getByText(/coverage-order-verifier.*Support group Ledger support/).waitFor();
+  const webhookAlgorithmDownload = page.waitForEvent('download');
+  await webhookAlgorithmForm.getByRole('button', { name: 'Download signed graph report' }).click();
+  const algorithmEvidence = JSON.parse(readFileSync(await (await webhookAlgorithmDownload).path(), 'utf8'));
+  const webhookAlgorithmProof = verifyTrustExport(algorithmEvidence, 'trust-target-graph-impact', scope);
+  assert.equal(webhookAlgorithmProof.subject.ref, 'webhook-signature:ed25519');
+  assert.equal(webhookAlgorithmProof.matched, 0);
+  const [signatureGap] = webhookAlgorithmProof.coverageWorkflows.find(item => item.workflow === coverageWorkflow).gaps;
+  assert.deepEqual([signatureGap.path, signatureGap.vantage, signatureGap.owner.id], [ledgerPath.id, null, 'coverage-ledger-support']);
+  console.log('Chrome verified exact webhook signer and algorithm lookups, scoped Unknowns, and the signed downloads.');
+  await settingsView.selectOption('transitions');
+  const webhookPurpose = page.getByRole('combobox', { name: 'Cryptographic purpose', exact: true });
+  await webhookPurpose.waitFor();
+  const webhookTransitionForm = webhookPurpose.locator('xpath=ancestor::form');
+  await webhookTransitionForm.getByRole('combobox', { name: 'Workflow', exact: true }).selectOption(coverageWorkflow);
+  await webhookPurpose.selectOption('webhook-signature');
+  await webhookTransitionForm.getByLabel('Successor selections').fill('Ed25519');
+  await webhookTransitionForm.getByRole('checkbox', { name: 'Include signed receipts' }).check();
+  await webhookTransitionForm.getByRole('button', { name: 'Measure transition' }).click();
+  await page.getByText(/^2 attempts ·.*2 unknown$/).waitFor();
+  const webhookTransitionDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed transition report' }).click();
+  const webhookTransition = verifyTrustExport(JSON.parse(readFileSync(await (await webhookTransitionDownload).path(), 'utf8')),
+    'trust-transition', scope);
+  assert.equal(webhookTransition.purpose, 'webhook-signature');
+  assert.deepEqual([webhookTransition.totals.unknown, webhookTransition.verifierReceiptsVerified], [2, 1]);
+  console.log('Chrome verified webhook signature transition counts and signed receipt replay.');
+  console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();
   server.kill();

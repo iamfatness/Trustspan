@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { argoStep, readArgoApplication } from './release-argo.mjs';
+import { fileDigest, verifyBackupCapture, verifySnapshot } from './release-backup.mjs';
 import { loadConfig } from './release-config.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
@@ -10,8 +12,10 @@ import { ReleaseStore } from './release-store.mjs';
 import { freshness, openSignedEnvelope, readJson, rsaRetirementProfile, seal, validateObservation } from './operator-evidence.mjs';
 import { requireRestoreHold, restoreGuard } from './restore-guard.mjs';
 import { TrustGraph } from './trust-graph.mjs';
-import { TrustOperations } from './trust-operations.mjs';
+import { readIncidentCheckpoints, readIncidentHistory, TrustOperations } from './trust-operations.mjs';
 import { TrustTopology } from './trust-topology.mjs';
+import { pathChecks } from './trust-vantages.mjs';
+import { verifyTrustExport } from './trust-verify.mjs';
 
 const monitoringConfirmation = 'restore-monitoring-confirmation';
 const confirmationFields = ['schemaVersion', 'kind', 'holdId', 'snapshotSha256', 'targetSha256', 'enrollmentSha256',
@@ -229,10 +233,91 @@ export function verifyMonitoringRestoreReport(document, scope, now = Date.now())
   freshness(canary.observedAt, resumed, scope.trust.maxObservationAgeSeconds);
   freshness(approval.approvedAt, resumed, scope.trust.maxApprovalAgeSeconds);
   return { targetSha256: payload.targetSha256, environment: scope.selected.environment, holdId: payload.holdId,
-    snapshotSha256: payload.snapshotSha256, workflow: approval.workflow, workflowRevision: canary.version,
+    snapshotSha256: payload.snapshotSha256, workflow: approval.workflow, workflowRevision: canary.version, policy: canary.policy,
     path: approval.path, vantage: approval.vantage, observer, approver, restoredAt: payload.restoredAt,
     observedAt: canary.observedAt, approvedAt: approval.approvedAt, reconciledAt: payload.reconciledAt,
     reconciliationMs: resumed - Date.parse(payload.restoredAt) };
+}
+
+export function verifyMonitoringRestoreRecovery(report, before, after, scope, now = Date.now()) {
+  const restore = verifyMonitoringRestoreReport(report, scope, now);
+  const open = verifyTrustExport(before, 'trust-incident', scope, new Map(), now);
+  const closed = verifyTrustExport(after, 'trust-incident', scope, new Map(), now);
+  assert.equal(open.status, 'open', 'The original incident export must show an open incident');
+  assert.ok(closed.recoveryVerified, 'The subsequent incident export must verify recovery');
+  assert.equal(closed.incident, open.incident, 'The recovery belongs to a different incident');
+  assert.equal(closed.workflow, open.workflow, 'The recovery belongs to a different workflow from the original incident');
+  const original = openSignedEnvelope(before, 'trust-incident', [scope.coordinator]).payload;
+  const recovered = openSignedEnvelope(after, 'trust-incident', [scope.coordinator]).payload;
+  const closure = recovered.events.at(-1);
+  assert.ok(original.at <= restore.restoredAt && closure.at > restore.reconciledAt,
+    'The incident must be open before restore and recover after reconciliation');
+  for (const field of ['events', 'checks', 'actions']) {
+    assert.deepEqual(recovered[field].slice(0, original[field].length), original[field],
+      'The restored incident did not preserve the original ' + field);
+  }
+  const checkpoint = recovered.checks.at(-1);
+  assert.ok(open.openingCutoffVerified && recovered.events.every(event => Array.isArray(event.affected)),
+    'Incident continuity requires signed tracking of the affected paths and observers');
+  const { version, policy } = original.checks[0];
+  assert.ok(recovered.checks.every(check => check && check.version === version && check.policy === policy),
+    'The incident evidence changed workflow revision or policy');
+  if (open.workflow === restore.workflow) {
+    assert.ok(version === restore.workflowRevision && policy === restore.policy,
+      'The incident evidence belongs to a different workflow revision or policy from the restored canary');
+  }
+  const openingCheck = original.checks[0];
+  for (const field of ['requiredLocations', 'requiredOutcomes', 'requiredDecisions']) {
+    assert.deepEqual(checkpoint[field] ?? {}, openingCheck[field] ?? {}, 'Recovery changed the enrolled verification requirements');
+  }
+  const fresh = ({ observedAt }) => observedAt > restore.reconciledAt && observedAt <= closure.at;
+  let signedApplicationOutcomes = 0;
+  assert.ok(closure.affected?.length, 'The recovery does not identify the originally affected paths or observers');
+  for (const { path, vantage } of closure.affected) {
+    const row = checkpoint.paths.find(item => item.path.id === path);
+    const check = row && pathChecks(row).find(item => (item.vantage ?? null) === (vantage ?? null));
+    assert.ok(check && fresh(check) && (!check.outcome || fresh(check.outcome)) && (check.decisions ?? []).every(fresh),
+      'Verification of the affected path or observer requires fresh evidence after reconciliation');
+    if (check.outcome?.evidence) signedApplicationOutcomes++;
+  }
+  return { ...restore, incident: open.incident, incidentWorkflow: open.workflow, incidentWorkflowRevision: version, incidentPolicy: policy,
+    openedAt: original.events[0].at, recoveredAt: closure.at, affectedPathsAndObservers: closure.affected.length, signedApplicationOutcomes,
+    recoveryMs: Date.parse(closure.at) - Date.parse(restore.reconciledAt), recoveryVerified: true,
+    evidenceSha256: { restore: hash(report), incidentBefore: hash(before), incidentAfter: hash(after) } };
+}
+
+export async function verifyMonitoringRestoreRecoverySnapshot(report, before, after, scope, snapshot, now = Date.now(), capture) {
+  const recovery = verifyMonitoringRestoreRecovery(report, before, after, scope, now);
+  const { snapshotSha256, targetSha256, incidentWorkflow, incident } = recovery;
+  const backup = await verifySnapshot(snapshot, snapshotSha256, { immutable: true });
+  let backupCapture;
+  if (capture !== undefined) {
+    const verified = verifyBackupCapture(capture, scope, now);
+    assert.ok(verified.snapshotSha256 === snapshotSha256 && verified.snapshotBytes === backup.bytes,
+      'Backup capture differs from the archived recovery snapshot');
+    assert.ok(verified.completedAt <= recovery.restoredAt, 'Backup capture must complete before the restore hold begins');
+    const captured = Date.parse(verified.completedAt);
+    backupCapture = { startedAt: verified.startedAt, completedAt: verified.completedAt, receiptSha256: hash(capture),
+      captureToRestoreMs: Date.parse(recovery.restoredAt) - captured, captureToRecoveryMs: Date.parse(recovery.recoveredAt) - captured };
+  }
+  const source = pathToFileURL(snapshot);
+  source.searchParams.set('immutable', '1');
+  const db = new DatabaseSync(source, { readOnly: true });
+  try {
+    const { events, actions } = readIncidentHistory(db, targetSha256, incidentWorkflow, incident);
+    assert.ok(events.at(-1).open, 'The verified backup must contain the incident while it was still open');
+    const archived = { events, actions, checks: readIncidentCheckpoints(db, targetSha256, events) };
+    const { payload: restored } = openSignedEnvelope(after, 'trust-incident', [scope.coordinator]);
+    for (const [field, records] of Object.entries(archived)) {
+      assert.deepEqual(restored[field].slice(0, records.length), records,
+        'The recovered incident did not preserve the backup ' + field);
+    }
+    assert.equal(await fileDigest(snapshot), snapshotSha256, 'The snapshot changed during incident verification');
+    return { ...recovery, snapshotVerified: true, snapshotBytes: backup.bytes,
+      archivedIncidentEvents: events.length, archivedIncidentActions: actions.length, ...(backupCapture && { backupCapture }) };
+  } finally {
+    db.close();
+  }
 }
 
 export function verifyMonitoringRestoreSet(reports, scopes, now = Date.now()) {
@@ -267,12 +352,19 @@ function monitoringRestoreReport(guard, scope, entry) {
 export async function restorationCLI(argv) {
   const [command, ...args] = argv;
   const { values } = parseArgs({ args, options: Object.fromEntries(
-    ['config', 'database', 'target', 'observation', 'request', 'key', 'evidence', 'out', 'verification'].map(name => [name, { type: 'string' }])) });
+    ['config', 'database', 'target', 'observation', 'request', 'key', 'evidence', 'out', 'verification', 'incident-before', 'incident-after', 'snapshot', 'capture'].map(name => [name, { type: 'string' }])) });
   let result;
   if (command === 'sign') {
     result = approveRestoration(readJson(values.request), readFileSync(values.key));
   } else if (command === 'verify-monitoring-report') {
     result = verifyMonitoringRestoreReport(readJson(values.evidence), verificationScope(readJson(values.verification)));
+  } else if (command === 'verify-monitoring-recovery') {
+    const inputs = [readJson(values.evidence), readJson(values['incident-before']), readJson(values['incident-after']),
+      verificationScope(readJson(values.verification))];
+    assert.ok(values.capture === undefined || values.snapshot, 'Supply the archived snapshot with its signed capture');
+    const capture = values.capture === undefined ? undefined : readJson(values.capture);
+    result = values.snapshot ? await verifyMonitoringRestoreRecoverySnapshot(...inputs, values.snapshot, undefined, capture) :
+      verifyMonitoringRestoreRecovery(...inputs);
   } else if (command === 'verify-monitoring-reports') {
     const configurations = readJson(values.verification);
     assert.ok(Array.isArray(configurations), 'Use a trusted array of monitoring target verification configurations');

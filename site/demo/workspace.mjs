@@ -1,6 +1,7 @@
-import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=certificate-lifecycle';
+import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgress } from './workspace-data.mjs?v=emergency-dispatch';
 
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=cloudflare-custom-edge';
+import { verifyPartnerFixture } from './partner-review.mjs';
 
 const byId = id => document.getElementById(id);
 const views = ['dashboard', 'incidents', 'inventory', 'coverage', 'transition', 'integrations', 'scenario'];
@@ -20,6 +21,10 @@ let selectedConnector;
 let selectedIntegration;
 const transitionObserver = byId('transition-observer');
 let transitionRequest;
+let readinessRequest;
+let manualReloadRequest;
+let vaultRenewalRequest;
+let plannedRolloutRequest;
 const coverageRequests = new Map();
 
 function add(parent, tag, text, className) {
@@ -163,7 +168,7 @@ function signedPayload(envelope) {
 }
 
 async function fetchEvidence(path) {
-  const response = await fetch('/evidence/' + path);
+  const response = await fetch(path);
   if (!response.ok) throw new Error('Unable to load signed fixture');
   return response.json();
 }
@@ -230,6 +235,22 @@ function renderCbomCheckpoint(report, checkpoint) {
   ]);
 }
 
+function renderCyclonedxCheckpoint(rehearsal, checkpoint) {
+  const observation = rehearsal.checkpoints[checkpoint];
+  const [certificate, publicKey] = rehearsal.assets;
+  const fingerprint = digest => digest.slice(0, 12);
+  factList(byId('cyclonedx-fixture-facts'), [
+    ['Declared certificate', fingerprint(certificate.digest)],
+    ['Declared public key', fingerprint(publicKey.digest)],
+    ['Observed certificate', fingerprint(observation.certificateSha256)],
+    ['Observed public key', observation.tlsServerKeyCoverage === 'observed' ?
+      fingerprint(observation.publicKeySha256) : 'Unknown · probe omitted the key'],
+    ['Observer', rehearsal.observer],
+    ['Support group', rehearsal.supportGroup],
+    ['Evidence cutoff', observation.at],
+  ]);
+}
+
 function renderCacheCheckpoint(fixture, checkpoint) {
   const report = signedPayload(fixture[checkpoint]);
   const paths = report.paths ?? report.checks.at(-1).paths;
@@ -245,30 +266,144 @@ function renderCacheCheckpoint(fixture, checkpoint) {
   ]);
 }
 
+const partnerReviewLoad = byId('partner-review-load');
+partnerReviewLoad.addEventListener('click', async () => {
+  if (partnerReviewLoad.getAttribute('aria-disabled') === 'true') return;
+  const status = byId('partner-review-status');
+  const facts = byId('partner-review-facts');
+  partnerReviewLoad.setAttribute('aria-disabled', 'true');
+  status.textContent = 'Checking the fixture review signature and file digests…';
+  try {
+    const review = await verifyPartnerFixture(await fetchEvidence('/evidence/partner-order-review.json'));
+    const { approvedRouting, cbomCoverage, certificateImpact, controlCoverage, coordinatorBuild, dependencyQueries, incidentMetrics,
+      internalObserverGap, noticeSequence, orderAcknowledgedAt, pendingOrder, pendingTraceCoverage, recoveryVerifiedAt, routingPreflight } = review;
+    const openingGroup = incidentMetrics.openingNoticeOwners[0].group.name;
+    const discovery = dependencyQueries.pending.discovery;
+    const time = value => value.replace('T', ' ').replace(/Z$/, ' UTC');
+    const certificateRoles = { 'tls-server-certificate': 'TLS server certificate', 'trust-anchor': 'TLS trust anchor' };
+    const certificateGaps = certificateImpact.tlsCertificateCoverageGaps.map(gap =>
+      certificateRoles[gap.certificateRole] + ' coverage Unknown at ' + gap.vantage + ' · ' + gap.owner.name);
+    factList(facts, [
+      ['Evidence class', 'Fixture · synthetic partner and connector data'],
+      ['Coordinator build', coordinatorBuild.version + ' · ' + coordinatorBuild.sourceRevision.slice(0, 7)],
+      ['Routing before the failure', 'Primary, backup, and handoff matched · ' + time(routingPreflight.at)],
+      ['Opening route', openingGroup + ' · ' + approvedRouting.opening.primary.status],
+      ['Accountable team after handoff', approvedRouting.handoff.group.name + ' · accepted the handoff'],
+      ['While the order was open', 'HTTPS restored and verifier accepted the credential · order acknowledgment ' + pendingOrder.acknowledgment],
+      ['Pending connector discovery', 'Signed refresh verified at ' + time(discovery.snapshotAt)],
+      ['Pending trace coverage', pendingTraceCoverage.status === 'unknown' ? 'Unknown · ' + pendingTraceCoverage.reason + ' traces' : pendingTraceCoverage.status],
+      ['Business outcome', 'Application acknowledged the same order at ' + time(orderAcknowledgedAt) + ' · recovery verified at ' + time(recoveryVerifiedAt)],
+      ['Recovery delivery', approvedRouting.handoff.group.name + ' · ' + approvedRouting.handoffRecovery.status],
+      ['Signed notice sequence', 'Opening ' + noticeSequence.opening + ' · handoff through ' + noticeSequence.pendingThrough + ' · recovery ' + noticeSequence.recovery],
+      ['Control partner', controlCoverage.applicationOutcomeVerified ? 'Application acknowledgment verified' : 'Unknown'],
+      ['Internal path after recovery', 'Unknown observation · ' + internalObserverGap.status + ' · ' + dependencyQueries.recovery.paths.internal.confidence + ' dependency'],
+      ['Certificate impact after recovery', certificateGaps.join(', ')],
+      ['Workflow CBOM', cbomCoverage.observedPairs + ' observed path/observer pairs · ' + cbomCoverage.unknownPairs +
+        ' Unknown · ' + cbomCoverage.unknownTrustAnchorPairs + ' with Unknown trust anchor'],
+    ]);
+    facts.hidden = false;
+    status.textContent = 'Fixture review signature and file digests verified. Use the offline verifier to replay the underlying evidence.';
+    partnerReviewLoad.textContent = 'Fixture loaded';
+  } catch {
+    facts.hidden = true;
+    status.textContent = 'Unable to verify the signed fixture in this browser. Retry or download it for offline replay.';
+    partnerReviewLoad.removeAttribute('aria-disabled');
+  }
+});
+
+function showManualReload() {
+  if (manualReloadRequest) return;
+  const status = byId('manual-reload-status');
+  const checkpoint = byId('manual-reload-checkpoint');
+  status.textContent = 'Loading the verified staging checkpoints…';
+  manualReloadRequest = fetch('/demo/manual-reload.json').then(response => {
+    if (!response.ok) throw new Error('Unable to load manual reload evidence');
+    return response.json();
+  }).then(rehearsal => {
+    const durations = ms => ms === null ? 'Unknown' : ms.toLocaleString() + ' ms';
+    const render = () => {
+      const review = rehearsal.checkpoints[checkpoint.value];
+      factList(byId('manual-reload-facts'), [
+        ['Evidence class', 'Trustspan-owned staging · synthetic orders'],
+        ['Support group', review.supportGroup ?? 'Unknown'],
+        ['Consumer state', review.stageStatus === 'ready' ? 'Replacement loaded and exercised' : 'Predecessor still loaded'],
+        ['Distribution', durations(review.timing.distributionMs)],
+        ['Reload', durations(review.timing.reloadMs)],
+        ['First observed use', durations(review.timing.firstUseMs)],
+        ['Same-operation outcome', review.outcome === 'passed' ? 'Verified' : 'Unknown'],
+        ...(review.reason ? [['What is missing', review.reason]] : []),
+        ['Evidence cutoff', review.at],
+      ]);
+    };
+    checkpoint.addEventListener('change', render);
+    render();
+    byId('manual-reload-results').hidden = false;
+    status.textContent = '';
+  }).catch(() => {
+    manualReloadRequest = undefined;
+    status.textContent = 'The staging checkpoints could not load. Reopen this view to retry.';
+  });
+}
+
+function renderPortfolioCheckpoint(fixture, checkpoint) {
+  const review = fixture.checkpoints[checkpoint];
+  const facts = [
+    ['Evidence class', 'Fixture · two synthetic checkouts'],
+    ['Monitored path and observer pairs', review.coveredPairs + ' of ' + review.requiredPairs],
+    ['Incidents already open at start', review.carriedIn],
+    ['Incidents open at cutoff', review.unresolved],
+    ['Verified recoveries', review.recovered],
+    ['Evidence cutoff', review.window.to],
+  ];
+  for (const workflow of review.workflows) {
+    const state = workflow.recovered ? 'Verified recovery' : 'Incident open';
+    facts.push([workflow.target, state + (workflow.ownerFallbacks ? ' · workflow fallback owner' : '')]);
+  }
+  factList(byId('portfolio-fixture-facts'), facts);
+}
+
 function showCoverage() {
+  showManualReload();
   for (const [id, path, render] of [
-    ['graph', 'graph-source-refresh.json', renderGraphCheckpoint], ['reload', 'process-reload-drill.json', renderReloadCheckpoint],
-    ['cbom', 'emergency-rotation.json', renderCbomCheckpoint],
-    ['cache', 'federated-verifier-refresh.json', renderCacheCheckpoint],
+    ['graph', '/evidence/graph-source-refresh.json', renderGraphCheckpoint],
+    ['reload', '/evidence/process-reload-drill.json', renderReloadCheckpoint],
+    ['cyclonedx', '/demo/cyclonedx-import.json', renderCyclonedxCheckpoint],
+    ['cbom', '/evidence/emergency-rotation.json', renderCbomCheckpoint],
+    ['cache', '/evidence/federated-verifier-refresh.json', renderCacheCheckpoint],
+    ['portfolio', '/demo/workflow-portfolio.json', renderPortfolioCheckpoint],
   ]) {
     if (coverageRequests.has(id)) continue;
     const prefix = id + '-fixture-';
     const status = byId(prefix + 'status');
     const checkpoint = byId(prefix + 'checkpoint');
-    status.textContent = 'Loading the signed fixture…';
-    coverageRequests.set(id, fetchEvidence(path).then(document => {
-      const fixture = document.evidence ? signedPayload(document.evidence) : document;
+    const retry = byId(prefix + 'retry');
+    retry?.setAttribute('aria-disabled', 'true');
+    status.textContent = 'Loading the recorded checkpoints…';
+    coverageRequests.set(id, fetchEvidence(path).then(evidence => {
+      const fixture = evidence.evidence ? signedPayload(evidence.evidence) : evidence;
       const renderSelected = () => render(fixture, checkpoint.value);
       renderSelected();
       checkpoint.addEventListener('change', renderSelected);
       byId(prefix + 'results').hidden = false;
       status.textContent = '';
+      if (retry) {
+        if (document.activeElement === retry) checkpoint.focus();
+        retry.hidden = true;
+      }
     }).catch(() => {
       coverageRequests.delete(id);
-      status.textContent = 'The fixture could not load. Reopen this view to retry.';
+      if (retry) {
+        retry.removeAttribute('aria-disabled');
+        retry.hidden = false;
+        status.textContent = 'The recorded checkpoints could not load.';
+      } else {
+        status.textContent = 'The fixture could not load. Reopen this view to retry.';
+      }
     }));
   }
 }
+
+byId('cyclonedx-fixture-retry').addEventListener('click', showCoverage);
 
 function renderTransition(report) {
   const cohort = report.cohorts.find(item => item.vantage === transitionObserver.value);
@@ -283,11 +418,45 @@ function renderTransition(report) {
   ]);
 }
 
+function showTransitionReadiness() {
+  if (readinessRequest) return;
+  const status = byId('transition-readiness-status');
+  const checkpoint = byId('transition-readiness-checkpoint');
+  status.textContent = 'Loading the replayed fixture…';
+  readinessRequest = fetch('/demo/transition-readiness.json').then(response => {
+    if (!response.ok) throw new Error('Unable to load fixture readiness');
+    return response.json();
+  }).then(fixture => {
+    const outcome = { failed: 'Failed', passed: 'Verified', unverified: 'Unknown' };
+    const render = () => {
+      const readiness = fixture.checkpoints[checkpoint.value];
+      const { aggregate, criteria } = readiness;
+      factList(byId('transition-readiness-facts'), [
+        ['Evidence class', fixture.evidenceClass],
+        ['Workflow', fixture.workflow],
+        ['Rollout decision', readiness.status === 'meets-criteria' ? 'Meets approved criteria' : 'Held'],
+        ['Hybrid TLS adoption', aggregate.adoptionPercent + '% · target ' + criteria.minimumAdoptionPercent + '%'],
+        ...readiness.cohorts.map(cohort => [cohort.observer + ' application result', outcome[cohort.applicationOutcome]]),
+        ['Approved cutoff', fixture.window.to],
+        ['Assessed at', readiness.assessedAt],
+      ]);
+    };
+    checkpoint.addEventListener('change', render);
+    render();
+    byId('transition-readiness-results').hidden = false;
+    status.textContent = '';
+  }).catch(() => {
+    readinessRequest = undefined;
+    status.textContent = 'The readiness fixture could not load. Reopen this view to retry.';
+  });
+}
+
 function showTransition() {
+  showTransitionReadiness();
   if (transitionRequest) return;
   const status = byId('transition-status');
   status.textContent = 'Loading the signed fixture…';
-  transitionRequest = fetchEvidence('negotiated-transition.json').then(({ evidence }) => {
+  transitionRequest = fetchEvidence('/evidence/negotiated-transition.json').then(({ evidence }) => {
     const fixture = signedPayload(evidence);
     const report = signedPayload(fixture.report);
     for (const cohort of report.cohorts) transitionObserver.add(new Option(cohort.vantage, cohort.vantage));
@@ -384,7 +553,112 @@ function showIntegrations(params) {
   link.href = workflow.href;
 }
 
+const vaultRenewal = byId('vault-renewal-rehearsal');
+vaultRenewal.addEventListener('toggle', () => {
+  if (!vaultRenewal.open || vaultRenewalRequest) return;
+  const status = byId('vault-renewal-status');
+  const checkpoint = byId('vault-renewal-checkpoint');
+  status.textContent = 'Loading the verified staging checkpoints…';
+  vaultRenewalRequest = fetch('/demo/vault-renewal.json').then(response => {
+    if (!response.ok) throw new Error('Unable to load the Vault rehearsal');
+    return response.json();
+  }).then(rehearsal => {
+    const hours = seconds => (seconds / 3600).toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' hours';
+    const stage = { 'issued-awaiting-client': 'Held on client verification', 'replacement-lifetime-exceeded': 'Held on lifetime',
+      'client-verified': 'Ready to advance' };
+    const blockers = { 'replacement-not-observed': 'Previous leaf observed', 'application-outcome-missing': 'Order acknowledgment pending' };
+    const nativeStage = { held: 'Held on application verification', 'rollback-verified': 'Rollback verified', verified: 'Deployment verified' };
+    const render = () => {
+      const review = rehearsal.checkpoints[checkpoint.value];
+      const native = rehearsal.native[checkpoint.value];
+      const facts = [
+        ['Evidence class', 'Trustspan-owned staging · synthetic checkout orders'],
+        ['Certificate validity', 'Predecessor ' + hours(rehearsal.predecessorValiditySeconds) +
+          ' · Replacement ' + hours(rehearsal.replacementValiditySeconds)],
+      ];
+      if (review) {
+        facts.push(['Schedule', stage[review.status]], ['Enrolled lifetime limit', review.lifetimeLimit + ' hours']);
+        for (const check of review.checks) facts.push([check.observer,
+          (check.blocker ? [(check.replacementObserved ? 'Replacement observed' : null),
+            blockers[check.blocker] ?? check.blocker.replaceAll('-', ' ')].filter(Boolean).join(' · ') : 'Replacement and order verified') +
+          ' · ' + check.supportGroup]);
+        facts.push(['Evidence cutoff', review.at]);
+      } else if (native) {
+        const leaf = native.status === 'rollback-verified' ? 'Predecessor verified' : 'Vault-issued leaf verified';
+        facts.push(['Listener', native.server], ['Deployment', nativeStage[native.status]],
+          ['Certificate served', native.served ? leaf : 'Unknown']);
+        for (const check of native.checks) facts.push([check.id,
+          { passed: 'Order lookup verified', failed: 'Order lookup held', missing: 'Unknown' }[check.outcome]]);
+        facts.push(['Evidence cutoff', native.at]);
+      } else {
+        facts.push(['Schedule', rehearsal.deadlineMet ? 'Advanced before predecessor expiry' : 'Expired before advancement'],
+          ['Owner reminder', rehearsal.ownerReminderVerified ? 'Signed delivery verified' : 'Unknown'],
+          ['Advanced at', rehearsal.advancedAt]);
+      }
+      factList(byId('vault-renewal-facts'), facts);
+    };
+    checkpoint.addEventListener('change', render);
+    render();
+    byId('vault-renewal-results').hidden = false;
+    status.textContent = '';
+  }).catch(() => {
+    vaultRenewalRequest = undefined;
+    status.textContent = 'The staging checkpoints could not load. Reopen this panel to retry.';
+  });
+});
+
+const plannedRollout = byId('planned-rollout-rehearsal');
+plannedRollout.addEventListener('toggle', () => {
+  if (!plannedRollout.open || plannedRolloutRequest) return;
+  const status = byId('planned-rollout-status');
+  const checkpoint = byId('planned-rollout-checkpoint');
+  status.textContent = 'Loading the verified rollout checkpoints…';
+  plannedRolloutRequest = fetch('/demo/planned-rollout.json').then(response => {
+    if (!response.ok) throw new Error('Unable to load signed rollout checkpoints');
+    return response.json();
+  }).then(rehearsal => {
+    const render = () => {
+      const review = rehearsal.checkpoints[checkpoint.value];
+      const { hold } = review;
+      const facts = [['Evidence class', 'Fixture · synthetic checkout']];
+      if (hold) {
+        facts.push(['Rollout status', hold.gate === 'dispatch' ? 'Dispatch held' : 'Completion held'],
+          ['Waiting destination', hold.destination],
+          ['Evidence target', hold.target + ' · ' + hold.lane],
+          ['Reason', hold.reason]);
+        for (const consumer of hold.unresolvedConsumers) {
+          facts.push(['Consumer', consumer.consumer], ['Support group', consumer.supportGroup?.name ?? 'Unknown'],
+            ['Application outcome', consumer.applicationOutcome === 'failed' ? 'Failed' : 'Unknown']);
+        }
+      } else {
+        facts.push(['Rollout status', 'Retirement verified'],
+          ['Verified targets', review.waveTargetsVerified], ['Signed dispatch records', review.waveDispatchesVerified]);
+      }
+      facts.push(['Recorded dispatch holds', review.dispatchHoldHistory?.length ?? 0],
+        ['Recorded completion holds', review.completionHoldHistory?.length ?? 0]);
+      if (!hold) {
+        for (const recorded of review.completionHoldHistory ?? []) {
+          facts.push(['Earlier completion hold', recorded.reason], ['Requested by', recorded.actor], ['Attempt cutoff', recorded.at]);
+        }
+      }
+      facts.push(['Evidence cutoff', review.at]);
+      factList(byId('planned-rollout-facts'), facts);
+    };
+    checkpoint.addEventListener('change', render);
+    render();
+    byId('planned-rollout-results').hidden = false;
+    status.textContent = '';
+  }).catch(() => {
+    plannedRolloutRequest = undefined;
+    status.textContent = 'The signed rollout checkpoints could not load. Reopen this panel to retry.';
+  });
+});
+
 function showCase(feedback = '') {
+  plannedRollout.hidden = currentCase.id !== 'emergency-rotation';
+  if (plannedRollout.hidden) plannedRollout.open = false;
+  vaultRenewal.hidden = currentCase.id !== 'scheduled-renewal';
+  if (vaultRenewal.hidden) vaultRenewal.open = false;
   const step = caseProgress();
   const complete = step === currentCase.steps.length;
   const { status, tone } = scenarioStatus(currentCase, { [currentCase.id]: step });
@@ -402,6 +676,7 @@ function showCase(feedback = '') {
   }
   factList(byId('case-facts'), [
     ['Workflow', currentCase.workflow], ['Responsible team', currentCase.owner], ['Business impact', currentCase.impact],
+    ...(currentCase.evidenceClass ? [['Evidence', currentCase.evidenceClass]] : []),
   ]);
   const investigation = byId('case-investigation');
   if (investigation.dataset.caseId !== currentCase.id) {
@@ -506,7 +781,9 @@ function route() {
   if (view === 'coverage') showCoverage();
   if (view === 'transition') showTransition();
   if (view === 'integrations') showIntegrations(params);
-  if (view === 'integrations' && params.has('record') && selectedIntegration) {
+  if (view === 'coverage' && params.get('review') === 'cyclonedx') {
+    byId('cyclonedx-fixture-title').focus();
+  } else if (view === 'integrations' && params.has('record') && selectedIntegration) {
     byId('integration-title').focus();
   } else if (!firstView && view === 'integrations' && document.activeElement !== integrationWorkflow) {
     (selectedConnector ? byId('connector-title') : title).focus();

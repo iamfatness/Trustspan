@@ -10,6 +10,8 @@ RC 24 already supplies AD CS enrollment and renewal, scoped Vault replacement is
 
 ## Delivery sequence
 
+Trustspan-owned staging verified a Vault renewal through native NGINX and Apache deployment. Both observers saw the exact renewed leaf while the checkout lookup still failed. A separately approved rollback restored the lookup, and a later deployment verified the renewed leaf and checkout together. The [signed candidate replay](candidate-package.md#verify-a-shorter-certificate-lifetime) checks the certificate lineage and both observers using the [offline issuer handoff](nginx-certificate-deployment.md#verify-the-issuer-handoff).
+
 Sequence by evidence gates. The first candidate slice uses an existing PKI issuer so we can verify deployment and recovery while the CertCentral ordering work proceeds. Work on later adapters can begin once the coordinator contract is stable. A release may include an adapter at fixture or owned-staging status if the supported scope is clearly identified.
 
 | Milestone | Deliverable | Dependencies | Exit evidence |
@@ -31,7 +33,7 @@ Sequence by evidence gates. The first candidate slice uses an existing PKI issue
 
 Record approval-to-issuance time, issuance-to-first-observed deployment time, time to full workflow verification, and time to verified rollback when one occurs. Capture pending and unverified paths, duplicate dispatch attempts, and the share of upcoming expiries with a healthy renewal path. Publish denominators and observation windows with the results. Set service targets after representative pilot measurements.
 
-For a completed renewal, compare the predecessor and replacement validity periods and check whether the verified schedule advancement beat the predecessor certificate's expiry. The signed completion record retains the prior schedule and the exact replacement evidence after the next cycle is enrolled. [Offline verification](trust-operations.md#schedule-a-certificate-renewal)
+For a completed renewal, compare the predecessor and replacement validity periods and check whether the verified schedule advancement beat the predecessor certificate's expiry. The signed completion record retains the prior schedule and exact replacement evidence. The verifier uses those checkpoints to measure approval to observed issuance, issuance to the first retained probe, issuance to all required evidence, and issuance to schedule advancement. [Offline verification](trust-operations.md#schedule-a-certificate-renewal)
 
 ## Initial scope decisions
 

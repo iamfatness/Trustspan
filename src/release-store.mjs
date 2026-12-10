@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { nonce, rsaRetirementProfile, seal } from './operator-evidence.mjs';
+import { nonce, openSignedEnvelope, rsaRetirementProfile, seal } from './operator-evidence.mjs';
 import { assertIncidentDispatch, finished, hash, reduceRelease, sha256 } from './release-state.mjs';
 import { checkpoint, replay, summary, verificationScope } from './release-journal.mjs';
 import { assertPolicyAllowsDispatch, holdSchema, listHolds, recordHold } from './release-policy-hold.mjs';
 import { restoreGuard, restoreSchema } from './restore-guard.mjs';
+
+const visibleTargets = 'releases.target IN (SELECT value FROM json_each(?))';
 
 export class ReleaseStore {
   constructor(path, targets) {
@@ -60,6 +62,27 @@ export class ReleaseStore {
   }
 
   assertDispatch(state, now = Date.now()) {
+    this.db.exec('BEGIN IMMEDIATE');
+    let denial;
+    try {
+      if (this.recordWorkflowDispatchHold) this.db.exec('SAVEPOINT dispatch_gate');
+      try {
+        this.#assertDispatch(state, now);
+      } catch (error) {
+        if (!this.recordWorkflowDispatchHold) throw error;
+        this.db.exec('ROLLBACK TO dispatch_gate');
+        if (!this.recordWorkflowDispatchHold(state, now, error)) throw error;
+        denial = error;
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    if (denial) throw denial;
+  }
+
+  #assertDispatch(state, now) {
     const guard = this.restoration();
     assert.ok(!guard || guard.reconciled_at, 'Restored coordinator is in reconcile-only mode');
     const scope = this.targets.get(state.target);
@@ -68,7 +91,7 @@ export class ReleaseStore {
     assertIncidentDispatch(state, scope, now);
     if (state.intent.direction === 'promotion') {
       if (state.artifact) this.#assertArtifactWorkflow(state);
-      this.checkWorkflowPromotion?.(state, now);
+      this.checkWorkflowPromotion?.(state, now, 'dispatch');
     }
   }
 
@@ -105,20 +128,46 @@ export class ReleaseStore {
     this.db.close();
   }
 
-  read(id) {
+  read(id, targets, options) {
+    const scopeFilter = targets === undefined ? '' : ' AND ' + visibleTargets;
+    const params = targets === undefined ? [id] : [id, JSON.stringify(targets)];
     const rows = this.db.prepare('SELECT verification, checkpoint, document FROM releases JOIN events ON releases.id=events.release_id' +
-      ' WHERE releases.id=? ORDER BY sequence').all(id);
+      ' WHERE releases.id=?' + scopeFilter + ' ORDER BY sequence').all(...params);
     if (!rows.length) return null;
     const scope = verificationScope(JSON.parse(rows[0].verification));
     const documents = rows.map(row => JSON.parse(row.document));
-    return { ...replay(documents, scope), documents, scope, checkpoint: JSON.parse(rows[0].checkpoint) };
+    return { ...replay(documents, scope, options), documents, scope, checkpoint: JSON.parse(rows[0].checkpoint) };
   }
 
-  list() {
-    return this.db.prepare('SELECT id FROM releases ORDER BY rowid DESC').all().map(({ id }) => summary(this.read(id).state));
+  list(targets) {
+    const scopeFilter = targets === undefined ? '' : ' WHERE ' + visibleTargets;
+    const params = targets === undefined ? [] : [JSON.stringify(targets)];
+    return this.db.prepare('SELECT id FROM releases' + scopeFilter + ' ORDER BY rowid DESC')
+      .all(...params).map(({ id }) => summary(this.read(id).state));
   }
 
-  artifactInventory(target, now = Date.now()) {
+  incidentArtifactHistory(target, workflow) {
+    const current = this.targets.get(target);
+    if (!current?.artifactPolicy) return null;
+    const limit = 32;
+    const rows = this.db.prepare("SELECT id FROM releases WHERE target=? AND json_type(verification,'$.artifactPolicy')='object'" +
+      ' ORDER BY rowid DESC LIMIT ?').all(target, limit + 1);
+    const configuration = hash(current.verification);
+    let truncated = rows.length > limit;
+    const releases = [];
+    for (const { id } of rows.slice(0, limit)) {
+      const history = this.read(id, undefined, { includeArtifactDeployments: true });
+      if (history.state.artifact?.workflow.id !== workflow) continue;
+      if (hash(history.scope.verification) !== configuration) {
+        truncated = true;
+        continue;
+      }
+      releases.push(history);
+    }
+    return { releases, truncated };
+  }
+
+  artifactInventory(target, now = Date.now(), { includeEvidence = false } = {}) {
     const current = this.targets.get(target);
     assert.ok(current, 'Target configuration is unavailable');
     const limit = 100;
@@ -126,7 +175,7 @@ export class ReleaseStore {
       ' ORDER BY rowid DESC LIMIT ?').all(target, limit + 1);
     const releases = rows.slice(0, limit).map(({ id }) => this.read(id));
     const latestDeployment = releases.find(({ state }) => state.intent)?.state.releaseId;
-    return { truncated: rows.length > limit, releases: releases.map(({ state, scope }) => {
+    return { truncated: rows.length > limit, releases: releases.map(({ state, scope, documents, checkpoint }) => {
       const { artifact, deployedArtifact, releaseId } = state;
       let deployment = null;
       if (state.intent) {
@@ -137,7 +186,14 @@ export class ReleaseStore {
         const expected = state.intent.direction === 'rollback' ? artifact.recovery : artifact.candidate;
         deployment = { ...deployedArtifact, status, expected: expected.sha256, signer: expected.signer };
       }
-      return { id: releaseId, workflow: artifact.workflow, candidate: artifact.candidate, recovery: artifact.recovery, deployment };
+      let receipt = null;
+      if (includeEvidence && ['observed', 'stale'].includes(deployment?.status) &&
+          Date.parse(deployment.observedAt) <= now && hash(scope.verification) === hash(current.verification)) {
+        const { payload } = openSignedEnvelope(checkpoint, 'release-checkpoint', [scope.coordinator]);
+        if (Date.parse(payload.exportedAt) <= now) receipt = { schemaVersion: 1, events: documents, checkpoint };
+      }
+      return { id: releaseId, workflow: artifact.workflow, candidate: artifact.candidate, recovery: artifact.recovery, deployment,
+        ...(receipt && { receipt }) };
     }) };
   }
 
@@ -187,9 +243,24 @@ export class ReleaseStore {
       assert.ok(!before || at >= before.timeline.at(-1).at, 'Clock moved behind the last event');
       const event = { schemaVersion: 1, kind: 'release-event', releaseId: releaseIdentifier, targetSha256: eventScope.selected.targetSha256,
         sequence: (before?.documents.length ?? 0) + 1, previous: before?.head ?? null, action, actor, at, data };
-      if (action === 'promote') this.checkWorkflowPromotion?.(before.state, now, true);
+      if (action === 'withdraw') {
+        assert.ok(this.checkWorkflowWithdrawal, 'Queued withdrawal requires a planned rollout');
+        this.checkWorkflowWithdrawal(before.state, data);
+      }
       const after = reduceRelease(before?.state ?? null, event, eventScope);
       if (after.artifact && (creating || action === 'promote')) this.#assertArtifactWorkflow(after);
+      if (action === 'promote' && this.checkWorkflowPromotion) {
+        if (this.recordWorkflowPromotionHold) this.db.exec('SAVEPOINT promotion_gate');
+        try {
+          this.checkWorkflowPromotion(before.state, now, true);
+        } catch (error) {
+          if (!this.recordWorkflowPromotionHold) throw error;
+          this.db.exec('ROLLBACK TO promotion_gate');
+          const checkpoint = { sequence: event.sequence - 1, head: before.head };
+          if (this.recordWorkflowPromotionHold(before.state, now, error, { actor, checkpoint })) this.db.exec('COMMIT');
+          throw error;
+        }
+      }
       const strict = eventScope.selected.profile === rsaRetirementProfile;
       const challenges = strict ? after.observations.slice(before?.state?.observations.length ?? 0)
         : creating || action === 'observe' ? [after.observations.at(-1)] : [];
@@ -214,7 +285,7 @@ export class ReleaseStore {
       this.db.exec('COMMIT');
       return summary(after);
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
     }
   }

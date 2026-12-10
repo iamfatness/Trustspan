@@ -1,4 +1,5 @@
-import { mountTrustSettings } from './trust-settings.js';
+import { discoveryStatusSummary, mountTrustSettings } from './trust-settings.js';
+import { mountCbomImport } from './cbom-import.js';
 
 const byId = id => document.getElementById(id);
 let token = '';
@@ -615,7 +616,7 @@ function field(parent, title, type, value) {
   return input;
 }
 
-function trustAction(form, title, run, refresh = true) {
+function trustAction(form, title, run, refresh = true, afterRefresh) {
   const button = put(form, 'button', title);
   button.type = 'submit';
   const outcome = put(form, 'p', '', 'meta');
@@ -630,7 +631,7 @@ function trustAction(form, title, run, refresh = true) {
       await run(credential);
       if (version !== trustGeneration) return;
       outcome.textContent = 'Done.';
-      if (refresh) await refreshTrustHealth();
+      if (refresh && await refreshTrustHealth()) afterRefresh?.();
     } catch (error) {
       if (version === trustGeneration) outcome.textContent = error.message;
     } finally {
@@ -640,6 +641,14 @@ function trustAction(form, title, run, refresh = true) {
 }
 
 const incidentRestoreNotice = 'Coordinator restore in progress. Contact the responsible team and refresh after reconciliation to resume incident actions.';
+
+function showAssignedTeamDelivery(parent, response) {
+  const delivery = response.assignmentDelivery;
+  if (!delivery) return;
+  const message = delivery.acceptedAt ? 'Assigned team delivery confirmed · ' + new Date(delivery.acceptedAt).toLocaleString() :
+    delivery.sharedOrBackupAccepted ? 'Assigned team delivery Unknown · Shared or backup destination accepted' : 'Assigned team delivery Unknown';
+  put(parent, 'p', message, 'meta');
+}
 
 function paintIncident(parent, target, workflow, expanded = false, onReport, initialReport) {
   const incident = workflow.incident;
@@ -674,8 +683,13 @@ function paintIncident(parent, target, workflow, expanded = false, onReport, ini
     const timeline = put(content, 'ol', '', 'trust-paths');
     const changes = report.events.map((event, index) => ({ ...event, label: !event.open ? 'Workflow recovered' : index ? 'Incident updated' : 'Monitoring incident opened' }));
     const actions = report.actions.map(action => ({ ...action,
-      label: action.type === 'acknowledged' ? 'Acknowledged by ' + action.actor : 'Mitigation by ' + action.actor }));
-    for (const item of [...changes, ...actions].sort((a, b) => a.at.localeCompare(b.at))) {
+      label: action.type === 'reassigned' ? 'Response assigned to ' + action.group.name + ' by ' + action.actor :
+        action.type === 'acknowledged' ? 'Acknowledged by ' + action.actor : 'Mitigation by ' + action.actor }));
+    const deployments = report.deploymentContext?.changes.map(change => ({ ...change,
+      label: change.status === 'decision-linked' ? 'Deployment linked to artifact decision' : 'Candidate deployment',
+      note: (change.direction === 'rollback' ? 'Rollback' : 'Promotion') + ' · Release ' + change.releaseId + ' · Artifact SHA-256 ' +
+        change.artifactSha256 + (change.decision ? ' · Verifier result ' + change.decision : '') })) ?? [];
+    for (const item of [...changes, ...actions, ...deployments].sort((a, b) => a.at.localeCompare(b.at))) {
       const line = put(timeline, 'li', '', 'trust-path');
       put(line, 'strong', item.label);
       put(line, 'p', time(item), 'meta');
@@ -683,17 +697,41 @@ function paintIncident(parent, target, workflow, expanded = false, onReport, ini
       for (const finding of item.findings ?? []) put(line, 'p', [finding.from + ' → ' + finding.to,
         finding.vantage, finding.supportGroup.name, finding.detail ?? healthLabels[finding.status]].filter(Boolean).join(' · '), 'meta');
     }
+    if (report.deploymentContext?.truncated) put(content, 'p', 'Deployment history is incomplete for this incident.', 'meta');
     const delivery = report.deliveries.at(-1);
     if (delivery && !expanded) put(content, 'p', delivery.deliveredAt ? 'Latest notification delivered ' + new Date(delivery.deliveredAt).toLocaleString() :
       'Latest notification pending · ' + delivery.attempts + ' attempts', 'meta');
+    if (!expanded) showAssignedTeamDelivery(content, report.response);
     if (role === 'operator' && !report.response.reconcileOnly) {
       const response = put(content, 'div', '', 'incident-response');
       if (expanded) content.insertBefore(response, timeline);
-      const respond = (type, note) => request(base, credential, { incident: incident.id, request: crypto.randomUUID(), type, note }, workflowRoute);
-      if (report.events.at(-1).open && !report.actions.some(item => item.type === 'acknowledged')) {
+      const respond = (type, note, extra) => request(base, credential,
+        { incident: incident.id, request: crypto.randomUUID(), type, note, ...extra }, workflowRoute);
+      const latest = report.events.at(-1);
+      if (latest.open && !report.actions.some(item => item.type === 'acknowledged')) {
         trustAction(put(response, 'form', '', 'trust-form'), 'Acknowledge incident', async () => {
           await respond('acknowledged', '');
           await load();
+        }, false);
+      }
+      const current = report.response.assignment;
+      const currentGroup = current?.group.id ?? (latest.recipients.length === 1 ? latest.recipients[0] : null);
+      const options = (report.response.assignmentOptions ?? []).filter(group => group.id !== currentGroup);
+      if (latest.open && options.length) {
+        const handoff = put(response, 'details', '', 'trust-draft');
+        handoff.dataset.incidentAssignment = '';
+        put(handoff, 'summary', 'Reassign response');
+        const form = put(handoff, 'form', '', 'trust-form');
+        const team = trustSelect(form, 'New response group', [['', 'Choose a support group'],
+          ...options.map(group => [group.id, group.name])], '');
+        team.required = true;
+        const reason = put(put(form, 'label', 'Reason for reassignment', 'trust-field'), 'textarea', '');
+        reason.required = true;
+        reason.maxLength = 1600;
+        trustAction(form, 'Notify new response group', async () => {
+          await respond('reassigned', reason.value, { group: team.value, previousAssignment: current?.request ?? null });
+          await load();
+          content.querySelector('[data-incident-assignment] > summary')?.focus();
         }, false);
       }
       const mitigation = put(response, 'form', '', 'trust-form');
@@ -826,7 +864,7 @@ function paintInboxDetail(incident, initialReport) {
   put(facts, 'dt', 'Business impact');
   const impact = put(facts, 'dd', 'Loading business impact…');
   put(facts, 'dt', 'Who to call');
-  const owner = put(facts, 'dd', (groups.length ? groups : incident.recipients).join(', ') || 'Ownership needs review');
+  const owner = put(facts, 'dd', incident.assignee?.name || (groups.length ? groups : incident.recipients).join(', ') || 'Ownership needs review');
   put(facts, 'dt', 'Notification');
   const notification = put(facts, 'dd', 'Loading notification status…');
   put(facts, 'dt', 'Next safe action');
@@ -880,7 +918,8 @@ function paintInboxDetail(incident, initialReport) {
     outcome.textContent = response.successCriterion || incident.successCriterion || 'No business outcome recorded';
     const ownerEvidence = event.open ? event : report.events.findLast(item => item.open) ?? event;
     const ownerGroups = [...new Set(ownerEvidence.findings.map(item => item.supportGroup?.name).filter(Boolean))];
-    owner.textContent = (ownerGroups.length ? ownerGroups : ownerEvidence.recipients ?? []).join(', ') || 'Ownership needs review';
+    owner.textContent = response.assignment?.group.name ||
+      (ownerGroups.length ? ownerGroups : ownerEvidence.recipients ?? []).join(', ') || 'Ownership needs review';
     const delivery = response.notification;
     notification.textContent = {
       'not-recorded': 'No delivery recorded',
@@ -889,12 +928,15 @@ function paintInboxDetail(incident, initialReport) {
       retrying: 'Retry pending · ' + delivery.attempts + (delivery.attempts === 1 ? ' attempt' : ' attempts'),
       unrouted: 'No notification route for this team',
     }[delivery.status];
+    showAssignedTeamDelivery(notification, response);
     if (delivery.events?.length) {
       const details = put(notification, 'details', '', 'trust-draft');
       put(details, 'summary', 'Delivery by destination');
       for (const event of delivery.events) {
-        put(details, 'p', { 'trust-incident-opened': 'Opening alert', 'trust-incident-updated': 'Incident update',
+        put(details, 'p', { 'trust-incident-opened': 'Opening alert', 'trust-incident-updated': 'Incident update', 'trust-incident-reassigned': 'Response reassignment',
           'trust-incident-recovered': 'Recovery alert' }[event.kind] ?? 'Alert', 'meta');
+        if (event.supersededBy) put(details, 'p', 'Superseded by a response reassignment', 'meta');
+        if (event.backup) put(details, 'p', 'Delivered to backup · ' + event.backup.route, 'meta');
         const routes = put(details, 'ul', '', 'trust-paths');
         for (const route of event.routes) {
           const destination = { webhook: 'Webhook', slack: 'Slack', teams: 'Microsoft Teams' }[route.kind] ?? 'Destination';
@@ -1254,7 +1296,7 @@ async function refreshIncidents(offset = 0) {
       choose.setAttribute('aria-pressed', 'false');
       put(choose, 'strong', incident.name);
       put(choose, 'span', incident.target + ' · ' + incidentKind(incident), 'incident-kind');
-      const group = incident.findings[0]?.supportGroup?.name ?? incident.recipients[0];
+      const group = incident.assignee?.name ?? incident.findings[0]?.supportGroup?.name ?? incident.recipients[0];
       if (group) put(choose, 'span', group + (incident.acknowledged ? ' · Acknowledged' : ''));
       put(choose, 'time', 'Updated ' + new Date(incident.at).toLocaleString()).dateTime = incident.at;
       choose.addEventListener('click', () => {
@@ -1398,32 +1440,53 @@ function telemetryFields(parent, path, enrolled) {
     refreshProfile();
     const allowed = field(item, 'Allowed protocols or algorithms (optional)', 'text', rule.allowedAlgorithms?.join(', '));
     allowed.required = false;
+    const compromise = field(item, 'Accept signed compromise reports from this source', 'checkbox');
+    compromise.checked = rule.allowCompromiseReports === true;
+    compromise.required = false;
     const remove = put(item, 'button', 'Remove runtime source', 'plain');
     remove.type = 'button';
     remove.addEventListener('click', () => { rows.delete(item); item.remove(); add.focus(); });
-    rows.set(item, { source, vantage, profile, signer, thresholds, allowed });
+    rows.set(item, { source, vantage, profile, signer, thresholds, allowed, compromise });
     return source;
   }
   for (const rule of enrolled) append(rule);
   add.addEventListener('click', () => append({}).focus());
-  return () => [...rows.values()].map(({ source, vantage, profile, signer, thresholds, allowed }) => {
+  return () => [...rows.values()].map(({ source, vantage, profile, signer, thresholds, allowed, compromise }) => {
     for (const input of [source, signer]) {
       if (!input.value.trim()) { input.focus(); throw new Error('Enter a source ID and an enrolled signing key digest.'); }
     }
     return { source: source.value.trim(), path: path.id, vantage: vantage.value.trim() || null, profile: profile.value, signer: signer.value.trim(),
+      ...(compromise.checked && { allowCompromiseReports: true }),
       allowedAlgorithms: allowed.value.toLowerCase().split(/[,\s]+/).filter(Boolean),
       ...Object.fromEntries(Object.entries(thresholds).map(([key, input]) =>
         [key, !input.disabled && input.value ? input.valueAsNumber : null])) };
   });
 }
 
+function paintConsumerTiming(parent, timing, applicationOutcome) {
+  if (timing) {
+    const duration = ms => ms === null ? 'Unknown' : ms.toLocaleString() + ' ms';
+    put(parent, 'p', ['Distribution · ' + duration(timing.distributionMs), 'Reload · ' + duration(timing.reloadMs),
+      'First observed use · ' + duration(timing.firstUseMs)].join(' · '), 'meta');
+  }
+  if (applicationOutcome) {
+    const result = { passed: 'Verified', failed: 'Failed', unverified: 'Unknown' };
+    put(parent, 'p', 'Same-operation application outcome · ' + result[applicationOutcome.status], 'meta');
+    if (applicationOutcome.reason) put(parent, 'p', applicationOutcome.reason, 'meta');
+    if (applicationOutcome.proof) {
+      put(put(parent, 'p', 'Operation ', 'meta'), 'code', applicationOutcome.proof.operationSha256, 'trust-fingerprint');
+    }
+  }
+}
+
 function paintConsumer(parent, row) {
-  const { rule, stages, status, expected } = row;
+  const { rule, stages, status, expected, timing, applicationOutcome } = row;
   const details = put(parent, 'details', '', 'trust-draft');
   const progress = status === 'ready' ? (expected ? 'Replacement evidence ready' : 'Stage evidence current') : label(status);
   put(details, 'summary', [rule.id, rule.vantage, progress].filter(Boolean).join(' · '));
   put(details, 'p', label(rule.store) + ' · ' + label(rule.refresh) + ' refresh', 'meta');
   if (expected) put(put(details, 'p', 'Expected digest ', 'meta'), 'code', expected, 'trust-fingerprint');
+  paintConsumerTiming(details, timing, applicationOutcome);
   const list = put(details, 'ul', '', 'trust-paths');
   for (const stage of ['issued', 'distributed', 'loaded', 'exercised']) {
     const record = stages[stage];
@@ -1440,6 +1503,7 @@ function paintConsumer(parent, row) {
 function paintDraft(parent, row, draft) {
   const edit = targetAccess.get(row.target)?.topology;
   const summary = put(parent, 'details', '', 'trust-draft');
+  summary.id = 'draft:' + encodeURIComponent(row.target) + ':' + encodeURIComponent(draft.id);
   put(summary, 'summary', draft.name);
   put(summary, 'p', draft.entry.ci?.owner?.name ?
     'Business owner: ' + draft.entry.ci.owner.name : 'Business owner needs resolution', 'meta');
@@ -1460,9 +1524,26 @@ function paintDraft(parent, row, draft) {
       list.placeholder = 'location=observer-key-digest';
       list.value = (confirmed?.vantages?.[edge.id] ?? []).map(observer => observer.id + '=' + observer.signer).join('\n');
       const endpoint = confirmed?.vantages?.[edge.id]?.[0]?.endpoint;
+      const enrolledHttps = endpoint?.requestTargetSha256 ? endpoint : null;
+      const https = field(locations, 'HTTPS endpoint for ' + edge.to.name, 'url', '');
+      https.placeholder = 'https://checkout.example/order-check';
+      https.required = false;
+      https.autocomplete = 'off';
+      https.addEventListener('input', () => https.setCustomValidity(''));
+      let keepHttps;
+      if (enrolledHttps) {
+        const hostname = enrolledHttps.hostname.includes(':') ? '[' + enrolledHttps.hostname + ']' : enrolledHttps.hostname;
+        put(locations, 'p', 'Enrolled HTTPS endpoint · ' + hostname + ':' + enrolledHttps.port +
+          ' · Request target ' + shortFingerprint(enrolledHttps.requestTargetSha256), 'meta');
+        const label = put(locations, 'label', '', 'trust-field');
+        keepHttps = put(label, 'input', '');
+        keepHttps.type = 'checkbox';
+        keepHttps.checked = true;
+        label.append(document.createTextNode(' Keep enrolled HTTPS endpoint'));
+      }
       const sshEnrolled = endpoint?.operation === 'ssh-user-certificate';
       const ldaps = field(locations, 'LDAPS endpoint for ' + edge.to.name, 'text',
-        endpoint && !sshEnrolled ? 'ldaps://' + endpoint.hostname + ':' + endpoint.port : '');
+        endpoint?.operation === 'ldaps-root-dse' ? 'ldaps://' + endpoint.hostname + ':' + endpoint.port : '');
       ldaps.placeholder = 'ldaps://dc.corp.example:636';
       const ssh = field(locations, 'SSH endpoint for ' + edge.to.name, 'text', sshEnrolled ? 'ssh://' + endpoint.hostname + ':' + endpoint.port : '');
       ssh.placeholder = 'ssh://gateway.corp.example:22';
@@ -1497,9 +1578,15 @@ function paintDraft(parent, row, draft) {
       const issuer = field(verifier, 'Expected issuer digest', 'text', decision?.issuerSha256);
       const audience = field(verifier, 'Expected audience digest', 'text', decision?.audienceSha256);
       const retired = field(verifier, 'Retired credential digest', 'text', decision?.retiredCredentialSha256);
-      issuer.required = audience.required = retired.required = false;
+      const actor = field(verifier, 'Expected acting agent digest', 'text', decision?.actorSha256);
+      const principal = field(verifier, 'Expected represented principal digest', 'text', decision?.principalSha256);
+      issuer.required = audience.required = retired.required = actor.required = principal.required = false;
       const setVerifier = () => {
         for (const input of [action, verifierSource, verifierKey, issuer, audience, retired]) input.disabled = !profile.value || !check.checked;
+        for (const input of [actor, principal]) {
+          input.parentElement.hidden = profile.value !== 'delegated-action';
+          input.disabled = input.parentElement.hidden || !check.checked;
+        }
       };
       setVerifier();
       profile.addEventListener('change', setVerifier);
@@ -1507,8 +1594,10 @@ function paintDraft(parent, row, draft) {
       verifier.open = Boolean(decision);
       const consumers = consumerFields(item, edge, (confirmed?.consumers ?? []).filter(rule => rule.path === edge.id));
       const telemetry = telemetryFields(item, edge, (confirmed?.telemetry ?? []).filter(rule => rule.path === edge.id));
-      required.push({ check, id: edge.id, list, ldaps, ssh, hostKey, hostCa, userCa, assertion, source, signer, provenance,
-        profile, action, verifierSource, verifierKey, issuer, audience, retired, consumers, telemetry });
+      required.push({ check, id: edge.id, name: edge.from.name + ' → ' + edge.to.name, destination: edge.to.name,
+        list, https, enrolledHttps, keepHttps,
+        ldaps, ssh, hostKey, hostCa, userCa, assertion, source, signer, provenance,
+        profile, action, verifierSource, verifierKey, issuer, audience, retired, actor, principal, consumers, telemetry });
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
     const sources = edge.sources.map(source =>
@@ -1517,21 +1606,58 @@ function paintDraft(parent, row, draft) {
     put(item, 'p', sources.join(' · ') + ' · ' + (edge.to.ci?.support?.name || 'Support group unresolved') +
       (edge.lastSeen ? ' · ' + new Date(edge.lastSeen).toLocaleString() : ''), 'meta');
   }
+  const graphReview = confirmed?.graphPathReview;
+  const optionalPaths = [];
+  const removedPaths = [];
+  if (graphReview) {
+    put(form, 'h4', 'Additional paths from the trust graph');
+    for (const path of graphReview.paths) {
+      const item = put(form, 'div', '', 'trust-path');
+      const description = path.from && path.to ? path.from.name + ' → ' + path.to.name : 'Optional path ' + shortFingerprint(path.id);
+      if (edit && path.removable) {
+        const choice = put(item, 'label', '');
+        const check = put(choice, 'input', '');
+        check.type = 'checkbox';
+        choice.append(document.createTextNode(' Remove from reviewed scope · ' + description));
+        removedPaths.push({ check, id: path.id });
+      } else if (edit && path.reviewable && (!path.reviewed || path.provenanceChanged)) {
+        const choice = put(item, 'label', '');
+        const check = put(choice, 'input', '');
+        check.type = 'checkbox';
+        const action = path.reviewed ? ' Review changed sources · ' : ' Review as optional · ';
+        choice.append(document.createTextNode(action + description));
+        optionalPaths.push({ check, id: path.id });
+      } else {
+        put(item, 'p', description + (path.reviewed ? ' · Reviewed as optional' : ' · Review pending'));
+      }
+      if (path.status === 'absent') put(item, 'p', 'Absent from current graph sources', 'meta');
+      if (path.reviewed && path.status === 'unknown') put(item, 'p', 'Current relationship coverage is Unknown', 'meta');
+      if (path.sources.length) {
+        put(item, 'p', path.sources.map(source => source.id ? source.id + ' · ' + label(source.status) : 'Operator declaration').join(' · '), 'meta');
+      }
+    }
+  }
   if (!edit) return;
   const criterion = field(form, 'Successful workflow outcome', 'text', confirmed?.successCriterion);
   criterion.maxLength = 240;
   const freshness = field(form, 'Check freshness (seconds)', 'number', confirmed?.maxAgeSeconds ?? 300);
   freshness.min = '60';
   freshness.max = '86400';
+  const reviewCbom = mountCbomImport(form, required, confirmed, put);
+  let savedCbom;
   trustAction(form, 'Confirm required paths', async credential => {
     const included = required.filter(item => item.check.checked);
-    if (included.some(item => (item.ldaps.value.trim() || item.ssh.value.trim()) && !item.list.value.trim())) {
+    const requiredPaths = included.map(item => item.id);
+    const cbomImportReview = reviewCbom(requiredPaths);
+    if (included.some(item => (item.https.value.trim() || item.keepHttps?.checked || item.ldaps.value.trim() || item.ssh.value.trim()) &&
+      !item.list.value.trim())) {
       throw new Error('Add at least one observer location for the endpoint.');
     }
-    const vantages = Object.fromEntries(included.filter(item => item.list.value.trim()).map(item => {
+    const vantages = Object.fromEntries(await Promise.all(included.filter(item => item.list.value.trim()).map(async item => {
+      const web = item.https.value.trim();
       const directory = item.ldaps.value.trim();
       const shell = item.ssh.value.trim();
-      if (directory && shell) throw new Error('Use a separate required path for each endpoint.');
+      if ([web, directory, shell].filter(Boolean).length > 1) throw new Error('Use a separate required path for each endpoint.');
       const hostKey = sshFingerprint(item.hostKey.value);
       const hostCa = sshFingerprint(item.hostCa.value);
       const userCa = sshFingerprint(item.userCa.value);
@@ -1542,30 +1668,67 @@ function paintDraft(parent, row, draft) {
         !['', '/'].includes(url.pathname))) {
         throw new Error('Use a URL with only a hostname and optional port.');
       }
-      const endpoint = url && { hostname: url.hostname.toLowerCase(), port: Number(url.port || (shell ? 22 : 636)),
+      const endpoint = url ? { hostname: url.hostname.toLowerCase(), port: Number(url.port || (shell ? 22 : 636)),
         operation: shell ? 'ssh-user-certificate' : 'ldaps-root-dse',
-        ...(shell && { ...(hostCa ? { hostCaSha256: hostCa } : { hostKeySha256: hostKey }), userCaSha256: userCa }) };
+        ...(shell && { ...(hostCa ? { hostCaSha256: hostCa } : { hostKeySha256: hostKey }), userCaSha256: userCa }) } :
+        web ? await httpsObserverEndpoint(item.https, item.enrolledHttps?.operation) : item.keepHttps?.checked ? item.enrolledHttps : null;
       const locations = item.list.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
         const [id, signer, ...extra] = line.split('=');
         if (!id || !signer || extra.length) throw new Error('Enter each observer as a location followed by = and its signing key digest.');
         return { id: id.trim(), signer: signer.trim(), ...(endpoint && { endpoint }) };
       });
       return [item.id, locations];
-    }));
+    })));
     const outcomes = Object.fromEntries(included.filter(item => [item.assertion, item.source, item.signer].some(field => field.value.trim()))
       .map(item => [item.id, { assertion: item.assertion.value.trim(), source: item.source.value.trim(),
         signer: item.signer.value.trim(), provenance: item.provenance.value }]));
-    const decisions = Object.fromEntries(included.filter(item => item.profile.value).map(item => [item.id, {
-      profile: item.profile.value, action: item.action.value.trim(), source: item.verifierSource.value.trim(), signer: item.verifierKey.value.trim(),
-      issuerSha256: item.issuer.value.trim() || null, audienceSha256: item.audience.value.trim() || null,
-      retiredCredentialSha256: item.retired.value.trim() || null,
-    }]));
-    return request('/' + row.target + '/' + draft.id + '/confirm', credential,
-      { snapshot: row.snapshotHash, requiredPaths: included.map(item => item.id),
+    const decisions = Object.fromEntries(included.filter(item => item.profile.value).map(item => {
+      const profile = item.profile.value;
+      const actorSha256 = item.actor.value.trim();
+      const principalSha256 = item.principal.value.trim();
+      if (profile === 'delegated-action' && Boolean(actorSha256) !== Boolean(principalSha256)) {
+        throw new Error('Enter both the acting agent and represented principal digests, or leave both empty.');
+      }
+      return [item.id, { profile, action: item.action.value.trim(), source: item.verifierSource.value.trim(), signer: item.verifierKey.value.trim(),
+        issuerSha256: item.issuer.value.trim() || null, audienceSha256: item.audience.value.trim() || null,
+        retiredCredentialSha256: item.retired.value.trim() || null,
+        ...(profile === 'delegated-action' && actorSha256 && { actorSha256, principalSha256 }),
+      }];
+    }));
+    const reviewed = optionalPaths.filter(path => path.check.checked).map(path => path.id);
+    const remove = removedPaths.filter(path => path.check.checked).map(path => path.id);
+    await request('/' + row.target + '/' + draft.id + '/confirm', credential,
+      { snapshot: row.snapshotHash, requiredPaths, ...(cbomImportReview && { cbomImportReview }),
+        ...(reviewed.length || remove.length ? { graphPathReview: { revision: graphReview.revision, paths: reviewed, ...(remove.length && { remove }) } } : {}),
         successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes, decisions,
         consumers: (await Promise.all(included.map(item => item.consumers()))).flat(),
         telemetry: included.flatMap(item => item.telemetry()) }, workflowRoute);
+    savedCbom = Boolean(cbomImportReview);
+  }, true, () => {
+    if (!savedCbom) return;
+    const updated = byId(summary.id);
+    const panel = updated?.querySelector('.trust-cbom-import');
+    if (!panel) return;
+    updated.open = panel.open = true;
+    panel.querySelector('[role="status"]').textContent = 'CycloneDX declarations saved.';
+    panel.querySelector('summary').focus();
   });
+}
+
+async function httpsObserverEndpoint(input, operation) {
+  let url;
+  try { url = new URL(input.value.trim()); } catch {}
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.hash) {
+    const message = 'Enter an HTTPS URL without credentials or a fragment.';
+    input.setCustomValidity(message);
+    input.reportValidity();
+    throw new Error(message);
+  }
+  if (!crypto.subtle) throw new Error('Open the console over HTTPS or loopback to enroll an HTTPS endpoint.');
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url.pathname + url.search));
+  return { hostname: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port || 443),
+    requestTargetSha256: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join(''),
+    ...(operation && { operation }) };
 }
 
 function sshFingerprint(input) {
@@ -1574,53 +1737,113 @@ function sshFingerprint(input) {
   return base64 ? [...atob(base64)].map(byte => byte.charCodeAt(0).toString(16).padStart(2, '0')).join('') : value.toLowerCase();
 }
 
-function paintEmergencyPlanner(parent, candidates, initial, workflowId) {
+function paintWavePlanner(parent, candidates, initial, workflowId, emergency = false) {
   const details = put(parent, 'details', '', 'trust-draft');
-  put(details, 'summary', 'Emergency rotation');
+  put(details, 'summary', emergency ? 'Emergency rotation' : 'Planned rollout');
   const context = candidates.find(item => item.target === initial);
-  if (!context || candidates.length < 2) {
-    put(details, 'p', 'Approve a release and confirm this workflow in at least two targets to plan an emergency rotation.', 'meta');
+  if (!context || (emergency && candidates.length < 2)) {
+    put(details, 'p', emergency ? 'Approve a release and confirm this workflow in at least two targets to plan an emergency rotation.' :
+      'Approve a release in this target to plan a rollout.', 'meta');
     return;
   }
   const form = put(details, 'form', '', 'trust-form');
-  const since = field(form, 'Shadow checks started', 'datetime-local');
-  const waves = put(form, 'ol', '', 'trust-paths');
+  const since = field(form, emergency ? 'Shadow checks started' : 'Rollout rehearsal started', 'datetime-local');
+  const requireConsumerOutcomes = field(form, 'Require signed application outcomes for consumer use', 'checkbox');
+  requireConsumerOutcomes.required = false;
+  const requireCaControls = field(form, 'Require approved HTTPS CA controls', 'checkbox');
+  requireCaControls.required = false;
+  let plannedPolicy;
+  let plannedRetirement;
+  let requireLatestTransition;
+  if (!emergency) {
+    requireLatestTransition = field(form, 'Require approved latest cryptographic selections', 'checkbox');
+    requireLatestTransition.required = false;
+    plannedPolicy = field(form, 'Rollout policy SHA-256', 'text');
+    plannedPolicy.pattern = '[a-f0-9]{64}';
+    plannedRetirement = field(form, 'Retired identity SHA-256 (optional)', 'text');
+    plannedRetirement.required = false;
+    plannedRetirement.pattern = '[a-f0-9]{64}';
+  }
+  const waves = put(form, 'ol', '', 'trust-paths rollout-waves');
   const add = put(form, 'button', 'Add wave', 'plain');
   add.type = 'button';
   const configured = new Map();
+  function replacementInputs() {
+    return [...configured.values()].flatMap(item => item.replacements.map(([, input]) => input));
+  }
+  function updateRequiredDigests() {
+    if (emergency) return;
+    plannedRetirement.required = requireCaControls.checked;
+    plannedRetirement.parentElement.firstChild.textContent = requireCaControls.checked ?
+      'Retired CA SHA-256' : 'Retired identity SHA-256 (optional)';
+    const inputs = replacementInputs();
+    const required = Boolean(requireConsumerOutcomes.checked || plannedRetirement.value || inputs.some(input => input.value));
+    for (const input of inputs) input.required = required;
+  }
+  function updateCaFields() {
+    for (const { caFields, caControls } of configured.values()) {
+      if (!caFields) continue;
+      caFields.hidden = !requireCaControls.checked;
+      for (const { endpoint, leaf } of caControls) endpoint.disabled = leaf.disabled = caFields.hidden;
+    }
+    updateRequiredDigests();
+  }
   function updateOptions() {
     const used = [...configured.values()].map(item => item.select.value).filter(Boolean);
     for (const { select } of configured.values()) {
       for (const option of select.options) option.disabled = option.value !== select.value && used.includes(option.value);
     }
-    add.disabled = configured.size >= candidates.length;
+    add.disabled = configured.size >= Math.min(candidates.length, 20);
+    updateRequiredDigests();
   }
   function append(first) {
     const item = put(waves, 'li', '', 'trust-path');
     const select = put(put(item, 'label', 'Wave release target', 'trust-field'), 'select', '');
-    select.setAttribute('aria-label', 'Wave release target');
     select.required = true;
     if (!first) put(select, 'option', 'Choose a target').value = '';
     for (const wave of first ? [context] : candidates.filter(wave => wave.target !== initial)) {
       put(select, 'option', wave.target + ' · ' + wave.release.releaseId.slice(0, 8)).value = wave.target;
     }
     const content = put(item, 'div', '');
-    const configuration = { select };
+    const configuration = { select, replacements: [] };
     configured.set(item, configuration);
     const configure = () => {
       content.replaceChildren();
       const wave = candidates.find(candidate => candidate.target === select.value);
+      configuration.wave = wave;
+      configuration.replacements = [];
+      configuration.caFields = null;
       if (wave) {
-        configuration.wave = wave;
-        configuration.policy = field(content, 'Candidate policy for ' + wave.target, 'text');
-        configuration.retired = field(content, 'Retired identity for ' + wave.target, 'text');
-        configuration.replacements = (wave.workflow.consumers ?? []).map(rule =>
-          [rule.id, field(content, 'Replacement digest for ' + rule.id + ' in ' + wave.target, 'text')]);
-        for (const input of [configuration.policy, configuration.retired, ...configuration.replacements.map(([, input]) => input)]) {
-          input.pattern = '[a-f0-9]{64}';
+        if (emergency) {
+          configuration.policy = field(content, 'Candidate policy for ' + wave.target, 'text');
+          configuration.retired = field(content, 'Retired identity for ' + wave.target, 'text');
+          configuration.policy.pattern = configuration.retired.pattern = '[a-f0-9]{64}';
         }
+        configuration.replacements = (wave.workflow.consumers ?? []).map(rule => {
+          const input = field(content, 'Replacement digest for ' + rule.id + ' in ' + wave.target, 'text');
+          input.pattern = '[a-f0-9]{64}';
+          input.addEventListener('input', updateRequiredDigests);
+          return [rule.id, input];
+        });
+        const caFields = put(content, 'section', '');
+        put(caFields, 'strong', 'HTTPS CA controls for ' + wave.target);
+        configuration.caFields = caFields;
+        configuration.caControls = wave.workflow.paths.flatMap(path =>
+          (wave.workflow.vantages?.[path.id] ?? [null]).map(observer => {
+            const entry = put(caFields, 'div', '', 'trust-path');
+            const name = path.from.name + ' → ' + path.to.name + ' · ' + (observer?.id ?? 'Default observer');
+            entry.setAttribute('role', 'group');
+            entry.setAttribute('aria-label', name);
+            put(entry, 'p', name, 'meta');
+            const endpoint = field(entry, 'Endpoint SHA-256', 'text');
+            const leaf = field(entry, 'Served leaf SHA-256', 'text');
+            endpoint.pattern = leaf.pattern = '[a-f0-9]{64}';
+            endpoint.spellcheck = leaf.spellcheck = false;
+            return { path: path.id, observer: observer?.id ?? null, endpoint, leaf };
+          }));
       }
       updateOptions();
+      updateCaFields();
     };
     if (!first) {
       const remove = put(item, 'button', 'Remove wave', 'plain');
@@ -1633,22 +1856,111 @@ function paintEmergencyPlanner(parent, candidates, initial, workflowId) {
   }
   append(true);
   add.addEventListener('click', () => append(false));
-  trustAction(form, 'Create emergency rotation', credential => {
-    if (configured.size < 2) { add.focus(); throw new Error('Add at least one more release wave.'); }
+  plannedRetirement?.addEventListener('input', updateRequiredDigests);
+  requireConsumerOutcomes.addEventListener('change', updateRequiredDigests);
+  requireCaControls.addEventListener('change', updateCaFields);
+  trustAction(form, emergency ? 'Create emergency rotation' : 'Create gated rollout', credential => {
+    if (emergency && configured.size < 2) { add.focus(); throw new Error('Add at least one more release wave.'); }
     const order = [...configured.values()];
-    const emergency = order.map(({ wave, policy, retired, replacements }) => ({
-      version: wave.workflow.version, policy: policy.value.trim(), retiredIdentity: retired.value.trim(),
-      consumerTargets: Object.fromEntries(replacements.map(([id, input]) => [id, input.value.trim()])),
-    }));
-    const first = emergency[0];
-    return request('/' + initial + '/' + workflowId + '/rollout', credential, {
-      version: first.version, policy: first.policy, retiredIdentity: first.retiredIdentity, since: new Date(since.value).toISOString(),
-      waves: order.map(({ wave }) => wave.release.releaseId), emergency,
-    }, workflowRoute);
+    const replacements = row => Object.fromEntries(row.replacements.map(([id, input]) => [id, input.value.trim()]));
+    const input = { version: context.workflow.version, since: new Date(since.value).toISOString(),
+      waves: order.map(({ wave }) => wave.release.releaseId),
+      ...(requireConsumerOutcomes.checked && { requireConsumerOutcomes: true }),
+      ...(requireLatestTransition?.checked && { requireLatestTransition: true }) };
+    if (requireCaControls.checked) {
+      input.waveRetiredCaControls = Object.fromEntries(order.map(({ wave, caControls }) => [wave.target,
+        caControls.map(({ path, observer, endpoint, leaf }) => ({
+          path, observer, endpointSha256: endpoint.value, leafSha256: leaf.value,
+        }))]));
+    }
+    if (emergency) {
+      input.emergency = order.map(row => ({
+        version: row.wave.workflow.version, policy: row.policy.value.trim(), retiredIdentity: row.retired.value.trim(),
+        consumerTargets: replacements(row),
+      }));
+      const [first] = input.emergency;
+      input.policy = first.policy;
+      input.retiredIdentity = first.retiredIdentity;
+    } else {
+      input.policy = plannedPolicy.value.trim();
+      input.retiredIdentity = plannedRetirement.value.trim() || null;
+      if (replacementInputs().some(input => input.value)) {
+        if (order.length === 1) input.consumerTargets = replacements(order[0]);
+        else input.waveConsumerTargets = Object.fromEntries(order.map(row => [row.wave.target, replacements(row)]));
+      }
+    }
+    return request('/' + initial + '/' + workflowId + '/rollout', credential, input, workflowRoute);
   });
 }
 
-function paintEmergencyReview(parent, rollout, next) {
+function paintRolloutHold(parent, hold, targets, workflowId) {
+  const details = put(parent, 'details', '', 'trust-draft');
+  put(details, 'summary', label(hold.gate) + ' · ' + hold.destination + ' · ' + new Date(hold.at).toLocaleString());
+  put(details, 'p', 'Evidence target · ' + hold.target + ' · ' + label(hold.lane) + ' · ' + label(hold.criterion), 'meta');
+  put(details, 'p', hold.reason);
+  if (hold.actor) put(details, 'p', (hold.gate === 'promotion' ? 'Promotion' : 'Completion') + ' requested by · ' + hold.actor, 'meta');
+  const workflow = targets.find(row => row.target === hold.target)?.workflows.find(row => row.id === workflowId);
+  const paths = new Map((workflow?.paths ?? []).map(path => [path.id, path.from.name + ' → ' + path.to.name]));
+  const list = put(details, 'ul', '', 'trust-paths');
+  for (const pair of hold.pairs ?? []) {
+    const item = put(list, 'li', '', 'trust-path');
+    put(item, 'strong', (paths.get(pair.path) ?? pair.path) + ' · ' + (pair.observer ?? 'Default observer'), 'trust-fingerprint');
+    put(item, 'p', 'Support group · ' + (pair.supportGroup?.name ?? pair.supportGroup?.id ?? 'Unknown') + ' · ' + label(pair.status), 'meta');
+    if (Object.hasOwn(pair, 'probeReceivedAt')) put(item, 'p', 'Probe receipt · ' +
+      (pair.probeReceivedAt ? new Date(pair.probeReceivedAt).toLocaleString() : 'Unknown'), 'meta');
+  }
+  for (const consumer of hold.unresolvedConsumers ?? []) {
+    const item = put(list, 'li', '', 'trust-path');
+    put(item, 'strong', [consumer.consumer, consumer.vantage ?? 'Default observer', label(consumer.status)].join(' · '));
+    put(item, 'p', 'Support group · ' + (consumer.supportGroup?.name ?? consumer.supportGroup?.id ?? 'Unknown'), 'meta');
+    if (consumer.applicationOutcome) put(item, 'p', 'Application outcome · ' +
+      (consumer.applicationOutcome === 'unverified' ? 'Unknown' : label(consumer.applicationOutcome)), 'meta');
+    if (consumer.reason) put(item, 'p', consumer.reason, 'meta');
+    if (consumer.receiptHold) {
+      const receipt = consumer.receiptHold;
+      put(item, 'p', 'Probe receipt · ' + (receipt.probeReceivedAt ? new Date(receipt.probeReceivedAt).toLocaleString() : 'Unknown'), 'meta');
+      if (receipt.operationSha256) put(put(item, 'p', 'Operation ', 'meta'), 'code', receipt.operationSha256, 'trust-fingerprint');
+    }
+  }
+  return details;
+}
+
+function paintRolloutEvidence(output, review, targets, consumerTiming = []) {
+  output.replaceChildren();
+  put(output, 'p', 'Signed checkpoint · ' + label(review.status) + ' · ' + new Date(review.at).toLocaleString(), 'meta');
+  if (review.hold) paintRolloutHold(output, review.hold, targets, review.workflow).open = true;
+  else if (review.blockedReason) put(output, 'p', review.blockedReason);
+  if (consumerTiming.length) put(output, 'h4', 'Live consumer timing');
+  for (const wave of consumerTiming) {
+    const details = put(output, 'details', '', 'trust-draft');
+    put(details, 'summary', wave.target + ' · ' + wave.consumers.length + (wave.consumers.length === 1 ? ' consumer' : ' consumers'));
+    const list = put(details, 'ul', '', 'trust-paths');
+    for (const consumer of wave.consumers) {
+      const item = put(list, 'li', '', 'trust-path');
+      put(item, 'strong', consumer.consumer + ' · ' + (consumer.observer ?? 'Default observer'));
+      const support = consumer.supportGroup?.name ?? consumer.supportGroup?.id ?? 'Unknown';
+      put(item, 'p', 'Support group · ' + support + ' · ' + label(consumer.refresh) + ' refresh · ' +
+        (consumer.status === 'ready' ? 'Replacement evidence ready' : label(consumer.status)), 'meta');
+      paintConsumerTiming(item, consumer.timing, consumer.applicationOutcome);
+      const receipt = consumer.firstUse?.receivedAt;
+      put(item, 'p', 'First-use receipt · ' + (receipt ? new Date(receipt).toLocaleString() : 'Unknown'), 'meta');
+    }
+  }
+  if (review.completionHoldHistory?.length) {
+    put(output, 'h4', 'Recorded completion holds');
+    for (const entry of review.completionHoldHistory) paintRolloutHold(output, entry, targets, review.workflow);
+  }
+  for (const gate of ['promotion', 'dispatch']) {
+    const history = review[gate + 'HoldHistory'];
+    if (!history?.length) continue;
+    put(output, 'h4', 'Recorded ' + gate + ' holds');
+    for (const entry of history) {
+      paintRolloutHold(output, { ...entry, gate, destination: entry.target, target: entry.affectedTarget }, targets, review.workflow);
+    }
+  }
+}
+
+function paintEmergencyReview(parent, rollout) {
   put(parent, 'p', rollout.status === 'complete' ? 'Retirement verified in every wave target' :
     rollout.orderApproved ? 'Emergency order approved' : 'Awaiting independent approval of the order', 'meta');
   for (const proof of [rollout.shadow, ...(rollout.rotationLive ?? [])].filter(Boolean)) {
@@ -1666,10 +1978,25 @@ function paintEmergencyReview(parent, rollout, next) {
     const list = put(details, 'ul', '', 'trust-paths');
     for (const exposure of exception.exposures) put(list, 'li', exposure.consumer + ' · ' + label(exposure.status), 'trust-path');
   }
+}
+
+function waveCaControls(wave) {
+  return (wave.rotation ?? wave.workflowBinding)?.retiredCaControls;
+}
+
+function paintWaveAuthorizations(parent, rollout, next) {
   if (!next || !['operator', 'approver'].includes(role)) return;
+  const actions = [];
+  if (rollout.emergency) {
+    actions.push(['order', 'Download emergency order']);
+    if (rollout.exposures?.length) actions.push(['exception', 'Download exception request']);
+  }
+  if (waveCaControls(next) && (next.status === 'approved' || rollout.queuedWithdrawal?.release === next.id)) {
+    actions.push(['ca-control', 'Download HTTPS CA control request for ' + next.target]);
+  }
+  if (!actions.length) return;
   const route = '/' + rollout.id + '/rotation-authorization';
-  for (const [type, title] of [['order', 'Download emergency order'], ['exception', 'Download exception request']]) {
-    if (type === 'exception' && !rollout.exposures?.length) continue;
+  for (const [type, title] of actions) {
     trustAction(put(parent, 'form', '', 'trust-form'), title, async credential => {
       const data = await request(route + '?type=' + type, credential, undefined, '/trust-rollouts');
       if (credential === token && view === 'trust-health') downloadTrustRecord('trustspan-rotation-' + type, data);
@@ -1698,6 +2025,7 @@ function paintRuntime(parent, target, workflow) {
     put(row, 'p', [item.path.from.name + ' → ' + item.path.to.name, item.rule.profile.toUpperCase(),
       item.lastHeartbeat ? 'Heartbeat ' + new Date(item.lastHeartbeat).toLocaleString() : 'Awaiting heartbeat'].join(' · '), 'meta');
     put(row, 'p', item.counts.passed + ' passed · ' + item.counts.failed + ' failed · ' + item.counts.unknown + ' unknown', 'meta');
+    if (item.compromiseCount) put(row, 'p', item.compromiseCount + ' compromise reports from this source', 'meta');
     if (item.findings.length) put(row, 'p', item.findings.map(finding => label(finding.reason) + ' (' + finding.count + ')').join(' · '), 'meta');
   }
   if (!workflow.policy) return;
@@ -1707,22 +2035,85 @@ function paintRuntime(parent, target, workflow) {
     const report = await request(route, credential, undefined, workflowRoute);
     if (credential !== token || view !== 'trust-health') return;
     output.replaceChildren();
+    const eventTime = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'numeric', day: 'numeric',
+      hour: 'numeric', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 });
+    const collectionLabels = { 'grail-access-denied': 'Grail access denied', 'grail-sampled': 'Grail returned sampled results',
+      'grail-partial': 'Grail returned incomplete results', 'grail-unavailable': 'Grail query unavailable',
+      'grail-authentication-unavailable': 'Grail credential unavailable',
+      'invalid-input-file': 'Invalid telemetry file', 'input-file-unavailable': 'Telemetry file unavailable',
+      'invalid-projection': 'Invalid telemetry projection', 'record-limit': 'Telemetry record limit reached',
+      'event-outside-window': 'Telemetry event outside collection window',
+      'source-reported-unavailable': 'Collector reported source unavailable', 'source-reported-partial': 'Collector reported partial coverage' };
     for (const cohort of report.sources) {
       put(output, 'h4', cohort.rule.source);
-      if (!cohort.recent.length) put(output, 'p', 'No events in the decision window.', 'meta');
+      for (const issue of cohort.collectionIssues ?? []) {
+        put(output, 'p', [collectionLabels[issue.reason], new Date(issue.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+      }
+      const gap = cohort.coverageEvidence?.gap;
+      if (gap) put(output, 'p', 'Missed heartbeat between ' + new Date(gap.previousAt).toLocaleString() +
+        ' and ' + new Date(gap.nextAt).toLocaleString() + '.', 'meta');
+      if (!cohort.recent.length) put(output, 'p', 'No telemetry results in the decision window.', 'meta');
       const list = put(output, 'ul', '', 'trust-paths');
       for (const item of cohort.recent) {
-        const event = put(list, 'li', [new Date(item.event.at).toLocaleString(), label(item.result), label(item.reason)].join(' · '), 'trust-path');
-        if (item.correlated) put(event, 'p', ['Probe ' + label(item.correlated.probeResult),
-          item.correlated.verifier && 'Verifier ' + label(item.correlated.verifier.result),
-          item.correlated.outcome && 'Application ' + label(item.correlated.outcome.result)].filter(Boolean).join(' · '), 'meta');
+        const event = put(list, 'li', [label(item.result), label(item.reason)].join(' · '), 'trust-path');
+        const timing = put(event, 'p', '', 'meta runtime-event-timing');
+        const observed = put(timing, 'span', 'Observed ');
+        put(observed, 'time', eventTime.format(new Date(item.event.at))).dateTime = item.event.at;
+        const received = put(timing, 'span', 'Coordinator receipt ');
+        if (item.batchReceivedAt) put(received, 'time', eventTime.format(new Date(item.batchReceivedAt))).dateTime = item.batchReceivedAt;
+        else received.append('Unknown');
+        if (item.correlated) put(event, 'p', [item.correlated.receivedAt?.probe === null ? 'Probe receipt time Unknown' :
+          'Probe ' + label(item.correlated.probeResult),
+          item.correlated.verifier && 'Verifier ' + label(item.correlated.verifier.policyStatus ?? item.correlated.verifier.result),
+          item.correlated.outcome && (item.correlated.outcome.provenance === 'synthetic' ? 'Synthetic outcome ' : 'Application outcome ') +
+            label(item.correlated.outcome.result)].filter(Boolean).join(' · '), 'meta');
         else if (item.event.operationSha256) put(event, 'p', 'No matching workflow operation observed.', 'meta');
+      }
+      if (cohort.compromises?.reports.length) {
+        put(output, 'h5', 'Compromise reported by source');
+        const reports = put(output, 'ul', '', 'trust-paths');
+        for (const { event } of cohort.compromises.reports) {
+          const { assessment, subjectKind, subjectSha256 } = event.compromise;
+          const row = put(reports, 'li', [new Date(event.at).toLocaleString(), label(assessment), label(subjectKind)].join(' · '), 'trust-path');
+          put(row, 'code', subjectSha256, 'trust-fingerprint');
+        }
+        if (cohort.compromises.truncated) put(output, 'p', 'Showing the 20 most recent source reports.', 'meta');
       }
     }
   }, false);
   trustAction(put(details, 'form', '', 'trust-form'), 'Download signed runtime report', async credential => {
-    const report = await request(route, credential, undefined, workflowRoute);
+    const report = await request(route + '?includeWindowReceipts=true', credential, undefined, workflowRoute);
     if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-runtime', report.evidence);
+  }, false);
+}
+
+function paintFederatedCache(parent, target, workflow) {
+  const section = put(parent, 'details', '', 'trust-draft');
+  put(section, 'summary', 'Federated verifier caches');
+  const output = put(section, 'div', '');
+  const route = '/' + target + '/' + workflow.id + '/federated-cache';
+  const paths = new Map(workflow.health.paths.map(({ path }) => [path.id, path]));
+  trustAction(put(section, 'form', '', 'trust-form'), 'Review verifier cache evidence', async credential => {
+    const report = await request(route, credential, undefined, workflowRoute);
+    if (credential !== token || view !== 'trust-health') return;
+    output.replaceChildren();
+    for (const item of report.sources) {
+      const path = paths.get(item.path);
+      const row = put(output, 'section', '', 'trust-path');
+      put(row, 'strong', [item.source, item.observer, path?.to.name].filter(Boolean).join(' · '));
+      put(row, 'p', [item.status === 'observed' ? item.credentials.length + (item.credentials.length === 1 ? ' cached key observed' : ' cached keys observed') :
+        item.status === 'stale' ? 'Cache evidence expired' : 'Cache evidence Unknown', item.supportGroup?.name,
+      item.observedAt && 'Observed ' + new Date(item.observedAt).toLocaleString(),
+      item.receivedAt && 'Received ' + new Date(item.receivedAt).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+      if (item.retiredCredential) put(row, 'p', 'Retired key in cache · ' + label(item.retiredCredential.cache) +
+        ' · ' + item.retiredCredential.digest.slice(0, 12), 'meta');
+      put(row, 'p', ['Path ' + label(item.workflowCheck), item.verifierDecision && 'Verifier ' + label(item.verifierDecision),
+        item.retirementDecision && 'Retirement check ' + label(item.retirementDecision),
+        item.businessOutcome && 'Application outcome ' + label(item.businessOutcome)].filter(Boolean).join(' · '), 'meta');
+    }
+    const download = put(output, 'button', 'Download signed verifier cache report', 'plain');
+    download.type = 'button';
+    download.addEventListener('click', () => downloadTrustRecord(workflow.id + '-federated-cache', report.evidence));
   }, false);
 }
 
@@ -1737,15 +2128,44 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
   if (workflow.unreviewedPaths) put(article, 'p', workflow.unreviewedPaths + ' new paths need review before rollout.', 'meta');
   if (workflow.incident) paintIncident(article, row.target, workflow);
   if (workflow.telemetry?.length) paintRuntime(article, row.target, workflow);
+  if (workflow.policy && Object.values(workflow.decisions ?? {}).some(rule => rule.profile === 'federated-session')) {
+    paintFederatedCache(article, row.target, workflow);
+  }
   if (workflow.policy && workflow.consumerState?.length) {
+    const consumerRoute = '/' + encodeURIComponent(row.target) + '/' + encodeURIComponent(workflow.id);
     trustAction(put(article, 'form', '', 'trust-form'), 'Download signed consumer report', async credential => {
-      const route = '/' + encodeURIComponent(row.target) + '/' + encodeURIComponent(workflow.id) + '/consumer-report';
-      const report = await request(route, credential, undefined, workflowRoute);
+      const report = await request(consumerRoute + '/consumer-report', credential, undefined, workflowRoute);
       if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-consumers', report.evidence);
+    }, false);
+    trustAction(put(article, 'form', '', 'trust-form'), 'Download current consumer evidence', async credential => {
+      const evidence = await request(consumerRoute + '/consumer-review', credential, undefined, workflowRoute);
+      if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-consumer-review', evidence);
     }, false);
   }
   const paths = put(article, 'ul', '', 'trust-paths');
-  for (const { path, status, observedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome, decisions } of workflow.health.paths) {
+  const coveragePairs = new Map((workflow.coverage?.pairs ?? []).map(pair => [pair.path + ':' + (pair.observer ?? ''), pair]));
+  const expiredReceipts = (path, observer) => (coveragePairs.get(path + ':' + (observer ?? ''))?.receipts ?? [])
+    .filter(receipt => receipt.freshness === 'stale');
+  const paintExpiredReceipts = (parent, receipts) => {
+    for (const receipt of receipts) {
+      const name = receipt.kind === 'probe' ? 'Probe' : receipt.kind === 'application-outcome' ? 'Application outcome' :
+        receipt.purpose === 'retirement' ? 'Retirement decision' : 'Verifier decision';
+      const line = put(parent, 'p', name + ' expired · ', 'meta');
+      put(line, 'time', new Date(receipt.expiresAt).toLocaleString()).dateTime = receipt.expiresAt;
+    }
+  };
+  const paintReceiptTiming = (parent, source, observedAt, receivedAt) => {
+    if (observedAt && receivedAt !== undefined && receivedAt !== observedAt) put(parent, 'p',
+      receivedAt ? source + ' received · ' + new Date(receivedAt).toLocaleString() : source + ' receipt time · Unknown', 'meta');
+  };
+  const paintOverdueCoverage = (parent, source, record) => {
+    const deadline = record.coverageExpiresAt;
+    if (['missing', 'unverified'].includes(record.status) && deadline && deadline <= workflow.coverage?.at) {
+      const line = put(parent, 'p', source + ' coverage overdue · ', 'meta');
+      put(line, 'time', new Date(deadline).toLocaleString()).dateTime = deadline;
+    }
+  };
+  for (const { path, status, observedAt, probeReceivedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome, decisions } of workflow.health.paths) {
     const item = put(paths, 'li', '', 'trust-path');
     const line = put(item, 'div', '', 'trust-heading');
     put(line, 'strong', path.from.name + ' → ' + path.to.name);
@@ -1753,12 +2173,16 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     statusNode.dataset.health = status;
     put(item, 'p', owner.name + (ownerSource === 'workflow-fallback' ? ' (workflow support)' : '') +
       (observedAt ? ' · ' + new Date(observedAt).toLocaleString() : ' · No current check'), 'meta');
+    if (!locations) paintReceiptTiming(item, 'Probe', observedAt, probeReceivedAt);
+    if (!locations) paintExpiredReceipts(item, expiredReceipts(path.id));
     if (detail && !['application', 'verifier'].includes(detailSource)) put(item, 'p', detail, 'meta');
     for (const consumer of workflow.consumerState ?? []) if (consumer.rule.path === path.id) paintConsumer(item, consumer);
     const paintOutcome = (parent, outcome) => {
       if (!outcome) return;
       put(parent, 'p', [outcome.provenance === 'synthetic' ? 'Synthetic outcome' : 'Application outcome', label(outcome.status),
         outcome.assertion, outcome.source, outcome.observedAt && new Date(outcome.observedAt).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+      paintReceiptTiming(parent, 'Application outcome', outcome.observedAt, outcome.receivedAt);
+      paintOverdueCoverage(parent, 'Application', outcome);
     };
     const paintEffectiveCaa = (parent, audit) => {
       if (!audit) return;
@@ -1772,14 +2196,16 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     const paintDecisions = (parent, records) => {
       for (const record of records ?? []) {
         const decision = record.decision;
-        const details = put(parent, 'details', '', 'trust-draft');
         const title = record.purpose === 'retirement' ? 'Retired credential check' : 'Verifier decision';
+        paintOverdueCoverage(parent, title, record);
+        const details = put(parent, 'details', '', 'trust-draft');
         put(details, 'summary', [title, label(record.status), decision?.source].filter(Boolean).join(' · '));
         if (!decision) {
           put(details, 'p', 'Awaiting a signed decision for this operation.', 'meta');
           continue;
         }
         put(details, 'p', [label(decision.profile), decision.action, label(decision.reason), new Date(record.observedAt).toLocaleString()].join(' · '), 'meta');
+        paintReceiptTiming(details, title, record.observedAt, record.receivedAt);
         for (const [label, reference] of [['Credential', decision.credentialSha256], ['Agent', decision.actorSha256],
           ['Customer', decision.principalSha256], ['Artifact', decision.artifactSha256]]) {
           if (!reference) continue;
@@ -1794,8 +2220,12 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       const list = put(item, 'ul', '', 'trust-paths');
       for (const check of locations) {
         const freshness = check.observedAt ? 'Last check ' + new Date(check.observedAt).toLocaleString() : 'Awaiting first check';
-        const expiry = check.expiresAt ? 'Freshness deadline ' + new Date(check.expiresAt).toLocaleString() : null;
+        const expired = expiredReceipts(path.id, check.vantage);
+        const expiry = check.expiresAt && !expired.some(receipt => receipt.kind === 'probe') ?
+          'Freshness deadline ' + new Date(check.expiresAt).toLocaleString() : null;
         const location = put(list, 'li', [check.vantage, healthLabels[check.status], freshness, expiry].filter(Boolean).join(' · '), 'meta');
+        paintReceiptTiming(location, 'Probe', check.observedAt, check.probeReceivedAt);
+        paintExpiredReceipts(location, expired);
         paintOutcome(location, check.outcome);
         paintDecisions(location, check.decisions);
         paintEffectiveCaa(location, check.dns?.effectiveCaa);
@@ -1855,6 +2285,12 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       const evidence = await request('/' + row.target + '/' + workflow.id + '/health-export', credential, undefined, workflowRoute);
       if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-live-health', evidence);
     }, false);
+    const cbomForm = put(article, 'form', '', 'trust-form');
+    trustAction(cbomForm, 'Download workflow CBOM evidence', async credential => {
+      const query = new URLSearchParams({ format: 'evidence', workflow: workflow.id });
+      const inventory = await request('/' + row.target + '/cbom?' + query, credential, undefined, '/trust-settings');
+      if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-cbom-evidence', inventory);
+    }, false);
   }
   if (role !== 'operator') return;
   const settings = put(article, 'details', '', 'trust-draft');
@@ -1873,28 +2309,8 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       { policy: candidate.value, since: new Date(since.value).toISOString() }, workflowRoute);
     if (credential === token && view === 'trust-health') downloadTrustRecord(workflow.id + '-rehearsal', evidence);
   }, false);
-  const rollout = put(settings, 'form', '', 'trust-form');
-  const waves = field(rollout, 'Approved release IDs in wave order, separated by commas', 'text');
-  const rolloutPolicy = field(rollout, 'Rollout policy SHA-256', 'text');
-  rolloutPolicy.pattern = '[a-f0-9]{64}';
-  const rolloutSince = field(rollout, 'Rollout rehearsal started', 'datetime-local');
-  const retired = field(rollout, 'Retired identity SHA-256 (optional)', 'text');
-  retired.required = false;
-  retired.pattern = '[a-f0-9]{64}';
-  const replacements = (workflow.consumers ?? []).map(rule => {
-    const input = field(rollout, 'Replacement digest for ' + rule.id, 'text');
-    input.pattern = '[a-f0-9]{64}';
-    input.required = false;
-    return [rule.id, input];
-  });
-  retired.addEventListener('input', () => {
-    for (const [, input] of replacements) input.required = Boolean(retired.value);
-  });
-  trustAction(rollout, 'Create gated rollout', credential => request('/' + row.target + '/' + workflow.id + '/rollout', credential,
-    { version: workflow.version, waves: waves.value.split(',').map(item => item.trim()), policy: rolloutPolicy.value,
-      since: new Date(rolloutSince.value).toISOString(), retiredIdentity: retired.value || null,
-      ...(replacements.some(([, item]) => item.value) && { consumerTargets: Object.fromEntries(replacements.map(([id, item]) => [id, item.value])) }) }, workflowRoute));
-  paintEmergencyPlanner(article, rotationTargets, row.target, workflow.id);
+  paintWavePlanner(article, rotationTargets, row.target, workflow.id);
+  paintWavePlanner(article, rotationTargets, row.target, workflow.id, true);
 }
 
 function paintTrustHealth(targets, rollouts, availableReleases) {
@@ -1904,14 +2320,37 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
     const section = put(list, 'section', '', 'trust-target');
     const heading = put(section, 'div', '', 'title-row trust-heading');
     put(heading, 'h2', row.target);
-    if (role === 'operator' && row.discovery.configured) {
+    if (role === 'operator' && row.discovery.configured && !row.discovery.credentialsUnavailable) {
       const discover = put(heading, 'form', '');
       trustAction(discover, 'Refresh discovery', credential => request('/' + row.target + '/discover', credential, {}, workflowRoute));
     }
-    const status = row.discovery.refreshing ? 'Refreshing Dynatrace and ServiceNow…' : row.discovery.error ??
-      (row.snapshot ? 'Last discovery ' + new Date(row.snapshot.refreshedAt).toLocaleString() :
-        row.discovery.configured ? 'Waiting for the first discovery run.' : 'Dynatrace and ServiceNow are not configured for this target.');
-    put(section, 'p', status, 'meta');
+    put(section, 'p', discoveryStatusSummary(row.discovery), 'meta');
+    if (row.discovery.configured || row.discovery.snapshotAt) {
+      const report = put(section, 'form', '', 'trust-form');
+      trustAction(report, 'Download signed discovery health', async credential => {
+        const evidence = await request('/' + row.target + '/discovery-health', credential, undefined, workflowRoute);
+        if (credential === token && view === 'trust-health') downloadTrustRecord(row.target + '-discovery-health', evidence);
+      }, false);
+    }
+    if (row.notificationHealth) {
+      const { routing, backlog } = row.notificationHealth;
+      const routingStatus = { configured: 'Routes configured', 'not-configured': 'No routes configured',
+        'credentials-unavailable': 'Routing credentials unavailable', 'reconcile-only': 'Dispatch held for restore reconciliation' };
+      put(section, 'p', 'Notification delivery · ' + routingStatus[routing] + ' · ' +
+        (backlog.pending ? backlog.queued + ' queued · ' + backlog.retrying + ' retrying · ' +
+          backlog.unrouted + ' without a matching route · ' + backlog.held + ' held' : 'No pending notifications'), 'meta');
+      if (backlog.pending) {
+        const oldest = put(section, 'p', 'Oldest pending notification · ', 'meta');
+        if (backlog.oldestPendingAt) {
+          put(oldest, 'time', new Date(backlog.oldestPendingAt).toLocaleString()).dateTime = backlog.oldestPendingAt;
+        } else put(oldest, 'span', 'Unknown');
+      }
+      const report = put(section, 'form', '', 'trust-form');
+      trustAction(report, 'Download signed notification health', async credential => {
+        const evidence = await request('/' + row.target + '/notification-health', credential, undefined, workflowRoute);
+        if (credential === token && view === 'trust-health') downloadTrustRecord(row.target + '-notification-health', evidence);
+      }, false);
+    }
     for (const workflow of row.workflows) {
       const rotationTargets = targets.flatMap(item => {
         const reviewed = item.workflows.find(candidate => candidate.id === workflow.id);
@@ -1947,10 +2386,41 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
   for (const rollout of rollouts) {
     const card = put(listRollouts, 'article', '', 'details trust-workflow');
     put(card, 'h3', rollout.workflowId + (rollout.emergency ? ' · Emergency rotation · ' : ' · ') + label(rollout.status));
+    if (rollout.requireConsumerOutcomes) put(card, 'p', 'Signed application outcomes required for consumer use', 'meta');
+    if (rollout.requireLatestTransition) put(card, 'p', 'Approved latest cryptographic selections required', 'meta');
     if (rollout.blockedReason) put(card, 'p', rollout.blockedReason, 'meta');
     for (const consumer of rollout.consumerReadiness ?? []) paintConsumer(card, consumer);
     const waves = put(card, 'ol', '');
-    for (const wave of rollout.waves) put(waves, 'li', wave.target + ' · ' + label(wave.status));
+    for (const wave of rollout.waves) {
+      const row = put(waves, 'li', wave.target + ' · ' + label(wave.status));
+      if (rollout.requireLatestTransition && wave.status === 'verified' && rollout.status !== 'complete') {
+        const approval = rollout.transitionApprovals?.[wave.target];
+        put(row, 'p', approval ? 'Transition approval enrolled' : 'Transition approval required', 'meta');
+        if (role === 'approver') {
+          const form = put(row, 'form', '', 'trust-form');
+          const file = field(form, 'Signed transition approval for ' + wave.target, 'file');
+          file.accept = 'application/json,.json';
+          trustAction(form, 'Enroll transition approval', async credential => {
+            if (file.files[0].size > 512 * 1024) throw new Error('The signed approval file is too large.');
+            return request('/' + rollout.id + '/transition-approval', credential,
+              { target: wave.target, approval: JSON.parse(await file.files[0].text()) }, '/trust-rollouts');
+          });
+        }
+      }
+      const controls = waveCaControls(wave);
+      if (!controls?.length) continue;
+      const details = put(row, 'details', '', 'trust-draft');
+      put(details, 'summary', 'HTTPS CA controls · ' + controls.length);
+      const workflow = targets.find(target => target.target === wave.target)?.workflows.find(item => item.id === rollout.workflowId);
+      const paths = new Map((workflow?.paths ?? []).map(path => [path.id, path.from.name + ' → ' + path.to.name]));
+      for (const control of controls) {
+        const item = put(details, 'section', '', 'trust-path');
+        put(item, 'strong', (paths.get(control.path) ?? control.path) + ' · ' + (control.observer ?? 'Default observer'),
+          'trust-fingerprint');
+        put(item, 'p', 'Endpoint SHA-256 · ' + control.endpointSha256, 'meta trust-fingerprint');
+        put(item, 'p', 'Served leaf SHA-256 · ' + control.leafSha256, 'meta trust-fingerprint');
+      }
+    }
     if (rollout.recoveries?.length) {
       const past = put(card, 'details', '', 'trust-draft');
       put(past, 'summary', 'Recovery history');
@@ -1959,10 +2429,15 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
         ' · ' + new Date(wave.recoveredAt).toLocaleString());
     }
     const next = rollout.waves.find(wave => wave.status !== 'verified');
-    if (rollout.emergency) paintEmergencyReview(card, rollout, next);
+    if (rollout.emergency) paintEmergencyReview(card, rollout);
+    paintWaveAuthorizations(card, rollout, next);
     if (role === 'operator' && next && rollout.status === 'approved') {
       trustAction(put(card, 'form', '', 'trust-form'), 'Promote ' + next.target,
         credential => request('/' + next.id + '/promote', credential, {}));
+    }
+    if (role === 'operator' && rollout.queuedWithdrawal) {
+      trustAction(put(card, 'form', '', 'trust-form'), 'Withdraw queued wave',
+        credential => request('/' + rollout.id + '/withdraw-wave', credential, rollout.queuedWithdrawal, '/trust-rollouts'));
     }
     if (role === 'operator' && next && ['rolled-back', 'expired'].includes(next.status)) {
       const replacement = put(card, 'form', '', 'trust-form');
@@ -1975,9 +2450,18 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
       trustAction(put(card, 'form', '', 'trust-form'), 'Complete rollout', credential =>
         request('/' + rollout.id + '/complete', credential, {}, '/trust-rollouts'));
     }
+    const route = '/' + rollout.id + '/export';
+    const reviewOutput = put(card, 'div', '');
+    let reviewedEvidence;
+    trustAction(put(card, 'form', '', 'trust-form'), 'Review signed rollout evidence', async credential => {
+      const { evidence, review, consumerTiming } = await request(route + '?format=review', credential, undefined, '/trust-rollouts');
+      if (credential !== token || view !== 'trust-health') return;
+      paintRolloutEvidence(reviewOutput, review, targets, consumerTiming);
+      reviewedEvidence = evidence;
+    }, false);
     const exportForm = put(card, 'form', '');
     trustAction(exportForm, 'Download rollout evidence', async credential => {
-      const evidence = await request('/' + rollout.id + '/export', credential, undefined, '/trust-rollouts');
+      const evidence = reviewedEvidence ?? await request(route, credential, undefined, '/trust-rollouts');
       if (credential === token && view === 'trust-health') downloadTrustRecord(rollout.workflowId + '-rollout', evidence);
     }, false);
   }
@@ -1997,6 +2481,7 @@ async function refreshTrustHealth() {
     if (version !== trustGeneration) return;
     paintTrustHealth(targets, rollouts, available.releases);
     notice.textContent = '';
+    return true;
   } catch (error) {
     if (version === trustGeneration) notice.textContent = error.message;
   } finally {

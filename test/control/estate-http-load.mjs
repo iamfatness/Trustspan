@@ -8,9 +8,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { digest, openSignedEnvelope, seal } from '../../src/operator-evidence.mjs';
+import { readCoordinatorBuild } from '../../src/coordinator-build.mjs';
 import { restoreDatabase, snapshotDatabase } from '../../src/release-backup.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { prepareEstateReconciliation, startEstateNotificationReceiver } from './estate-restore.mjs';
+import { verifyEstateFailover } from './verify-estate-failover.mjs';
 
 async function startEstateCoordinator(configPath, database, operatorToken, receiver) {
   const server = spawn(process.execPath, [fileURLToPath(new URL('../../src/release-server.mjs', import.meta.url)), configPath, database], {
@@ -165,8 +167,11 @@ function readEstateSnapshot(path, scope) {
 }
 
 async function verifyEstateStandby({ dir, backup, configPath, operatorToken, restrictedToken, inboxQuery, initial, heldPath,
-  held, windowsQuery, indexedId, workloadId, acknowledgment, mitigation, recoveryChecks, coordinatorKey, targetDigest, assetIdsSha256, reconcile }) {
-  const receiver = await startEstateNotificationReceiver(dir, held.id);
+  held, windowsQuery, indexedId, workloadId, acknowledgment, mitigation, recoveryChecks, verification, targetDigest, assetIdsSha256, reconcile }) {
+  const evidenceFile = process.env.TRUSTSPAN_ESTATE_FAILOVER_EVIDENCE;
+  const sourceRevision = evidenceFile && readCoordinatorBuild()?.sourceRevision;
+  if (evidenceFile) assert.ok(sourceRevision, 'Use an exact CLI package with SOURCE_COMMIT when capturing failover evidence');
+  const receiver = await startEstateNotificationReceiver(dir, held.id, sourceRevision);
   let standby;
   try {
     const began = performance.now();
@@ -175,7 +180,7 @@ async function verifyEstateStandby({ dir, backup, configPath, operatorToken, res
     standby = await startEstateCoordinator(configPath, database, operatorToken, receiver);
     const readyMs = Math.round(performance.now() - began);
     const expected = readEstateSnapshot(backup.path, targetDigest);
-    const verificationKey = createPublicKey(coordinatorKey);
+    const verificationKey = createPublicKey(verification.coordinatorKey);
     const { read, request } = standby;
     const reportQuery = '?id=' + held.id;
     const [estate, windows, inbox, report] = await Promise.all([
@@ -200,6 +205,7 @@ async function verifyEstateStandby({ dir, backup, configPath, operatorToken, res
     assert.deepEqual(report.actions, held.actions);
     assert.deepEqual(new Set(expected.events.keys()), new Set(initial.map(row => row.id)));
     let signedIncidentEvents = 0;
+    const heldReports = new Map();
     for (const incident of initial) {
       const path = 'trust-workflows/external/' + incident.workflow + '/incident';
       const query = '?id=' + incident.id;
@@ -220,6 +226,7 @@ async function verifyEstateStandby({ dir, backup, configPath, operatorToken, res
       assert.ok(checks.every(Boolean), 'The snapshot is missing an incident evidence record');
       assert.deepEqual(evidence.checks, checks);
       signedIncidentEvents += events.length;
+      if (evidenceFile) heldReports.set(incident.id, signed);
     }
     const heldCheckPath = heldPath.replace(/incident$/, 'check');
     for (const [path, document] of [[heldPath, acknowledgment], [heldCheckPath, recoveryChecks.get(heldCheckPath)()]]) {
@@ -253,9 +260,11 @@ async function verifyEstateStandby({ dir, backup, configPath, operatorToken, res
       assert.equal(receiver.attempts.length, expectedReceipts + 1, 'Only the lost response should be retried');
       const openings = new Map(queued.map(row => [row.workflow, hash({ event: row.id, destination: 'webhook:estate-receiver' })]));
       const attemptsByIncident = Map.groupBy(receiver.attempts, row => row.incident);
+      const incidents = [];
       for (const incident of initial) {
-        const path = 'trust-workflows/external/' + incident.workflow + '/incident?id=' + incident.id;
-        const detail = await read(path);
+        const path = 'trust-workflows/external/' + incident.workflow + '/incident';
+        const query = '?id=' + incident.id;
+        const detail = await read(path + query);
         assert.equal(detail.response.reconcileOnly, false);
         assert.equal(detail.events.at(-1).open, false);
         assert.deepEqual(detail.events.slice(0, -1), expected.events.get(incident.id));
@@ -270,6 +279,13 @@ async function verifyEstateStandby({ dir, backup, configPath, operatorToken, res
         assert.deepEqual(attempts.slice(0, -1).map(row => [row.kind, row.id]),
           expectedOpeningAttempts.map(id => ['trust-incident-opened', id]));
         assert.equal(attempts.at(-1).kind, 'trust-incident-recovered');
+        if (evidenceFile) incidents.push({ held: heldReports.get(incident.id), recovered: await read(path + '-export' + query) });
+      }
+      if (evidenceFile) {
+        const packet = { schemaVersion: 1, evidenceClass: 'fixture', verification, receiverKey: receiver.receiverKey,
+          incidents, attempts: receiver.signedAttempts };
+        verifyEstateFailover(packet, sourceRevision);
+        writeFileSync(evidenceFile, JSON.stringify(packet) + '\n');
       }
       return { snapshotMs: backup.snapshotMs, standbyReadyMs: readyMs, restoredAssets: estate.count,
         preservedIncidents: inbox.incidents.length, signedIncidentEvents, preservedOperatorActions: report.actions.length,
@@ -487,7 +503,8 @@ export async function runEstateHttp({ dir, database, targets, observer, approver
     await primary.stop('SIGKILL');
     const recoveredEstate = await verifyEstateStandby({ dir, backup, configPath, operatorToken, restrictedToken: probeTokens[0],
       inboxQuery, initial, heldPath, held, windowsQuery, indexedId: indexed.results[0].id, workloadId: workload.results[0].id,
-      acknowledgment, mitigation: mitigationAction, recoveryChecks, coordinatorKey: coordinator.publicKey, targetDigest, assetIdsSha256, reconcile });
+      acknowledgment, mitigation: mitigationAction, recoveryChecks,
+      verification: targets.find(row => row.target === 'external').configuration.verification, targetDigest, assetIdsSha256, reconcile });
     return { ...stats, failover: recoveredEstate };
   } finally {
     await primary.stop();

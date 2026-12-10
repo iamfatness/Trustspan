@@ -3,15 +3,17 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { caRetirementPreview } from './ca-retirement.mjs';
-import { evidenceKeyId, openSignedEnvelope, rsaRetirementProfile } from './operator-evidence.mjs';
+import { readCoordinatorBuild } from './coordinator-build.mjs';
+import { evidenceKeyId, openSignedEnvelope, rsaRetirementProfile, seal } from './operator-evidence.mjs';
 import { reconcileArgo } from './release-argo.mjs';
 import { loadConfig } from './release-config.mjs';
-import { identityVerifier } from './release-identity.mjs';
+import { accessSessionKind, identityVerifier } from './release-identity.mjs';
 import { summary } from './release-journal.mjs';
 import { getInventory, inventorySchema, saveInventory } from './release-inventory.mjs';
-import { hash, releaseId, requireShape } from './release-state.mjs';
+import { hash, identifier, releaseId, requireShape } from './release-state.mjs';
 import { ReleaseStore } from './release-store.mjs';
 import { discoveryWorker, loadTrustIntegrations } from './trust-integrations.mjs';
+import { discoveryCredentialError } from './trust-discovery-health.mjs';
 import { TrustOperations } from './trust-operations.mjs';
 import { TrustRollouts } from './trust-rollouts.mjs';
 import { TrustSetup } from './trust-setup.mjs';
@@ -32,8 +34,11 @@ import { EstateWorkloads, exportEstate, exportEstateSelection, searchEstate } fr
 import { IisDeployments } from './trust-iis-deployment.mjs';
 import { ManagedKeyActions } from './trust-managed-key-actions.mjs';
 import { currentImpactSubjects, impactReport } from './trust-impact.mjs';
-import { inventoryCbom, signCbom } from './trust-cbom.mjs';
+import { captureWorkflowCbom, inventoryCbom, signCbom } from './trust-cbom.mjs';
 import { transitionReport } from './trust-transitions.mjs';
+import { verifyTrustExport } from './trust-verify.mjs';
+import { openPilotEnrollment } from './trust-pilot-review.mjs';
+import { signPilotRoutingPreflight } from './trust-pilot-routing.mjs';
 import { cirgAdvisory, RiskRecommendations } from './trust-risk.mjs';
 
 const permissions = {
@@ -50,6 +55,7 @@ const consoleFiles = {
   '/console-brand/dm-sans-latin.woff2': ['../console/brand/dm-sans-latin.woff2', 'font/woff2'],
   '/console-brand/space-grotesk-latin.woff2': ['../console/brand/space-grotesk-latin.woff2', 'font/woff2'],
   '/trust-settings.js': ['../console/trust-settings.js', 'text/javascript; charset=utf-8'],
+  '/cbom-import.js': ['../console/cbom-import.js', 'text/javascript; charset=utf-8'],
 };
 const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
   'content-security-policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
@@ -101,13 +107,14 @@ assert.equal(Boolean(certFile), Boolean(keyFile), 'Supply both TLS credential fi
 assert.ok(host === '127.0.0.1' || (oidc && certFile), 'Container ingress requires an OIDC configuration and TLS');
 const store = new ReleaseStore(dbPath, targets);
 store.db.exec(inventorySchema);
-const trust = new TrustOperations(store.db, targets);
+const trust = new TrustOperations(store.db, targets, readCoordinatorBuild(), store);
 const topology = new TrustTopology(trust, target => getInventory(store.db, targets.get(target)));
 trust.topology = topology;
-const graph = new TrustGraph(trust, topology, store);
-trust.graph = graph;
 const rollouts = new TrustRollouts(store, trust);
 store.checkWorkflowPromotion = (state, now, record) => rollouts.assertPromotion(state, now, record);
+store.recordWorkflowDispatchHold = (state, now, error) => rollouts.recordDispatchHold(state, now, error);
+store.recordWorkflowPromotionHold = (state, now, error, attempt) => rollouts.recordPromotionHold(state, now, error, attempt);
+store.checkWorkflowWithdrawal = state => rollouts.assertWithdrawal(state);
 store.checkArtifactWorkflow = (target, binding) => trust.assertArtifactWorkflow(target, binding);
 const integrations = loadTrustIntegrations(process.env.TRUSTSPAN_INTEGRATIONS_CONFIG, targets);
 const setup = new TrustSetup(store.db, targets, integrations, { storageKey: process.env.TRUSTSPAN_INTEGRATIONS_STORAGE_KEY,
@@ -117,11 +124,21 @@ function writable() {
   return !guard || Boolean(guard.reconciled_at);
 }
 const discovery = discoveryWorker(trust, () => targets.keys(), target => setup.effective(target), writable);
+function refreshDiscovery(target) {
+  const connection = setup.effective(target);
+  if (!connection) problem(409, 'Configure the discovery connections first');
+  if (connection.credentialsUnavailable) problem(409, discoveryCredentialError);
+  discovery.reconfigure(target);
+  return discovery.status(target);
+}
+const graph = new TrustGraph(trust, topology, store, discovery.health);
+trust.graph = graph;
 const acmInventory = new AwsAcmInventory(process.env.TRUSTSPAN_AWS_ACM_ROLES, undefined, process.env.TRUSTSPAN_AWS_ACM_WRITE_ROLES);
 const issuerLifecycle = new IssuerLifecycle(trust, setup, target => topology.map(target), writable, acmInventory);
 topology.issuerInventory = target => issuerLifecycle.snapshots(target);
 const issuerActions = new IssuerActions(trust, issuerLifecycle, setup, topology, writable);
 const certificateRenewals = new CertificateRenewals(trust, issuerLifecycle, issuerActions, setup, writable);
+trust.certificateRenewals = certificateRenewals;
 const adcsActions = new AdcsActions(trust, setup, issuerLifecycle, topology, writable);
 const windowsFleet = new WindowsFleet(trust, setup, topology);
 const estateWorkloads = new EstateWorkloads(store.db, targets);
@@ -150,7 +167,8 @@ async function handle(req, res) {
     return json(res, 200, { status: guard && !guard.reconciled_at ? 'reconcile-only' : 'ready' });
   }
   if (!path.startsWith('/api/v1/')) problem(404, 'Unknown endpoint');
-  const principal = await authenticate(req.headers.authorization);
+  const sessionEvidence = path === '/api/v1/session/evidence' && req.method === 'GET';
+  const principal = await authenticate(req.headers.authorization, sessionEvidence);
   if (!principal) problem(401, 'Supply an enrolled access token');
   const workflowRoute = /^\/api\/v1\/trust-workflows\/([a-z][a-z0-9-]{0,62})(?:\/([a-z][a-z0-9-]{0,62})(?:\/([a-z-]+))?)?$/.exec(path);
   const adcsRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/adcs-runner$/.exec(path);
@@ -158,7 +176,7 @@ async function handle(req, res) {
   const windowsDnsRunnerRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/windows-dns-runner$/.exec(path);
   const fleetReceipt = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(windows-observation|windows-fleet-observation|windows-dns-observation)$/.exec(path);
   if (principal.role === 'collector' && !(req.method === 'POST' && (adcsRunnerRoute || iisRunnerRoute || windowsDnsRunnerRoute || fleetReceipt ||
-    ['telemetry', 'graph-source', 'consumer-runtime'].includes(workflowRoute?.[3])))) {
+    ['telemetry', 'graph-source', 'consumer-runtime', 'federated-cache'].includes(workflowRoute?.[3])))) {
     problem(403, 'Collector access is limited to signed source submissions');
   }
   if (windowsDnsRunnerRoute && req.method === 'POST') {
@@ -200,8 +218,18 @@ async function handle(req, res) {
       issuerActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null,
       dnsActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null,
       keyActions: ['operator', 'approver'].includes(principal.role) ? principal.role : null, principal: principal.id })) });
+  if (sessionEvidence) {
+    const target = url.searchParams.get('target');
+    if (!target) problem(400, 'Select an enrolled target');
+    allow(principal, target);
+    if (!principal.sessionEvidence) problem(409, 'Signed session evidence requires an OIDC access token');
+    const scope = targets.get(target);
+    return json(res, 200, seal({ schemaVersion: 1, kind: accessSessionKind, at: new Date().toISOString(),
+      targetSha256: scope.selected.targetSha256, principal: principal.id, role: principal.role, credential: principal.sessionEvidence,
+      ...(trust.coordinatorBuild && { coordinatorBuild: trust.coordinatorBuild }) }, scope.privateKey));
+  }
   if (path === '/api/v1/releases' && req.method === 'GET') {
-    return json(res, 200, { releases: store.list().filter(item => principal.targets.includes(item.target)) });
+    return json(res, 200, { releases: store.list(principal.targets) });
   }
   if (adcsRunnerRoute && req.method === 'POST') {
     const [, target] = adcsRunnerRoute;
@@ -252,7 +280,7 @@ async function handle(req, res) {
   }
   if (path === '/api/v1/trust-workflows' && req.method === 'GET') {
     return json(res, 200, { targets: principal.targets.map(target => ({ target,
-      discovery: discovery.status(target), ...trust.view(target) })) });
+      discovery: discovery.status(target), notificationHealth: discovery.notificationHealth(target), ...trust.view(target) })) });
   }
   if (path === '/api/v1/trust-incidents' && req.method === 'GET') {
     const target = url.searchParams.get('target') ?? '';
@@ -292,7 +320,7 @@ async function handle(req, res) {
     if (req.method === 'GET') return json(res, 200, { workflows: trust.list(transitionsTarget).map(({ id, name, policy }) => ({ id, name, policy })) });
     return json(res, 200, transitionReport(trust, transitionsTarget, await body(req)));
   }
-  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|access|topology|discover|issuers|refresh-issuer|certificate-transparency-report|google-ca-report|acm-discovery|issuer-action|issuer-renewal|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-search|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action|risk-advisories)$/.exec(path);
+  const settingsRoute = /^\/api\/v1\/trust-settings\/([a-z][a-z0-9-]{0,62})\/(integrations|integration-history|access|topology|discover|issuers|refresh-issuer|certificate-transparency-report|google-ca-report|acm-discovery|issuer-action|issuer-renewal|issuer-write-access|adcs-observation|adcs-action|adcs-action-access|windows-fleet|windows-fleet-search|windows-fleet-enroll|windows-fleet-report|windows-dns-report|iis-deployments|iis-deployment|cbom|managed-keys|refresh-key|managed-key-access|managed-key-action|managed-key-discovery|dns-providers|dns-provider-discovery|dns-provider-refresh|dns-provider-association|dns-write-access|dns-action|risk-advisories)$/.exec(path);
   if (settingsRoute) {
     const [, target, action] = settingsRoute;
     allow(principal, target);
@@ -301,6 +329,7 @@ async function handle(req, res) {
       const advisory = url.searchParams.get('advisory');
       const mayReview = writable() && principal.role === 'operator' && setup.can(principal, target, 'topology');
       if (req.method === 'GET') {
+        if (url.searchParams.has('notification')) return json(res, 200, risk.notificationEvidence(target, url.searchParams.get('notification')));
         if (advisory) return json(res, 200, risk.report(target, advisory, Number(url.searchParams.get('offset') ?? 0)));
         return json(res, 200, { reviewed: risk.list(target), ...(mayReview && { reviewTemplate: cirgAdvisory(), notify: true }) });
       }
@@ -313,11 +342,12 @@ async function handle(req, res) {
       problem(404, 'Unknown risk advisory operation');
     }
     if (action === 'access' && principal.role !== 'admin') problem(403, 'Target admin access is required');
-    if (['integrations', 'discover'].includes(action) && !setup.can(principal, target, 'integrations')) {
+    if (['integrations', 'integration-history', 'discover'].includes(action) && !setup.can(principal, target, 'integrations')) {
       problem(403, 'Integration management access is required');
     }
     if (req.method === 'GET') {
       if (action === 'integrations') return json(res, 200, { ...setup.view(target), discovery: discovery.status(target) });
+      if (action === 'integration-history') return json(res, 200, setup.integrationHistory(target));
       if (action === 'access') return json(res, 200, { principals: setup.access(target, principals) });
       if (action === 'topology') return json(res, 200, topology.map(target));
       if (action === 'windows-fleet') return json(res, 200, windowsFleet.view(target, setup.can(principal, target, 'topology') ||
@@ -349,10 +379,21 @@ async function handle(req, res) {
       }
       if (action === 'managed-key-action') return json(res, 200, keyActions.report(target, url.searchParams.get('id')));
       if (action === 'cbom') {
-        const now = Date.now();
-        const inventory = inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now), managedKeys.view(target, now).sources);
-        if (url.searchParams.get('format') === 'signed') return json(res, 200, signCbom(inventory.bom, trust.scope(target)));
-        return json(res, 200, inventory);
+        const format = url.searchParams.get('format');
+        const paired = format === 'evidence';
+        const signed = paired || format === 'signed';
+        const workflows = url.searchParams.getAll('workflow');
+        if ((paired || workflows.length) && (workflows.length !== 1 || !identifier.test(workflows[0]))) problem(400, 'Choose one confirmed workflow');
+        const [workflowId] = workflows;
+        const capture = () => {
+          const now = Date.now();
+          const inventory = inventoryCbom(trust, topology, target, now, store.artifactInventory(target, now),
+            managedKeys.view(target, now).sources, signed, { workflowId });
+          if (paired) return captureWorkflowCbom(trust, target, workflowId, inventory, now);
+          if (!signed) return inventory;
+          return signCbom(inventory.bom, trust.scope(target), inventory.mtlsReceipts, trust.coordinatorBuild);
+        };
+        return json(res, 200, paired ? trust.transaction(capture, { deferred: true }) : capture());
       }
       if (action === 'issuers') {
         const canEdit = setup.can(principal, target, 'integrations');
@@ -404,6 +445,15 @@ async function handle(req, res) {
       if (action === 'issuer-action') return json(res, 200, issuerActions.report(target, url.searchParams.get('id')));
       if (action === 'issuer-renewal' && url.searchParams.get('operation') === 'evidence') {
         return json(res, 200, certificateRenewals.evidence(target, url.searchParams.get('id')));
+      }
+      if (action === 'issuer-renewal' && url.searchParams.get('operation') === 'progress') {
+        const format = url.searchParams.get('format');
+        if (format !== null && format !== 'review') problem(400, 'Choose signed renewal progress or format=review');
+        const now = Date.now();
+        const evidence = certificateRenewals.progress(target, url.searchParams.get('id'), now);
+        return json(res, 200, format === 'review' ? {
+          evidence, review: verifyTrustExport(evidence, 'certificate-renewal-progress', trust.scope(target), new Map(), now),
+        } : evidence);
       }
       if (action === 'adcs-action') return json(res, 200, adcsActions.report(target, url.searchParams.get('id')));
     }
@@ -553,6 +603,7 @@ async function handle(req, res) {
         allow(principal, target, 'operator');
         const operation = url.searchParams.get('operation');
         if (operation === 'schedule') return json(res, 200, certificateRenewals.configure(target, principal, input));
+        if (operation === 'advance') return json(res, 200, certificateRenewals.advance(target, principal, url.searchParams.get('id'), input));
         if (operation === 'propose') return json(res, 201, await certificateRenewals.propose(target, principal, url.searchParams.get('id'), input));
         problem(404, 'Unknown certificate renewal operation');
       }
@@ -626,9 +677,7 @@ async function handle(req, res) {
       }
       if (action === 'discover') {
         requireShape(input, []);
-        if (!setup.effective(target)) problem(409, 'Configure the discovery connections first');
-        discovery.reconfigure(target);
-        return json(res, 202, discovery.status(target));
+        return json(res, 202, refreshDiscovery(target));
       }
     }
     problem(404, 'Unknown trust settings endpoint');
@@ -637,7 +686,11 @@ async function handle(req, res) {
     return json(res, 200, { rollouts: rollouts.list(principal) });
   }
   const rolloutExport = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/export$/.exec(path)?.[1];
-  if (rolloutExport && req.method === 'GET') return json(res, 200, rollouts.export(rolloutExport, principal));
+  if (rolloutExport && req.method === 'GET') {
+    const format = url.searchParams.get('format');
+    if (format !== null && format !== 'review') problem(400, 'Choose signed rollout evidence or format=review');
+    return json(res, 200, format === 'review' ? rollouts.reviewEvidence(rolloutExport, principal) : rollouts.export(rolloutExport, principal));
+  }
   const rolloutAuthorization = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/rotation-authorization$/.exec(path)?.[1];
   if (rolloutAuthorization && req.method === 'GET') {
     return json(res, 200, rollouts.rotationRequest(rolloutAuthorization, principal, url.searchParams.get('type')));
@@ -647,11 +700,23 @@ async function handle(req, res) {
     if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
     return json(res, 200, rollouts.authorizeRotation(rolloutAuthorization, principal, await body(req)));
   }
+  const rolloutTransition = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/transition-approval$/.exec(path)?.[1];
+  if (rolloutTransition && req.method === 'POST') {
+    if (principal.role !== 'approver') problem(403, 'Approver access is required');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    return json(res, 200, rollouts.authorizeTransition(rolloutTransition, principal, await body(req)));
+  }
   const rolloutReplacement = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/replace-wave$/.exec(path)?.[1];
   if (rolloutReplacement && req.method === 'POST') {
     if (principal.role !== 'operator') problem(403, 'Operator access is required');
     if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
     return json(res, 200, rollouts.replaceWave(rolloutReplacement, principal, await body(req)));
+  }
+  const rolloutWithdrawal = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/withdraw-wave$/.exec(path)?.[1];
+  if (rolloutWithdrawal && req.method === 'POST') {
+    if (principal.role !== 'operator') problem(403, 'Operator access is required');
+    if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
+    return json(res, 200, rollouts.withdraw(rolloutWithdrawal, principal, await body(req), req.headers['idempotency-key']));
   }
   const rolloutCompletion = /^\/api\/v1\/trust-rollouts\/([a-f0-9]{64})\/complete$/.exec(path)?.[1];
   if (rolloutCompletion && req.method === 'POST') {
@@ -663,10 +728,21 @@ async function handle(req, res) {
   if (workflowRoute) {
     const [, target, id, action] = workflowRoute;
     const topologyAction = (id === 'bind-ci' && !action) || action === 'confirm';
-    allow(principal, target, req.method === 'POST' && !topologyAction && principal.role !== 'collector' ? 'operator' : undefined);
-    if (req.method === 'GET' && !id) {
-      return json(res, 200, { target, discovery: discovery.status(target), ...trust.view(target) });
+    const routingPreflight = req.method === 'POST' && action === 'pilot-routing-preflight';
+    allow(principal, target, req.method === 'POST' && !topologyAction && !routingPreflight && principal.role !== 'collector' ? 'operator' : undefined);
+    if (routingPreflight) {
+      const scope = trust.scope(target);
+      const document = await body(req);
+      const approval = openPilotEnrollment(document, scope);
+      return json(res, 200, signPilotRoutingPreflight(document, approval, trust.workflow(target, id), {
+        config: setup.effective(target), writable: writable(), scope, coordinatorBuild: trust.coordinatorBuild,
+      }));
     }
+    if (req.method === 'GET' && !id) {
+      return json(res, 200, { target, discovery: discovery.status(target), notificationHealth: discovery.notificationHealth(target), ...trust.view(target) });
+    }
+    if (req.method === 'GET' && id === 'discovery-health' && !action) return json(res, 200, discovery.report(target));
+    if (req.method === 'GET' && id === 'notification-health' && !action) return json(res, 200, discovery.notificationReport(target));
     if (req.method === 'GET' && action === 'history') {
       const workflow = trust.workflow(target, id);
       return json(res, 200, trust.history(target, id, workflow.policy, url.searchParams.get('path')));
@@ -690,16 +766,26 @@ async function handle(req, res) {
       return json(res, 200, { open: incident.open, reconcileOnly, requests });
     }
     if (req.method === 'GET' && action === 'incident-export') return json(res, 200, trust.exportIncident(target, id, url.searchParams.get('id')));
+    if (req.method === 'GET' && action === 'incident-window') {
+      if (!writable()) problem(409, 'Reconcile the restored coordinator before exporting a complete incident window');
+      const carryIn = url.searchParams.get('includeCarryIn');
+      const checkpoints = url.searchParams.get('includeCheckpoints');
+      if (carryIn !== null && carryIn !== 'true') problem(400, 'Use includeCarryIn=true for incidents already open at the window start');
+      if (checkpoints !== null && checkpoints !== 'true') problem(400, 'Use includeCheckpoints=true for signed checkpoint digests');
+      return json(res, 200, trust.incidentWindow(target, id, url.searchParams.get('from'), url.searchParams.get('to'),
+        Date.now(), { includeCarryIn: carryIn === 'true', includeCheckpoints: checkpoints === 'true' }));
+    }
     if (req.method === 'GET' && action === 'health-export') return json(res, 200, trust.healthReport(target, id));
-    if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id));
+    if (req.method === 'GET' && action === 'federated-cache') return json(res, 200, trust.federatedCacheReport(target, id));
+    if (req.method === 'GET' && action === 'runtime-report') return json(res, 200, trust.runtimeReport(target, id, Date.now(),
+      { includeWindowReceipts: url.searchParams.get('includeWindowReceipts') === 'true' }));
     if (req.method === 'GET' && action === 'consumer-report') return json(res, 200, trust.consumerReport(target, id));
+    if (req.method === 'GET' && action === 'consumer-review') return json(res, 200, trust.currentConsumerEvidence(target, id));
     if (req.method === 'POST') {
       if (!writable()) problem(409, 'Restored coordinator is in reconcile-only mode');
       if (topologyAction && !setup.can(principal, target, 'topology')) problem(403, 'Topology editing access is required');
       if (id === 'discover' && !action) {
-        if (!setup.effective(target)) problem(409, 'Configure Dynatrace and ServiceNow for this target');
-        void discovery.refresh(target).catch(() => {});
-        return json(res, 202, discovery.status(target));
+        return json(res, 202, refreshDiscovery(target));
       }
       const input = await body(req);
       if (id === 'bind-ci' && !action) {
@@ -713,6 +799,7 @@ async function handle(req, res) {
       if (action === 'check') return json(res, 200, trust.observe(target, id, input));
       if (action === 'outcome') return json(res, 200, trust.observeOutcome(target, id, input));
       if (action === 'verifier') return json(res, 200, trust.observeDecision(target, id, input));
+      if (action === 'federated-cache') return json(res, 200, trust.observeFederatedCache(target, id, input));
       if (action === 'consumer') return json(res, 200, trust.observeConsumer(target, id, input));
       if (action === 'consumer-runtime') return json(res, 200, trust.observeConsumerRuntime(target, id, input));
       if (action === 'telemetry') return json(res, 200, trust.observeTelemetry(target, id, input));
@@ -764,10 +851,9 @@ async function handle(req, res) {
   }
   const [, , , type, id, action, excess] = path.split('/');
   if (type !== 'releases' || !releaseId.test(id ?? '') || excess !== undefined) problem(404, 'Unknown release endpoint');
-  const history = store.read(id);
+  const history = store.read(id, principal.targets);
   if (!history) problem(404, 'Unknown release');
   const { state } = history;
-  allow(principal, state.target);
   if (req.method === 'GET') {
     if (!action) return json(res, 200, { ...summary(state), timeline: history.timeline, proposal: {
       sourceCommit: state.proposal.sourceCommit, baselineGit: state.proposal.baselineGit, candidateGit: state.proposal.candidateGit,

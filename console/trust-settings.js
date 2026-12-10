@@ -36,6 +36,42 @@ function section(parent, title) {
   return block;
 }
 
+export function discoveryStatusSummary(discovery) {
+  const { coverage, refreshing, error, snapshotAt, failure } = discovery;
+  const descriptions = {
+    unconfigured: 'Dynatrace and ServiceNow are unconfigured.',
+    unknown: snapshotAt ? 'Saved topology has no verified freshness.' : 'Waiting for a successful discovery run.',
+    stale: 'Saved topology is stale.',
+    partial: 'Topology is available. Trace coverage is Unknown.',
+    current: 'Discovery is current.',
+  };
+  const stages = {
+    'dynatrace-authentication': 'Dynatrace authentication',
+    'dynatrace-topology': 'Dynatrace topology',
+    'dynatrace-traces': 'Dynatrace traces',
+    'dynatrace-synthetics': 'Dynatrace synthetic monitors',
+    'servicenow-authentication': 'ServiceNow authentication',
+    'servicenow-cmdb': 'ServiceNow CMDB',
+    'workflow-entry': 'Workflow entry mapping',
+    'workflow-refresh': 'Workflow refresh',
+  };
+  const reasons = {
+    'access-denied': 'access denied',
+    'rate-limited': 'rate limited',
+    unavailable: 'unavailable',
+    'request-rejected': 'request rejected',
+    'incomplete-result': 'returned incomplete data',
+    'invalid-data': 'could not validate the configuration or result',
+    unclassified: 'did not complete',
+  };
+  const issues = coverage?.reason === 'refresh-failed' ? (failure?.issues ?? [])
+    .filter(({ stage, reason }) => Object.hasOwn(stages, stage) && Object.hasOwn(reasons, reason))
+    .map(({ stage, reason }) => stages[stage] + ' ' + reasons[reason]) : [];
+  return [refreshing ? 'Refreshing Dynatrace and ServiceNow…' : null, descriptions[coverage?.status], error, ...issues,
+    snapshotAt && 'Last successful discovery ' + new Date(snapshotAt).toLocaleString(),
+    failure && 'Last failed attempt ' + new Date(failure.at).toLocaleString()].filter(Boolean).join(' · ');
+}
+
 function perform(form, title, handler, { pending = 'Saving…', success = 'Saved.' } = {}) {
   const button = node(form, 'button', title);
   button.type = 'submit';
@@ -60,10 +96,10 @@ function perform(form, title, handler, { pending = 'Saving…', success = 'Saved
 const authChoices = [['bearer', 'Bearer token'], ['oauth', 'OAuth client credentials']];
 const routeChoices = [['slack', 'Slack webhook'], ['teams', 'Microsoft Teams workflow'], ['webhook', 'Generic webhook']];
 const split = value => value.split(/[,\s]+/).filter(Boolean);
-const graphKinds = ['service', 'gateway', 'queue', 'workload', 'service-account', 'verifier', 'issuer', 'partner',
+const graphKinds = ['service', 'gateway', 'queue', 'workload', 'service-account', 'verifier', 'issuer', 'audience', 'partner',
   'trust-store', 'certificate', 'credential', 'bundle', 'artifact', 'algorithm'];
 const graphRelations = ['calls', 'publishes-to', 'reads-from', 'acts-as', 'delegates-to', 'authenticates-with', 'verifies-with',
-  'federates-with', 'trusts', 'issued-by', 'loads-from', 'contains', 'distributed-to', 'runs', 'uses-algorithm', 'alternative'];
+  'federates-with', 'accepts-audience', 'trusts', 'issued-by', 'loads-from', 'contains', 'distributed-to', 'runs', 'uses-algorithm', 'alternative'];
 const words = value => value.replaceAll('-', ' ');
 
 export function mountTrustSettings(request, downloadTrustRecord) {
@@ -108,6 +144,13 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     notice.setAttribute('role', 'status');
     const output = node(block, 'div');
     let latest = 0;
+    function notificationDownload(parent, notificationId) {
+      const form = node(parent, 'form', '', 'trust-form');
+      perform(form, 'Download signed notification evidence', async () => {
+        const evidence = await api('risk-advisories?' + new URLSearchParams({ notification: notificationId }));
+        downloadTrustRecord('risk-notification-' + notificationId.slice(0, 12), evidence);
+      }, { pending: 'Preparing evidence…', success: 'Evidence downloaded.' });
+    }
     async function load(offset = 0) {
       const version = ++latest;
       notice.textContent = 'Evaluating signed observations…';
@@ -141,15 +184,18 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           node(evidence, 'summary', 'Algorithm matches and coverage');
           for (const check of row.checks) {
             node(evidence, 'p', [check.from + ' → ' + check.to, check.location, words(check.purpose), check.algorithm,
-              check.parameter, words(check.state), check.detail].filter(Boolean).join(' · '), 'meta');
+              check.parameter, words(check.state), check.detail,
+              check.verifierReceiptStatus && 'Verifier receipt ' + words(check.verifierReceiptStatus)].filter(Boolean).join(' · '), 'meta');
           }
           for (const declaration of row.declarations) node(evidence, 'p', [declaration.from, words(declaration.purpose),
             declaration.algorithm, declaration.parameter, 'Declared dependency'].filter(Boolean).join(' · '), 'meta');
           if (row.notification) node(result, 'p', 'Owner notification · ' + row.notification, 'meta');
+          if (row.notificationEvidence) notificationDownload(result, row.notificationId);
           if (data.notify && row.canNotify && !row.notification) {
             const form = node(result, 'form', '', 'trust-form');
             perform(form, 'Notify responsible team', async () => {
-              await api('risk-advisories?operation=notify', { advisory: advisory.id, revision: report.revision, workflow: row.workflow });
+              await api('risk-advisories?operation=notify', { advisory: advisory.id, revision: report.revision, workflow: row.workflow,
+                notificationId: row.notificationId });
               await load(offset);
             });
           }
@@ -161,6 +207,18 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const button = node(pages, 'button', label, 'plain');
             button.type = 'button';
             button.addEventListener('click', () => void load(position));
+          }
+        }
+        if (report.priorNotifications?.length) {
+          const history = node(output, 'details', '', 'trust-draft');
+          history.open = report.total === 0;
+          node(history, 'summary', 'Earlier notifications');
+          const items = node(history, 'ul', '', 'trust-paths');
+          for (const row of report.priorNotifications) {
+            const item = node(items, 'li', '', 'trust-path');
+            node(item, 'h3', row.name ?? row.workflow);
+            node(item, 'p', [row.notification, row.holdReason && words(row.holdReason), row.at].filter(Boolean).join(' · '), 'meta');
+            if (row.notificationEvidence) notificationDownload(item, row.notificationId);
           }
         }
       } catch (error) {
@@ -182,15 +240,16 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       ' SSH host checks verified · ' + coverage.sshUserVerified + ' user certificates accepted', 'meta');
     if (coverage.verifierRequired) node(block, 'p',
       `${coverage.verifierObserved} of ${coverage.verifierRequired} required verifier decisions have current signed evidence`, 'meta');
-    for (const { workflow, from, to, vantage, transport, verifiers, ssh, peerEvidence = [], bundles = [] } of rows) {
+    for (const { workflow, from, to, vantage, probeReceipt, transport, verifiers, ssh, peerEvidence = [], bundles = [] } of rows) {
       const path = node(paths, 'li', '', 'trust-path');
       node(path, 'strong', [workflow, from + ' → ' + to, vantage].filter(Boolean).join(' · '));
+      if (probeReceipt?.timing === 'unknown') node(path, 'p', 'Probe receipt time is Unknown.', 'meta');
       if (ssh) {
         node(path, 'p', (ssh.hostAuthority ? 'SSH host certificate' : 'SSH host key') + ' · ' + words(ssh.hostTrust) +
           ' · User certificate · ' + words(ssh.userTrust), 'meta');
         if (ssh.hostKey) node(path, 'p', 'Pinned key · ' + ssh.hostKey.algorithm + ' · ' + ssh.hostKey.bits + ' bits', 'meta');
       } else if (!transport) {
-        node(path, 'p', 'Current TLS client probe metadata is unavailable.', 'meta');
+        if (probeReceipt?.timing !== 'unknown') node(path, 'p', 'Current TLS client probe metadata is unavailable.', 'meta');
       } else {
         node(path, 'p', [transport.protocol, transport.cipher, transport.keyExchange ? 'Key establishment · ' + transport.keyExchange :
           'Key establishment unverified'].filter(Boolean).join(' · '), 'meta');
@@ -251,10 +310,12 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     }
     const form = node(block, 'form', '', 'trust-form');
     const workflow = field(form, 'Workflow', { choices: workflows.map(item => [item.id, item.name]), value: workflows[0].id });
-    const purposes = [['tls-key-establishment', 'TLS key establishment'], ['tls-certificate-signature', 'TLS certificate signature'],
+    const purposes = [['tls-key-establishment', 'TLS key establishment'], ['ssh-key-establishment', 'SSH key establishment'],
+      ['tls-certificate-signature', 'TLS certificate signature'],
       ['tls-server-public-key', 'TLS server public key'], ['delegated-credential', 'Delegated credential'],
       ['webhook-credential', 'Signed webhook credential'], ['federation-credential', 'Federation credential'],
-      ['artifact-verifier-credential', 'Artifact verifier credential']];
+      ['federation-token-signature', 'Federated token signature'], ['artifact-verifier-credential', 'Artifact verifier credential'],
+      ['artifact-signature', 'Artifact signature algorithm'], ['webhook-signature', 'Webhook signature algorithm']];
     const purpose = field(form, 'Cryptographic purpose', { choices: purposes, value: purposes[0][0] });
     const lane = field(form, 'Probe lane', { choices: [['live', 'Live monitoring'], ['rehearsal', 'Rehearsal']], value: 'live' });
     const policy = field(form, 'Rehearsal policy SHA-256', { optional: true });
@@ -269,16 +330,17 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     hours.min = '1';
     hours.max = '168';
     const selectionFields = ['Legacy', 'Successor', 'Hybrid'].map(label => [label.toLowerCase(), field(form, label + ' selections', { optional: true })]);
-    const receipts = field(form, 'Include signed TLS probe receipts', { type: 'checkbox' });
+    const receipts = field(form, 'Include signed receipts', { type: 'checkbox' });
     const hint = node(form, 'p', '', 'meta');
     const updatePurpose = () => {
       const credentialPurpose = purpose.value.endsWith('-credential');
-      receipts.closest('label').style.display = credentialPurpose ? 'none' : '';
-      receipts.disabled = credentialPurpose;
-      if (credentialPurpose) receipts.checked = false;
       hint.textContent = credentialPurpose ? 'Enter comma-separated credential SHA-256 digests.' :
-        purpose.value === 'tls-server-public-key' ? 'Enter comma-separated algorithm and key sizes or curves, such as rsa:2048.' :
+        purpose.value === 'federation-token-signature' ? 'Enter comma-separated token signing algorithms, such as RS256 or ES256.' :
+        purpose.value === 'artifact-signature' ? 'Enter comma-separated artifact signing algorithms, such as Ed25519.' :
+        purpose.value === 'webhook-signature' ? 'Enter comma-separated webhook signing algorithms, such as Ed25519.' :
+          purpose.value === 'tls-server-public-key' ? 'Enter comma-separated algorithm and key sizes or curves, such as rsa:2048.' :
           purpose.value === 'tls-certificate-signature' ? 'Enter comma-separated certificate signature OIDs.' :
+          purpose.value === 'ssh-key-establishment' ? 'Enter comma-separated SSH key exchange names, such as curve25519-sha256.' :
             'Enter comma-separated TLS group names, such as X25519.';
     };
     purpose.addEventListener('change', updatePurpose);
@@ -295,7 +357,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const request = { workflow: workflow.value, purpose: purpose.value, lane: lane.value,
         policy: lane.value === 'rehearsal' ? policy.value.trim() : null, from: new Date(Date.now() - hours.valueAsNumber * 3600000).toISOString(),
         to: null, selections: Object.fromEntries(selectionFields.map(([key, input]) => [key, split(input.value)])),
-        ...(receipts.checked && !receipts.disabled && { includeReceipts: true }) };
+        ...(receipts.checked && { includeReceipts: true }) };
       controls.forEach(input => { input.disabled = true; });
       output.replaceChildren();
       message.textContent = 'Measuring transition…';
@@ -307,9 +369,22 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         title.focus();
         const selections = counts => ['legacy', 'successor', 'hybrid', 'other', 'unknown'].map(key => counts[key] + ' ' + key).join(' · ');
         const results = counts => ['succeeded', 'failed', 'inconclusive'].map(key => counts[key] + ' ' + key).join(' · ');
-        node(output, 'p', report.totals.attempts + (report.totals.attempts === 1 ? ' attempt · ' : ' attempts · ') + selections(report.totals), 'meta');
-        node(output, 'p', results(report.totals), 'meta');
-        const list = node(output, 'ul', '', 'trust-paths');
+        const verifierResults = (parent, outcomes) => {
+          const counts = Object.entries(outcomes ?? {});
+          if (counts.length) node(parent, 'p', 'Verifier outcomes · ' +
+            counts.sort(([left], [right]) => left.localeCompare(right)).map(([reason, count]) => count + ' ' + words(reason)).join(' · '), 'meta');
+        };
+        if (report.excludedSshPaths?.length) {
+          const count = report.excludedSshPaths.length;
+          node(output, 'p', count === 1 ? '1 enrolled SSH path is outside TLS transition coverage.' :
+            count + ' enrolled SSH paths are outside TLS transition coverage.', 'meta');
+        }
+        if (report.cohorts.length) {
+          node(output, 'p', report.totals.attempts + (report.totals.attempts === 1 ? ' attempt · ' : ' attempts · ') + selections(report.totals), 'meta');
+          node(output, 'p', results(report.totals), 'meta');
+          verifierResults(output, report.verifierOutcomes);
+        } else node(output, 'p', 'TLS transition readiness does not apply to this workflow.', 'meta');
+        const list = report.cohorts.length ? node(output, 'ul', '', 'trust-paths') : null;
         for (const cohort of report.cohorts) {
           const item = node(list, 'li', '', 'trust-path');
           node(item, 'strong', [cohort.from + ' → ' + cohort.to, cohort.vantage].filter(Boolean).join(' · '));
@@ -317,7 +392,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             cohort.available + (cohort.available === 1 ? ' attempt' : ' attempts');
           const freshness = cohort.freshness === 'no-observations' ? 'No observations' : 'Latest probe ' + cohort.freshness;
           node(item, 'p', freshness + ' · ' + captured, 'meta');
+          if (cohort.probeReceiptTimeUnknown) node(item, 'p', cohort.probeReceiptTimeUnknown +
+            (cohort.probeReceiptTimeUnknown === 1 ? ' probe has an unknown receipt time' : ' probes have unknown receipt times'), 'meta');
           node(item, 'p', selections(cohort.counts) + ' · ' + results(cohort.counts), 'meta');
+          verifierResults(item, cohort.verifierOutcomes);
         }
         const download = node(output, 'button', 'Download signed transition report', 'plain');
         download.type = 'button';
@@ -437,6 +515,309 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
   function renderGraph(parent, { workflows }, selected, current) {
     const block = section(parent, 'Directed trust graph');
+    const label = item => item.name + ' · ' + words(item.kind) +
+      (['certificate', 'credential', 'artifact', 'bundle', 'issuer', 'audience'].includes(item.kind) ? ' · ' + item.ref.slice(0, 12) + '…' : '');
+
+    function displayReport(output, report, graph) {
+      const results = report.workflows ?? [report];
+      const selectedSubject = report.subject ?? results[0].subject;
+      if (selectedSubject.kind !== 'service') node(output, 'code', selectedSubject.ref, 'trust-fingerprint');
+      const heading = node(output, 'h3', (report.workflows || report.direction === 'consumers') ? 'Affected consumers' : 'Workflow dependencies');
+      heading.tabIndex = -1;
+      heading.focus();
+      if (report.scanned !== undefined) {
+        const reached = results.filter(item => item.rootAffected).length;
+        node(output, 'p', report.scanned + (report.scanned === 1 ? ' workflow searched · ' : ' workflows searched · ') +
+          reached + (reached === 1 ? ' workflow entry reached' : ' workflow entries reached'), 'meta');
+      }
+      if (!results.length) {
+        const material = { certificate: 'certificate', issuer: 'issuer', audience: 'audience', credential: 'key', algorithm: 'algorithm',
+          workload: 'agent', 'service-account': 'principal', policy: 'policy', 'consumer-digest': 'trust material' };
+        const name = selectedSubject.purpose === 'installed-artifact-signer' ? 'artifact signing key' : material[selectedSubject.kind];
+        node(output, 'p', 'No workflows matched this ' + name + ' in the search.');
+      }
+      if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
+      for (const item of results) {
+        const group = report.workflows ? node(output, 'details', '', 'trust-draft') : output;
+        if (report.workflows) node(group, 'summary', item.name + ' · ' + item.matches.length +
+          (item.matches.length === 1 ? ' relationship' : ' relationships'));
+        const members = item.nodes ? new Map(item.nodes.map(record => [record.id, record])) : new Map(graph.nodes.map(record => [record.id, record]));
+        const links = item.edges ? new Map(item.edges.map(record => [record.id, record])) : new Map(graph.edges.map(record => [record.id, record]));
+        if (item.rootAffected) node(group, 'p', 'Reaches the workflow entry.', 'meta');
+        if (!item.matches.length) node(group, 'p', 'No dependency paths found in this direction.');
+        for (const match of item.matches) {
+          const detail = node(group, 'details', '', 'trust-draft');
+          node(detail, 'summary', label(match.node) + ' · ' + words(match.confidence));
+          node(detail, 'p', (match.ownerSource === 'node' ? 'Support group · ' : 'Workflow support group · ') + match.owner.name, 'meta');
+          const chain = node(detail, 'ol', '', 'trust-paths');
+          const route = item.direction === 'consumers' ? [...match.route].reverse() : match.route;
+          for (const id of route) {
+            const edge = links.get(id);
+            const link = node(chain, 'li', '', 'trust-path');
+            node(link, 'strong', members.get(edge.from).name + ' → ' + members.get(edge.to).name);
+            node(link, 'p', words(edge.relation), 'meta');
+            const evidence = node(link, 'ul', '', 'trust-paths');
+            const stages = { consumer: 'Loaded', 'consumer-exercised': 'Exercised', 'consumer-digest-declaration': 'Declared',
+              'consumer-declaration': 'Declared' };
+            for (const provenance of edge.sources) node(evidence, 'li', [provenance.name, stages[provenance.kind], words(provenance.status),
+              provenance.at && new Date(provenance.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+          }
+        }
+        if (item.alternatives.length) {
+          const alternatives = node(group, 'details', '', 'trust-draft');
+          node(alternatives, 'summary', 'Observed alternatives · ' + item.alternatives.length);
+          for (const item of item.alternatives) node(alternatives, 'p', item.consumer.name + ' → ' + item.alternative.name, 'meta');
+        }
+        if (report.workflows && item.gaps.length) {
+          const gaps = node(group, 'details', '', 'trust-draft');
+          node(gaps, 'summary', 'Coverage gaps · ' + item.gaps.length);
+          for (const gap of item.gaps) node(gaps, 'p', [members.get(gap.node)?.name, gap.source, gap.reason].filter(Boolean).join(' · '), 'meta');
+        }
+      }
+      if (report.policyEvaluations?.length) {
+        node(output, 'h4', 'Live policy evidence');
+        for (const review of report.policyEvaluations) {
+          node(output, 'p', review.name + ' · ' + words(review.status) + ' · ' + review.evaluatedPairs + ' of ' +
+            review.requiredPairs + ' observers evaluated · ' + review.coveredPairs + ' with complete workflow evidence', 'meta');
+        }
+      }
+      if (report.coverageWorkflows?.length) {
+        const hasConsumerGaps = report.coverageWorkflows.some(item => item.gaps.some(gap => gap.consumer));
+        const certificateRoles = { 'trust-anchor': 'TLS trust anchor', 'tls-server-certificate': 'TLS server certificate',
+          'mtls-peer': 'mTLS client or issuer' };
+        const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'federated-audience': 'Unknown audience coverage',
+          'token-signature': 'Unknown token signature coverage', 'artifact-signature': 'Unknown artifact signature coverage',
+          'tls-server-key': 'Unknown HTTPS server key coverage',
+          ssh: 'Unknown SSH coverage', 'delegated-identity': 'Unknown delegated identity coverage',
+          'monitoring-policy': 'Unknown policy coverage', 'consumer-material': 'Unknown trust-store coverage',
+          'federated-credential': 'Unknown federated key coverage', 'installed-artifact-signer': 'Unknown installed artifact coverage',
+          'webhook-signer': 'Unknown webhook signing coverage', 'webhook-signature': 'Unknown webhook signature algorithm coverage' };
+        const coverageTitle = (report.artifactRuntimeSigners?.length ? 'Unknown artifact signing coverage' : coverageTitles[report.coverageProtocol]) ??
+          (report.subject?.kind === 'certificate' ? 'Unknown certificate coverage' : null);
+        node(output, 'h4', coverageTitle ?? (hasConsumerGaps ? 'Unknown trust coverage' : 'Unknown TLS coverage'));
+        for (const item of report.coverageWorkflows) {
+          const group = node(output, 'details', '', 'trust-draft');
+          node(group, 'summary', item.name);
+          if (item.owner?.name) node(group, 'p', 'Workflow support group · ' + item.owner.name, 'meta');
+          const list = node(group, 'ul', '', 'trust-paths');
+          for (const gap of item.gaps) {
+            const name = item.nodes.find(candidate => candidate.id === gap.node)?.name ?? (gap.path ? 'Path ' + gap.path.slice(0, 12) : item.name);
+            const row = node(list, 'li', '', 'trust-path');
+            const location = report.coverageProtocol === 'installed-artifact-signer' && gap.source !== 'Artifact runtime verifier' ?
+              'Deployment observer' : 'Default observer';
+            node(row, 'strong', name + ' · ' + (gap.vantage ?? location));
+            const ownerLabel = gap.ownerSource === 'workflow-fallback' ? 'Workflow support group ' : 'Support group ';
+            node(row, 'p', [certificateRoles[gap.certificateRole], gap.source, gap.reason, gap.owner?.name && ownerLabel + gap.owner.name]
+              .filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      if (report.federatedCredentials?.length) {
+        node(output, 'h4', 'Federated signing key evidence');
+        for (const workflow of report.federatedCredentials) {
+          const details = node(output, 'details', '', 'trust-draft');
+          node(details, 'summary', workflow.name);
+          const list = node(details, 'ul', '', 'trust-paths');
+          for (const binding of workflow.bindings) {
+            const row = node(list, 'li', '', 'trust-path');
+            node(row, 'strong', [binding.verifier, binding.vantage ?? 'Default observer', binding.owner?.name].filter(Boolean).join(' · '));
+            node(row, 'p', ['Cache ' + words(binding.cache), 'Accepted use ' + words(binding.accepted),
+              binding.retirement && 'Retirement check ' + words(binding.retirement),
+              binding.businessOutcome && 'Application outcome ' + words(binding.businessOutcome)].filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      if (report.artifactRuntimeSigners?.length) {
+        node(output, 'h4', 'Runtime artifact signing evidence');
+        for (const workflow of report.artifactRuntimeSigners) {
+          const details = node(output, 'details', '', 'trust-draft');
+          node(details, 'summary', workflow.name);
+          const list = node(details, 'ul', '', 'trust-paths');
+          for (const binding of workflow.bindings) {
+            const row = node(list, 'li', '', 'trust-path');
+            node(row, 'strong', [binding.verifier, binding.vantage ?? 'Default observer', binding.owner?.name].filter(Boolean).join(' · '));
+            node(row, 'p', ['Accepted use ' + words(binding.accepted), binding.attempt && 'Verifier decision ' + words(binding.attempt.status),
+              binding.applicationOutcome && 'Application outcome ' + words(binding.applicationOutcome.status),
+              binding.retirement && 'Retirement check ' + words(binding.retirement)].filter(Boolean).join(' · '), 'meta');
+            if (binding.artifactSha256) node(row, 'code', binding.artifactSha256, 'trust-fingerprint');
+          }
+        }
+      }
+      if (report.webhookSigners?.length) {
+        node(output, 'h4', 'Webhook signing evidence');
+        for (const workflow of report.webhookSigners) {
+          const details = node(output, 'details', '', 'trust-draft');
+          node(details, 'summary', workflow.name);
+          const list = node(details, 'ul', '', 'trust-paths');
+          for (const binding of workflow.bindings) {
+            const row = node(list, 'li', '', 'trust-path');
+            node(row, 'strong', [binding.verifier, binding.vantage ?? 'Default observer', binding.owner?.name].filter(Boolean).join(' · '));
+            node(row, 'p', ['Accepted use ' + words(binding.accepted), binding.attempt && 'Verifier decision ' + words(binding.attempt.status),
+              binding.retirement && 'Retirement check ' + words(binding.retirement),
+              binding.applicationOutcome && 'Application outcome ' + words(binding.applicationOutcome.status)].filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      if (report.retirementControls?.length && !report.webhookSigners) {
+        node(output, 'h4', 'Retired credential checks');
+        const statuses = { rejected: 'Rejection verified', 'still-accepted': 'Still accepted', unknown: 'Unknown' };
+        for (const group of report.retirementControls) {
+          const details = node(output, 'details', '', 'trust-draft');
+          node(details, 'summary', group.name);
+          const list = node(details, 'ul', '', 'trust-paths');
+          for (const check of group.checks) {
+            const row = node(list, 'li', '', 'trust-path');
+            node(row, 'strong', check.service + ' · ' + (check.vantage ?? 'Default observer') + ' · ' + statuses[check.status]);
+            node(row, 'p', [check.verifier, check.owner?.name, check.at && new Date(check.at).toLocaleString()]
+              .filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      if (report.federation?.length) {
+        node(output, 'h4', 'Issuer and audience bindings');
+        for (const group of report.federation) {
+          const details = node(output, 'details', '', 'trust-draft');
+          node(details, 'summary', group.name);
+          const list = node(details, 'ul', '', 'trust-paths');
+          for (const binding of group.bindings) {
+            const row = node(list, 'li', '', 'trust-path');
+            node(row, 'strong', binding.verifier + ' · ' + (binding.vantage ?? 'Default observer') +
+              (binding.status === 'verified' ? ' · Verified' : ' · Unknown'));
+            node(row, 'p', binding.servicePath.from + ' → ' + binding.servicePath.to, 'meta');
+            const issuer = binding.issuerSha256 ?? binding.enrolledIssuerSha256;
+            const audience = binding.audienceSha256 ?? binding.enrolledAudienceSha256;
+            const enrolled = binding.status === 'unknown';
+            node(row, 'p', [issuer && (enrolled ? 'Enrolled issuer ' : 'Issuer ') + issuer.slice(0, 12),
+              audience && (enrolled ? 'Enrolled audience ' : 'Audience ') + audience.slice(0, 12), binding.owner?.name]
+              .filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      if (report.delegation?.length) {
+        node(output, 'h4', 'Agent and principal bindings');
+        for (const group of report.delegation) {
+          const details = node(output, 'details', '', 'trust-draft');
+          node(details, 'summary', group.name);
+          const list = node(details, 'ul', '', 'trust-paths');
+          for (const binding of group.bindings) {
+            const row = node(list, 'li', '', 'trust-path');
+            const verified = binding.status === 'verified';
+            node(row, 'strong', binding.verifier + ' · ' + (binding.vantage ?? 'Default observer') + (verified ? ' · Verified' : ' · Unknown'));
+            node(row, 'p', binding.servicePath.from + ' → ' + binding.servicePath.to, 'meta');
+            const agent = verified ? binding.actorSha256 : binding.enrolledActorSha256;
+            const principal = verified ? binding.principalSha256 : binding.enrolledPrincipalSha256;
+            node(row, 'p', [agent && (verified ? 'Agent ' : 'Enrolled agent ') + agent.slice(0, 12),
+              principal && (verified ? 'Principal ' : 'Enrolled principal ') + principal.slice(0, 12), binding.owner?.name]
+              .filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      const download = node(output, 'button', 'Download signed graph report', 'plain');
+      download.type = 'button';
+      download.addEventListener('click', () => downloadTrustRecord('trust-graph-' + report.revision.slice(0, 12), report.evidence));
+    }
+
+    function targetLookup(title, button, pending, setup) {
+      const lookup = node(block, 'details', '', 'trust-draft');
+      node(lookup, 'summary', title);
+      const form = node(lookup, 'form', '', 'trust-form');
+      const queryInput = setup(form);
+      const output = node(lookup, 'div');
+      let requestVersion = 0;
+      form.addEventListener('input', () => {
+        requestVersion++;
+        output.replaceChildren();
+      });
+      perform(form, button, async () => {
+        const request = ++requestVersion;
+        output.replaceChildren();
+        const input = await queryInput();
+        if (request !== requestVersion || current !== generation) return;
+        const report = await api('graph-impact', { action: 'revoke', ...input, scope: 'target', direction: 'consumers' });
+        if (request === requestVersion && current === generation) displayReport(output, report);
+      }, { pending, success: '' });
+    }
+
+    function fingerprintSearch({ title, label, hint, parameter, material, action }) {
+      targetLookup(title, 'Trace ' + material + ' consumers', 'Tracing ' + material + ' consumers…', form => {
+        const fingerprint = field(form, label, { hint });
+        fingerprint.spellcheck = false;
+        fingerprint.autocomplete = 'off';
+        return () => {
+          const digest = fingerprint.value.trim().toLowerCase();
+          if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Enter a 64-character hexadecimal ' + label.toLowerCase() + '.');
+          return { [parameter]: digest, ...(action && { action }) };
+        };
+      });
+    }
+
+    fingerprintSearch({ title: 'Find an HTTPS server key', label: 'Public key fingerprint', parameter: 'tlsServerKeySha256',
+      hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.', material: 'key' });
+    fingerprintSearch({ title: 'Find an X.509 certificate', label: 'Certificate fingerprint', parameter: 'certificateSha256',
+      hint: 'Enter the 64-character SHA-256 fingerprint of the certificate.', material: 'certificate' });
+    fingerprintSearch({ title: 'Find a workflow policy', label: 'Policy digest', parameter: 'policySha256',
+      hint: 'Enter the 64-character SHA-256 digest of the monitoring policy.', material: 'policy', action: 'change-policy' });
+    fingerprintSearch({ title: 'Find a trust-store digest', label: 'Trust-store digest', parameter: 'consumerDigestSha256',
+      hint: 'Enter the 64-character SHA-256 digest of a CA bundle or public-key pin.', material: 'trust material' });
+    fingerprintSearch({ title: 'Find a federated signing key', label: 'Federated key thumbprint', parameter: 'federatedCredentialSha256',
+      hint: 'Enter the 64-character hexadecimal JWK thumbprint.', material: 'key' });
+    fingerprintSearch({ title: 'Find a webhook signing key', label: 'Webhook signing key fingerprint', parameter: 'webhookSignerSha256',
+      hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.', material: 'webhook signer' });
+    fingerprintSearch({ title: 'Find an artifact signing key', label: 'Artifact signing key fingerprint', parameter: 'artifactSignerSha256',
+      hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.', material: 'artifact signer' });
+    targetLookup('Find a federated issuer or audience', 'Trace verifier consumers', 'Tracing verifier consumers…', form => {
+      const format = field(form, 'Search by', { choices: [
+        ['issuer-url', 'Issuer URL'], ['issuer-digest', 'Issuer SHA-256'], ['audience-value', 'Token audience'], ['audience-digest', 'Audience SHA-256'],
+      ], value: 'issuer-url' });
+      const value = field(form, 'Issuer or audience value', { hint: 'Use the exact claim, including case and any trailing slash, or its stored SHA-256 digest.' });
+      value.spellcheck = false;
+      value.autocomplete = 'off';
+      return async () => {
+        const issuer = format.value.startsWith('issuer');
+        const parameter = issuer ? 'issuerSha256' : 'audienceSha256';
+        if (format.value.endsWith('digest')) {
+          const digest = value.value.trim().toLowerCase();
+          if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Enter a 64-character hexadecimal digest.');
+          return { [parameter]: digest };
+        }
+        const claim = issuer ? value.value.trim() : value.value;
+        if (claim.length > 512) throw new Error('Enter a claim of at most 512 characters or search by digest.');
+        if (issuer) {
+          const url = URL.canParse(claim) ? new URL(claim) : null;
+          if (!url || !/^https:\/\//i.test(claim) || url.username || url.password || /[?#\s]/u.test(claim)) {
+            throw new Error('Enter the exact HTTPS issuer URL without credentials, a query, or a fragment.');
+          }
+        }
+        if (!crypto.subtle) throw new Error('Open the console over HTTPS or loopback, or search by digest.');
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(claim)));
+        return { [parameter]: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') };
+      };
+    });
+    targetLookup('Find a cryptographic algorithm', 'Trace algorithm consumers', 'Tracing algorithm consumers…', form => {
+      const purpose = field(form, 'Algorithm purpose', { choices: [
+        ['key-establishment', 'TLS key establishment'], ['certificate-signature', 'TLS certificate signature'],
+        ['server-public-key', 'TLS server public key'], ['cipher-suite', 'TLS cipher suite'],
+        ['ssh-key-establishment', 'SSH key exchange'], ['token-signature', 'Token signing algorithm'],
+        ['artifact-signature', 'Artifact signing algorithm'], ['webhook-signature', 'Webhook signing algorithm'],
+      ], value: 'key-establishment' });
+      const value = field(form, 'Algorithm', { hint: 'Enter the observed name or identifier, such as X25519MLKEM768, a certificate signature OID, or rsa:2048.' });
+      value.spellcheck = false;
+      value.autocomplete = 'off';
+      return () => ({ algorithmRef: purpose.value + ':' + value.value.trim(), action: 'change-policy' });
+    });
+    targetLookup('Find a delegated identity', 'Trace identity consumers', 'Tracing identity consumers…', form => {
+      const role = field(form, 'Identity role', { choices: [
+        ['actorSha256', 'Acting agent'], ['principalSha256', 'Represented principal'],
+      ], value: 'actorSha256' });
+      const fingerprint = field(form, 'Identity digest', { hint: 'Enter the SHA-256 digest recorded by the enrolled verifier for this role.' });
+      fingerprint.spellcheck = false;
+      fingerprint.autocomplete = 'off';
+      return () => {
+        const digest = fingerprint.value.trim().toLowerCase();
+        if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Enter a 64-character hexadecimal identity digest.');
+        return { [role.value]: digest };
+      };
+    });
     if (!workflows.length) {
       node(block, 'p', 'Confirm a workflow to trace its trust relationships.');
       return;
@@ -451,9 +832,6 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
     function show(graph, route, version) {
       const nodes = new Map(graph.nodes.map(item => [item.id, item]));
-      const edges = new Map(graph.edges.map(item => [item.id, item]));
-      const label = item => item.name + ' · ' + words(item.kind) +
-        (['certificate', 'credential', 'artifact', 'bundle'].includes(item.kind) ? ' · ' + item.ref.slice(0, 12) + '…' : '');
       node(content, 'p', graph.edges.length + ' relationships · ' + graph.gaps.length + ' coverage gaps' +
         (graph.truncated ? ' · Graph exceeds the relationship limit' : ''), 'meta');
       const form = node(content, 'form', '', 'trust-form');
@@ -473,54 +851,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const report = await api(route.replace('graph?', 'graph-impact?'), { revision: graph.revision,
           subject: subject.value, direction: direction.value, action: action.value, scope: searchScope.disabled ? 'workflow' : searchScope.value });
         if (version !== requestVersion || request !== runVersion || current !== generation) return;
-        const results = report.workflows ?? [report];
-        const selectedSubject = results[0].subject;
-        if (selectedSubject.kind !== 'service') node(output, 'code', selectedSubject.ref, 'trust-fingerprint');
-        const heading = node(output, 'h3', results[0].direction === 'consumers' ? 'Affected consumers' : 'Workflow dependencies');
-        heading.tabIndex = -1;
-        heading.focus();
-        if (report.scanned) node(output, 'p', report.scanned + (report.scanned === 1 ? ' workflow searched · ' : ' workflows searched · ') +
-          results.filter(item => item.rootAffected).length + ' workflow entries reached', 'meta');
-        if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
-        for (const item of results) {
-          const group = report.workflows ? node(output, 'details', '', 'trust-draft') : output;
-          if (report.workflows) node(group, 'summary', item.name + ' · ' + item.matches.length + ' relationships');
-          const members = item.nodes ? new Map(item.nodes.map(record => [record.id, record])) : nodes;
-          const links = item.edges ? new Map(item.edges.map(record => [record.id, record])) : edges;
-          if (item.rootAffected) node(group, 'p', 'Reaches the workflow entry.', 'meta');
-          if (!item.matches.length) node(group, 'p', 'No dependency paths found in this direction.');
-          for (const match of item.matches) {
-            const detail = node(group, 'details', '', 'trust-draft');
-            node(detail, 'summary', label(match.node) + ' · ' + words(match.confidence));
-            node(detail, 'p', (match.ownerSource === 'node' ? 'Support group · ' : 'Workflow support group · ') + match.owner.name, 'meta');
-            const chain = node(detail, 'ol', '', 'trust-paths');
-            const route = item.direction === 'consumers' ? [...match.route].reverse() : match.route;
-            for (const id of route) {
-              const edge = links.get(id);
-              const link = node(chain, 'li', '', 'trust-path');
-              node(link, 'strong', members.get(edge.from).name + ' → ' + members.get(edge.to).name);
-              node(link, 'p', words(edge.relation), 'meta');
-              const evidence = node(link, 'ul', '', 'trust-paths');
-              for (const provenance of edge.sources) node(evidence, 'li', [provenance.name, words(provenance.status),
-                provenance.at && new Date(provenance.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
-            }
-          }
-          if (item.alternatives.length) {
-            const alternatives = node(group, 'details', '', 'trust-draft');
-            node(alternatives, 'summary', 'Observed alternatives · ' + item.alternatives.length);
-            for (const item of item.alternatives) node(alternatives, 'p', item.consumer.name + ' → ' + item.alternative.name, 'meta');
-          }
-          if (report.workflows && item.gaps.length) {
-            const gaps = node(group, 'details', '', 'trust-draft');
-            node(gaps, 'summary', 'Coverage gaps · ' + item.gaps.length);
-            for (const gap of item.gaps) node(gaps, 'p', [members.get(gap.node)?.name, gap.source, gap.reason].filter(Boolean).join(' · '), 'meta');
-          }
-        }
-        const download = node(output, 'button', 'Download signed graph report', 'plain');
-        download.type = 'button';
-        download.addEventListener('click', () => downloadTrustRecord('trust-graph-' + graph.revision.slice(0, 12), report.evidence));
+        displayReport(output, report, graph);
       }, { pending: 'Tracing relationships…', success: '' });
-      form.addEventListener('change', () => { runVersion++; output.replaceChildren(); });
+      const clearResults = () => { runVersion++; output.replaceChildren(); };
+      form.addEventListener('change', clearResults);
       if (graph.gaps.length) {
         const gaps = node(content, 'details', '', 'trust-draft');
         node(gaps, 'summary', 'Coverage gaps · ' + graph.gaps.length);
@@ -626,14 +960,21 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const { entry = {}, dynatrace = {}, serviceNow = {} } = config;
     const discovery = view.discovery;
     const info = section(parent, 'Discovery status');
-    const description = discovery.refreshing ? 'Discovery is running.' : discovery.error ??
-      (discovery.lastAttempt ? 'Last checked ' + new Date(discovery.lastAttempt).toLocaleString() :
-        'Save a connection to start discovery.');
-    node(info, 'p', description, 'meta');
-    if (discovery.configured) perform(node(info, 'form', '', 'trust-form'), 'Discover now', async () => {
+    const status = node(info, 'p', discoveryStatusSummary(discovery), 'meta');
+    status.dataset.discoveryStatus = '';
+    status.setAttribute('role', 'status');
+    if (discovery.configured && !discovery.credentialsUnavailable) perform(node(info, 'form', '', 'trust-form'), 'Discover now', async () => {
       await api('discover', {});
       void refreshDiscovery();
     });
+    if (view.source === 'console') {
+      perform(node(info, 'form', '', 'trust-form'), 'Download signed integration history', async () => {
+        const target = select.value;
+        const evidence = await api('integration-history');
+        if (select.value === target) downloadTrustRecord(target + '-integration-history', evidence);
+      }, { pending: 'Preparing history…', success: 'History downloaded.' });
+    }
+    if (view.credentialsUnavailable) return;
     if (!view.storageReady) {
       node(parent, 'p', 'Set the integration storage key on this coordinator to save connection credentials here.');
       return;
@@ -703,6 +1044,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     const deliveries = section(form, 'Incident destinations');
     const incidentOrigin = field(deliveries, 'Incident console origin', { type: 'url', value: config.incidentOrigin ?? '',
       optional: true, hint: 'Use the allowlisted HTTPS address of this console to add a link to incident alerts.' });
+    const backupHint = node(deliveries, 'p', 'One backup can receive failed alerts for this target and follow those incidents through recovery.', 'meta');
+    backupHint.id = 'trust-incident-backup-hint';
     const destinationList = node(deliveries, 'div', '', 'trust-notification-list');
     const rows = [];
     const add = node(deliveries, 'button', 'Add destination', 'plain');
@@ -713,13 +1056,23 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const panel = node(destinationList, 'fieldset', '', 'trust-notification');
       node(panel, 'legend', 'Destination');
       const type = field(panel, 'Delivery type', { choices: routeChoices, value: current.type ?? 'slack' });
+      const backup = field(panel, 'Use as incident backup', { type: 'checkbox', value: current.backup });
+      backup.setAttribute('aria-describedby', backupHint.id);
       const group = field(panel, 'ServiceNow support group sys ID', { value: current.group ?? '', optional: true,
         hint: 'Leave blank to receive incidents for all support groups on this target.' });
+      const showScope = () => { group.closest('label').hidden = backup.checked; };
+      backup.addEventListener('change', showScope);
+      showScope();
       const url = field(panel, 'Webhook URL', { type: 'password', optional: true,
         hint: view.credentials.includes('route:' + id) ? 'Stored. Leave blank to keep it.' : 'Use the URL supplied by the destination.' });
+      const receiptSigner = field(panel, 'Receiver signing key ID', { value: current.receiptSigner ?? '', optional: true,
+        hint: 'Use an enrolled evidence key ID to require signed incident receipts from this webhook.' });
+      const showReceiptSigner = () => { receiptSigner.closest('label').hidden = type.value !== 'webhook'; };
+      type.addEventListener('change', showReceiptSigner);
+      showReceiptSigner();
       const remove = node(panel, 'button', 'Remove destination', 'plain');
       remove.type = 'button';
-      const row = { id, type, group, url };
+      const row = { id, type, backup, group, url, receiptSigner };
       rows.push(row);
       remove.addEventListener('click', () => {
         rows.splice(rows.indexOf(row), 1);
@@ -744,7 +1097,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         serviceNow: { origin: snow.origin.value.trim(), authMode: snow.mode.value, ciIds: split(ids.value.toLowerCase()),
           relationshipDepth: Number(depth.value), relationshipTypeIds: split(relationship.value.toLowerCase()),
           fields: Object.fromEntries(Object.entries(ownership).map(([key, input]) => [key, input.value.trim()])) },
-        notifications: rows.map(row => ({ id: row.id, type: row.type.value, group: row.group.value.trim().toLowerCase() })),
+        notifications: rows.map(row => ({ id: row.id, type: row.type.value,
+          group: row.backup.checked ? '' : row.group.value.trim().toLowerCase(), ...(row.backup.checked && { backup: true }),
+          ...(row.type.value === 'webhook' && row.receiptSigner.value.trim() && { receiptSigner: row.receiptSigner.value.trim() }) })),
       } });
       await refreshDiscovery();
     });
@@ -758,9 +1113,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const view = await api('integrations').catch(() => null);
       if (select.value !== selected || current !== generation || !view) return;
       if (!view.discovery.refreshing) {
-        const updated = root.querySelector('.trust-settings-section .meta');
-        if (updated) updated.textContent = view.discovery.error ?? (view.discovery.lastAttempt ?
-          'Last checked ' + new Date(view.discovery.lastAttempt).toLocaleString() : 'Waiting for discovery.');
+        const updated = root.querySelector('[data-discovery-status]');
+        if (updated) updated.textContent = discoveryStatusSummary(view.discovery);
         return;
       }
       await new Promise(resolve => setTimeout(resolve, 1000));
@@ -905,7 +1259,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     }
   }
 
-  function renderIssuers(parent, view, target) {
+  function renderIssuers(parent, view, target, openRenewal) {
     const labels = { 'vault-pki': 'HashiCorp Vault PKI', digicert: 'DigiCert CertCentral', adcs: 'Active Directory Certificate Services',
       'aws-acm': 'AWS Certificate Manager', 'azure-key-vault': 'Azure Key Vault', 'certificate-transparency': 'Certificate transparency',
       'google-ca': 'Google Cloud Certificate Authority Service',
@@ -1143,13 +1497,53 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const escalation = field(form, 'Urgent before expiry in hours', { type: 'number', value: existing?.escalationHours ?? 168 });
       escalation.min = '1';
       escalation.max = '2159';
+      const lifetime = field(form, 'Maximum replacement lifetime in hours', {
+        type: 'number', value: existing?.maximumReplacementLifetimeHours, optional: true,
+      });
+      lifetime.min = '1';
       perform(form, 'Save renewal schedule', async () => {
         const lineageId = lineage.value.trim();
         const prior = renewalPolicies.find(row => row.lineage === lineageId);
         await api('issuer-renewal?operation=schedule', { lineage: lineageId, provider: source.id, fingerprint: certificate.fingerprint,
-          leadHours: lead.valueAsNumber, escalationHours: escalation.valueAsNumber, revision: prior?.revision ?? null });
+          leadHours: lead.valueAsNumber, escalationHours: escalation.valueAsNumber, revision: prior?.revision ?? null,
+          ...((lifetime.value || existing?.maximumReplacementLifetimeHours !== undefined) && {
+            maximumReplacementLifetimeHours: lifetime.value ? lifetime.valueAsNumber : null,
+          }),
+        });
         await render();
       });
+    }
+
+    function paintRenewalChecks(output, review) {
+      output.replaceChildren();
+      node(output, 'p', 'Captured ' + new Date(review.at).toLocaleString(), 'meta');
+      if (review.maximumReplacementLifetimeHours !== undefined) {
+        const issued = (review.replacementValiditySeconds / 3600).toLocaleString();
+        node(output, 'p', 'Issued validity · ' + issued + ' hours · approved limit ' + review.maximumReplacementLifetimeHours +
+          ' hours · ' + (review.replacementLifetimeLimitMet ? 'Within limit' : 'Limit exceeded'));
+      }
+      if (review.clientBlocker) node(output, 'p', 'The approved client scope is unavailable.');
+      const labels = {
+        'approved-scope-unavailable': 'Approved client scope is unavailable',
+        'probe-missing': 'Awaiting a signed probe',
+        'probe-stale': 'Probe evidence has expired',
+        'replacement-not-observed': 'Probe did not see the issued leaf',
+        'probe-receipt-time-unknown': 'Probe receipt time is Unknown',
+        'application-outcome-missing': 'Awaiting acknowledgment for this operation',
+        'application-outcome-unverified': 'Application outcome is unverified',
+        'application-outcome-failed': 'Application outcome failed',
+      };
+      const list = node(output, 'ul', '', 'trust-paths');
+      for (const check of review.clientChecks) {
+        const row = node(list, 'li', '', 'trust-path');
+        node(row, 'strong', [check.workflow, check.observer ?? 'Workflow observer'].join(' · '));
+        node(row, 'p', 'Approved support group · ' + (check.supportGroup ?? 'Unknown'), 'meta');
+        node(row, 'p', check.blocker ? labels[check.blocker] ?? words(check.blocker) : 'Client check verified');
+        node(row, 'p', 'Current replacement observation · ' + (check.replacementObserved ? 'Verified' : 'Unknown'), 'meta');
+        node(row, 'p', 'Probe received · ' + (check.probeReceivedAt ? new Date(check.probeReceivedAt).toLocaleString() : 'Unknown'), 'meta');
+        if (check.applicationOutcome) node(row, 'p', 'Application outcome · ' + words(check.applicationOutcome));
+        if (check.operationSha256) node(node(row, 'p', 'Operation ', 'meta'), 'code', check.operationSha256, 'trust-fingerprint');
+      }
     }
 
     function renewalQueue() {
@@ -1158,15 +1552,46 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const jobs = view.renewals.jobs ?? [];
       for (const policy of renewalPolicies) {
         const row = node(block, 'details', '', 'trust-draft');
+        row.open = openRenewal === policy.lineage;
         const job = jobs.find(item => item.lineage === policy.lineage && item.current);
         node(row, 'summary', [policy.lineage, job?.escalation ? words(job.escalation) : null,
           job ? words(job.status) : 'Scheduled'].filter(Boolean).join(' · '));
         node(row, 'p', 'Owner ' + policy.owner + ' · Due ' + new Date(policy.dueAt).toLocaleString(), 'meta');
         node(row, 'p', 'Expires ' + new Date(policy.expiresAt).toLocaleString(), 'meta');
+        if (policy.maximumReplacementLifetimeHours !== undefined) {
+          node(row, 'p', 'Maximum replacement lifetime · ' + policy.maximumReplacementLifetimeHours + ' hours', 'meta');
+        }
         node(row, 'code', policy.fingerprint, 'trust-fingerprint');
         if (job?.replacementFingerprint) node(row, 'p', 'Issued leaf SHA-256 · ' + job.replacementFingerprint, 'meta trust-fingerprint');
         if (job?.actionId) node(row, 'p', 'Issuer request · ' + job.actionId.slice(0, 12), 'meta');
         if (job?.status === 'issuer-review-required') node(row, 'p', 'Refresh the issuer inventory and check the enrolled permissions.', 'meta');
+        if (job && ['issued-awaiting-client', 'replacement-lifetime-exceeded', 'client-verified'].includes(job.status)) {
+          const route = 'issuer-renewal?operation=progress&id=' + job.id;
+          let reviewedEvidence;
+          const canAdvance = target.issuerActions === 'operator' && policy.owner === target.principal;
+          const form = node(row, 'form', '', 'trust-form');
+          let advance;
+          const checks = node(form, 'div');
+          perform(form, 'Review client checks', async () => {
+            const { evidence, review } = await api(route + '&format=review');
+            paintRenewalChecks(checks, review);
+            reviewedEvidence = evidence;
+            if (advance) advance.hidden = review.status !== 'client-verified' || review.scheduleRevision !== policy.revision ||
+              review.replacementFingerprint !== job.replacementFingerprint || review.replacementExpiresAt <= policy.expiresAt;
+          }, { pending: 'Reading evidence…', success: 'Client checks loaded.' });
+          perform(node(row, 'form', '', 'trust-form'), 'Download signed renewal progress', async () => {
+            const evidence = reviewedEvidence ?? await api(route);
+            downloadTrustRecord('renewal-progress-' + job.id.slice(0, 12), evidence);
+          }, { pending: 'Reading evidence…', success: 'Downloaded.' });
+          if (canAdvance) {
+            advance = node(row, 'form', '', 'trust-form');
+            advance.hidden = job.status !== 'client-verified' || !job.replacementFingerprint;
+            perform(advance, 'Advance renewal schedule', async () => {
+              await api('issuer-renewal?operation=advance&id=' + job.id, { revision: policy.revision });
+              await render({ openRenewal: { target: target.id, lineage: policy.lineage } });
+            }, { pending: 'Verifying client checks…', success: 'Schedule advanced.' });
+          }
+        }
         for (const completed of jobs.filter(item => item.lineage === policy.lineage && item.completedAt)) {
           const form = node(row, 'form', '', 'trust-form');
           const label = 'Completed ' + new Date(completed.completedAt).toLocaleString();
@@ -3517,7 +3942,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     });
   }
 
-  async function render() {
+  async function render({ openRenewal } = {}) {
     const current = ++generation;
     const selected = targets.find(target => target.id === select.value);
     root.replaceChildren();
@@ -3540,7 +3965,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       if (current !== generation) return;
       if (menu.value === 'integrations') renderIntegrations(root, data);
       else if (menu.value === 'access') renderAccess(root, data);
-      else if (menu.value === 'issuers') renderIssuers(root, data, selected);
+      else if (menu.value === 'issuers') renderIssuers(root, data, selected,
+        openRenewal?.target === selected.id ? openRenewal.lineage : undefined);
       else if (menu.value === 'managed-keys') renderManagedKeys(root, data, selected);
       else if (menu.value === 'dns-providers') renderDnsProviders(root, data, selected);
       else if (menu.value === 'windows-fleet') renderWindowsFleet(root, data, selected);
