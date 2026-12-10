@@ -20,10 +20,13 @@ const keyCacheSeconds = 5;
 const telemetrySource = 'checkout-oauth-runtime';
 const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
 
-function verify(packet, revision, requireGatewayTelemetry) {
+function verify(packet, revision, flags) {
   const hasTelemetry = Object.hasOwn(packet, 'runtimeTelemetry');
-  if (requireGatewayTelemetry) assert.ok(hasTelemetry, 'Missing owned-staging gateway telemetry');
-  requireShape(packet, ['verification', 'session', 'baseline', 'stale', 'pending', 'acknowledged', 'recovered', 'staleCache', 'refreshedCache', ...(hasTelemetry ? ['runtimeTelemetry'] : [])]);
+  const hasLookups = Object.hasOwn(packet, 'federationLookups');
+  if (flags.includes('--require-gateway-telemetry')) assert.ok(hasTelemetry, 'Missing owned-staging gateway telemetry');
+  if (flags.includes('--require-federation-lookup')) assert.ok(hasLookups, 'Missing owned-staging federation lookups');
+  requireShape(packet, ['verification', 'session', 'baseline', 'stale', 'pending', 'acknowledged', 'recovered', 'staleCache', 'refreshedCache',
+    ...(hasTelemetry ? ['runtimeTelemetry'] : []), ...(hasLookups ? ['federationLookups'] : [])]);
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const signed = (document, kind) => openSignedEnvelope(document, kind, [scope.coordinator]).payload;
@@ -139,9 +142,77 @@ function verify(packet, revision, requireGatewayTelemetry) {
     assert.equal(replacement.link.verifierResult, 'accepted');
     assert.equal(replacement.link.outcomeResult, 'passed');
   }
+  if (hasLookups) {
+    const { federationLookups } = packet;
+    requireShape(federationLookups, ['stale', 'pending', 'recovered', 'absentIssuer']);
+    const { issuerSha256, audienceSha256 } = baseline.requiredDecisions[affected];
+    const verifyQuery = document => ({
+      payload: signed(document, 'trust-target-graph-impact'),
+      result: verifyTrustExport(document, 'trust-target-graph-impact', scope),
+    });
+    for (const { name, checkpoint, cutoff } of [
+      { name: 'stale', checkpoint: stale, cutoff: cachedAfter.observedAt },
+      { name: 'pending', checkpoint: pending, cutoff: acknowledged.at },
+      { name: 'recovered', checkpoint: recovery },
+    ]) {
+      requireShape(federationLookups[name], ['issuer', 'audience']);
+      for (const [subject, field, digest] of [['issuer', 'issuerSha256', issuerSha256], ['audience', 'audienceSha256', audienceSha256]]) {
+        const { payload, result } = verifyQuery(federationLookups[name][subject]);
+        assert.deepEqual(payload.input, { [field]: digest, scope: 'target', direction: 'consumers', action: 'revoke' });
+        assert.equal(result.coverageProtocol, 'federated-' + subject);
+        assert.equal(result.subject.ref, digest);
+        assert.equal(result.scanned, 1);
+        assert.equal(result.matched, 1);
+        assert.equal(result.truncated, false);
+        assert.deepEqual(result.coordinatorBuild, checkpoint.coordinatorBuild);
+        assert.ok(result.at >= checkpoint.at && (!cutoff || result.at <= cutoff), 'Lookup is outside the signed checkpoint window');
+        const [{ graph }] = payload.records;
+        assert.equal(graph.workflow, workflowId);
+        assert.equal(graph.version, checkpoint.version);
+        assert.equal(graph.policy, checkpoint.policy);
+        assert.equal(graph.monitoringSince, checkpoint.since);
+        const [{ workflow, bindings }] = result.federation;
+        assert.equal(workflow, workflowId);
+        assert.deepEqual(bindings.map(binding => binding.path).sort(), [affected, control].sort());
+        for (const binding of bindings) {
+          const current = path(checkpoint, binding.path);
+          const verified = name !== 'stale' || binding.path === control;
+          assert.equal(binding.verifier, baseline.requiredDecisions[binding.path].source);
+          assert.deepEqual(binding.owner, current.owner);
+          assert.equal(binding.status, verified ? 'verified' : 'unknown');
+          assert.equal(binding.evidenceSha256, hash(current.decisions[0].evidence));
+          assert.equal(binding.probeSha256, hash(current.evidence));
+          assert.equal(binding.operationSha256, verified ? current.operationSha256 : null);
+          assert.equal(binding.issuerSha256, verified ? issuerSha256 : null);
+          assert.equal(binding.audienceSha256, verified ? audienceSha256 : null);
+        }
+        const gaps = result.coverageWorkflows.flatMap(row => row.gaps);
+        assert.deepEqual(gaps.map(gap => gap.path), name === 'stale' ? [affected] : []);
+        if (name === 'stale') {
+          assert.deepEqual(gaps[0].owner, failed.owner);
+          assert.equal(gaps[0].evidenceSha256, hash(failed.decisions[0].evidence));
+        }
+      }
+    }
+    const { payload, result } = verifyQuery(federationLookups.absentIssuer);
+    assert.match(result.subject.ref, sha256);
+    assert.notEqual(result.subject.ref, issuerSha256);
+    assert.deepEqual(payload.input, { issuerSha256: result.subject.ref, scope: 'target', direction: 'consumers', action: 'revoke' });
+    assert.deepEqual(result.coordinatorBuild, stale.coordinatorBuild);
+    assert.ok(result.at >= stale.at && result.at <= cachedAfter.observedAt);
+    assert.equal(result.scanned, 1);
+    assert.equal(result.matched, 0);
+    assert.equal(result.truncated, false);
+    assert.deepEqual(result.coverageWorkflows, []);
+    const [{ graph }] = payload.coverageRecords;
+    assert.equal(graph.workflow, workflowId);
+    assert.equal(graph.version, stale.version);
+    assert.equal(graph.policy, stale.policy);
+    assert.equal(graph.monitoringSince, stale.since);
+  }
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow: workflowId, incident: incident.id,
     staleVerifierVerified: true, pendingOutcomeVerified: true, retiredCredentialRejected: true, recoveryVerified: true,
-    ...(hasTelemetry && { gatewayTelemetryVerified: true }) };
+    ...(hasTelemetry && { gatewayTelemetryVerified: true }), ...(hasLookups && { federationLookupVerified: true }) };
 }
 
 async function capture(state) {
@@ -219,6 +290,15 @@ async function capture(state) {
     const runtimeRule = { source: telemetrySource, path: affected, vantage: null, profile: 'federation',
       signer: evidenceKeyId(telemetryKey), heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 0,
       allowedAlgorithms: ['es256'], maxLifetimeSeconds: 30 };
+    const lookup = async (field, fingerprint) => {
+      const report = await request('reviewer', '/trust-settings/' + target + '/graph-impact',
+        { [field]: fingerprint, scope: 'target', direction: 'consumers', action: 'revoke' });
+      return report.evidence;
+    };
+    const federationLookups = async () => ({
+      issuer: await lookup('issuerSha256', rule.issuerSha256),
+      audience: await lookup('audienceSha256', rule.audienceSha256),
+    });
     const enrollment = await request('operator', base + '/confirm', { snapshot: snapshotHash, requiredPaths: [affected, control],
       successCriterion: 'Record the checkout order', maxAgeSeconds: 60, outcomes: { [affected]: ledger, [control]: ledger },
       telemetry: [runtimeRule], decisions: { [affected]: rule, [control]: { ...rule, source: sources.control, retiredCredentialSha256: null } } });
@@ -279,6 +359,8 @@ async function capture(state) {
     assert.equal(jwksReads, 1, 'The stale gateway cache must have served the failed decision');
     const stale = await health();
     const staleRuntime = await runtimeReport();
+    const staleLookups = await federationLookups();
+    const absentIssuer = await lookup('issuerSha256', hash(issuer + '/'));
 
     await delay(keyCacheSeconds * 1000);
     // This previously cached kid must trigger a refresh once the configured cache lifetime expires.
@@ -288,6 +370,7 @@ async function capture(state) {
     await updateControl();
     const replacement = await attempt('affected', successor, 202, { lifetime: 20 });
     const pending = await health();
+    const pendingLookups = await federationLookups();
     await acknowledge('affected', replacement, true);
     const acknowledged = await health();
     await attempt('affected', retired, 403, { operation: replacement, purpose: 'retirement' });
@@ -295,15 +378,16 @@ async function capture(state) {
     const recovered = await request('reviewer', base + '/incident-export?id=' + incident.id);
     const recoveredRuntime = await runtimeReport();
     return { verification, session, baseline, stale, pending, acknowledged, recovered, staleCache, refreshedCache,
-      runtimeTelemetry: { baseline: baselineRuntime, stale: staleRuntime, recovered: recoveredRuntime } };
+      runtimeTelemetry: { baseline: baselineRuntime, stale: staleRuntime, recovered: recoveredRuntime },
+      federationLookups: { stale: staleLookups, pending: pendingLookups, recovered: await federationLookups(), absentIssuer } };
   } finally {
     app.closeAllConnections();
     await new Promise(resolve => app.close(resolve));
   }
 }
 
-const [mode, input, revision, flag, ...extra] = process.argv.slice(2);
-assert.ok(['capture', 'verify'].includes(mode) && input && !extra.length &&
-  (!flag || mode === 'verify' && flag === '--require-gateway-telemetry'));
+const [mode, input, revision, ...flags] = process.argv.slice(2);
+assert.ok(input && (mode === 'capture' && !flags.length || mode === 'verify' &&
+  flags.every(flag => ['--require-gateway-telemetry', '--require-federation-lookup'].includes(flag))));
 assert.match(revision, gitCommit);
-console.log(JSON.stringify(mode === 'capture' ? await capture(input) : verify(readJSON(input), revision, Boolean(flag))));
+console.log(JSON.stringify(mode === 'capture' ? await capture(input) : verify(readJSON(input), revision, flags)));
