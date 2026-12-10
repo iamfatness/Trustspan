@@ -184,7 +184,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           node(evidence, 'summary', 'Algorithm matches and coverage');
           for (const check of row.checks) {
             node(evidence, 'p', [check.from + ' → ' + check.to, check.location, words(check.purpose), check.algorithm,
-              check.parameter, words(check.state), check.detail].filter(Boolean).join(' · '), 'meta');
+              check.parameter, words(check.state), check.detail,
+              check.verifierReceiptStatus && 'Verifier receipt ' + words(check.verifierReceiptStatus)].filter(Boolean).join(' · '), 'meta');
           }
           for (const declaration of row.declarations) node(evidence, 'p', [declaration.from, words(declaration.purpose),
             declaration.algorithm, declaration.parameter, 'Declared dependency'].filter(Boolean).join(' · '), 'meta');

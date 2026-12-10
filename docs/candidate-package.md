@@ -531,7 +531,7 @@ node test/control/verify-runtime-compromise.mjs installed-runtime-compromise.jso
 The `advisory-routing` directory contains **fixture** evidence for an actionable algorithm recommendation. It records holds after an ownership change, a missing probe receipt time, and expiration of the signed match. Fresh evidence with a recorded receipt clears the evidence holds. The responsible group's route accepts, while a shared receiver rejects its first delivery and accepts a later retry. Offline review verifies each acceptance against the signed workflow evidence captured for that attempt and the destination fingerprint. The candidate install runner repeats the fixture and verifies both sets of signed records without networking. [TO-16 acceptance](must-have-features.md#p1--planned-cryptographic-change)
 
 ```sh
-node fixtures/verify-risk-routing.mjs /path/to/extracted-evidence/advisory-routing "$(cat /path/to/SOURCE_COMMIT)" --require-dispatch-evidence --require-probe-receipts
+node fixtures/verify-risk-routing.mjs /path/to/extracted-evidence/advisory-routing "$(cat /path/to/SOURCE_COMMIT)" --require-dispatch-evidence --require-probe-receipts --require-runtime-signatures
 ```
 
 The separate `trustspan-staging-advisory-dispatch` artifact covers **owned staging**. An enrolled observer inspects the staged receiver's EC certificate over HTTPS. The installed coordinator sends the advisory to the current support group's configured endpoint. The receiver signs an initial rejection and a later acceptance using the same delivery ID. Offline review matches both receipts to the signed workflow revision, route fingerprint and peer certificate, and checks that the retry used a newer probe with a recorded receipt.

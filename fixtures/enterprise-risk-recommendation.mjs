@@ -8,12 +8,13 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { readCoordinatorBuild } from '../src/coordinator-build.mjs';
-import { approvalFor, digest, measurement, nonce, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
+import { approvalFor, digest, evidenceKeyId, measurement, nonce, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
 import { snapshotDatabase } from '../src/release-backup.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { approvalRequest, hash } from '../src/release-state.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
 import { TrustGraph } from '../src/trust-graph.mjs';
+import { signDecision } from '../src/trust-decisions.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { profileEvidenceRetention, verifyEvidenceRetention } from '../src/trust-retention.mjs';
 import { cirgAdvisory, RiskRecommendations } from '../src/trust-risk.mjs';
@@ -26,6 +27,7 @@ const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: '
 const now = Date.parse('2026-11-30T23:55:00.000Z');
 const date = value => new Date(value).toISOString();
 const observer = key();
+const signatureVerifier = key();
 const approver = key();
 const coordinator = key();
 const targetId = 'risk-fixture';
@@ -35,7 +37,7 @@ const argo = { context: 'risk-fixture', namespace: 'argocd', application: 'risk-
   repoURL: 'https://example.invalid/risk-fixture', path: 'fixture', destinationNamespace: 'risk-fixture' };
 const verification = { manifest, mode: 'deploy', deploymentBinding: hash(argo), coordinatorKey: coordinator.publicKey,
   trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: target(manifest).targetSha256,
-    evidenceKeys: [observer.publicKey], approvalKeys: [approver.publicKey], maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
+    evidenceKeys: [observer.publicKey, signatureVerifier.publicKey], approvalKeys: [approver.publicKey], maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60 } };
 const scope = verificationScope(verification);
 const location = mkdtempSync(join(tmpdir(), 'trustspan-risk-'));
 const targets = new Map([[targetId, { ...scope, privateKey: coordinator.privateKey }]]);
@@ -54,7 +56,7 @@ const policy = hash('business check policy');
 const owner = { id: 'payments', name: 'Payments support' };
 const operator = { id: 'operator', targets: [targetId] };
 
-async function verifyApi(cirg, notification) {
+async function verifyApi(cirg, notification, signingNotices) {
   const keyFile = join(location, 'coordinator.pem');
   writeFileSync(keyFile, coordinator.privateKey, { mode: 0o600 });
   const config = join(location, 'coordinator.json');
@@ -102,6 +104,13 @@ async function verifyApi(cirg, notification) {
     assert.equal(verifyRiskNotification(await evidence.json(), scope).notification, notification);
     assert.equal((await request('reviewer', '?notification=' + 'f'.repeat(64))).status, 409);
     assert.equal((await request('collector', '?notification=' + notification)).status, 403);
+    for (const { id, workflow, purpose } of signingNotices) {
+      const response = await request('reviewer', '?notification=' + id);
+      assert.equal(response.status, 200);
+      const verified = verifyRiskNotification(await response.json(), scope);
+      assert.deepEqual([verified.workflow, verified.status, verified.delivery.dispatches[0].matches[0].purpose],
+        [workflow, 'delivered', purpose]);
+    }
   } finally {
     if (server.exitCode === null && server.signalCode === null) server.kill();
     await closed;
@@ -259,8 +268,6 @@ try {
   assert.equal(rollout.create(targetId, legacy.id, operator, wave, now + 8).workflowId, legacy.id);
   assert.equal(store.read(releaseId).state.status, 'approved');
   assert.equal(risk.report(targetId, actionable.advisory.id, 0, now + 9).results[0].notification, 'Delivered');
-  await verifyApi(cirg, notification.id);
-
   const otherPolicy = hash('replacement monitoring policy');
   trust.monitor(targetId, legacy.id, operator.id, { version: legacy.version, policy: otherPolicy }, now + 10);
   assert.throws(() => risk.notify(targetId, operator.id, request, now + 11), /fresh signed match/);
@@ -438,6 +445,106 @@ try {
   const storedAdvisories = verifyEvidenceRetention(footprint, scope, settledAt).counts['advisory-decisions'].all;
   assert.equal(storedAdvisories.records, 6);
   assert.ok(storedAdvisories.bytes > 0);
+  const signatureStart = settledAt + 1;
+  const signatureCases = [
+    { id: 'artifact-publisher', profile: 'artifact-signature', purpose: 'artifact-signature', field: 'artifactSignatureAlgorithm',
+      algorithm: 'Ed25519', team: { id: 'artifact-support', name: 'Artifact support' } },
+    { id: 'federated-checkout', profile: 'federated-session', purpose: 'token-signature', field: 'tokenSignatureAlgorithm',
+      algorithm: 'RS256', team: { id: 'identity-support', name: 'Identity support' } },
+  ].map(item => {
+    const entry = { id: 'service-' + item.id, name: item.id, ci: { id: 'ci-' + item.id, name: item.id,
+      owner: item.team, support: item.team, criticality: 'High' } };
+    const from = { id: 'entry:' + item.id, name: 'Customer' };
+    const path = { id: hash({ from: from.id, to: entry.id }), from, to: entry, sources: ['configured-entry'] };
+    return { ...item, draft: { id: item.id, name: item.id, entry, edges: [path] } };
+  });
+  const previous = trust.rawDiscovery(targetId);
+  const signingSnapshot = trust.discover(targetId, { ...previous, workflows: [...previous.workflows, ...signatureCases.map(item => item.draft)],
+    services: [...previous.services, ...signatureCases.map(item => item.draft.entry)] }, signatureStart);
+  const signatureEvidence = {};
+  const signingNotices = [];
+  const signingRoutes = { routes: signatureCases.map(item => ({ id: item.team.id, group: item.team.id, type: 'webhook',
+    url: 'https://' + item.team.id + '.example.invalid/risk' })) };
+  for (const item of signatureCases) {
+    const { id, profile, purpose, field, algorithm, team, draft } = item;
+    const path = draft.edges[0].id;
+    const source = id + '-verifier';
+    const action = 'verify-transaction';
+    const rule = { profile, source, action, signer: evidenceKeyId(signatureVerifier.publicKey),
+      issuerSha256: null, audienceSha256: null, retiredCredentialSha256: null };
+    const enrollment = trust.confirm(targetId, id, operator.id, { snapshot: hash(signingSnapshot), requiredPaths: [path],
+      maxAgeSeconds: 300, successCriterion: 'Complete the signed fixture transaction', decisions: { [path]: rule } }, signatureStart);
+    const { version } = enrollment;
+    trust.monitor(targetId, id, operator.id, { version, policy }, signatureStart);
+    const current = risk.review(targetId, operator.id, { ...actionable.advisory, id: id + '-signature-policy',
+      title: 'Fixture signature algorithm policy', selectors: [{ purpose, algorithm: algorithm.toUpperCase(), parameters: [] }] }, signatureStart);
+    const recommendation = at => risk.report(targetId, current.advisory.id, 0, at).results;
+    const request = { advisory: current.advisory.id, revision: current.revision, workflow: id };
+    const binding = { targetSha256: scope.selected.targetSha256, workflow: id, version, path, policy, lane: 'live' };
+    function sign(probe, algorithm, at, result = 'accepted') {
+      const event = { ...binding, profile, source, action, purpose: 'operation', operationSha256: probe.operationSha256,
+        eventSha256: hash({ operation: probe.operationSha256, result }), observedAt: probe.observedAt, result,
+        reason: result === 'accepted' ? 'authorized' : 'policy-denied', credentialSha256: hash(id + ' signing key'),
+        issuerSha256: null, audienceSha256: null, ...(profile === 'artifact-signature' && { artifactSha256: hash(id + ' artifact') }),
+        ...(algorithm && { [field]: algorithm }) };
+      const evidence = signDecision(event, signatureVerifier.privateKey);
+      trust.observeDecision(targetId, id, evidence, at);
+      return evidence;
+    }
+    function probe(at) {
+      const event = { ...binding, schemaVersion: 1, kind: 'workflow-check', observedAt: date(at),
+        operationSha256: hash(id + ':' + at), trust: 'accepted', operation: 'passed', identitySha256: hash(id + ' TLS leaf'),
+        detail: 'Fixture transaction probe' };
+      trust.observe(targetId, id, seal(event, observer.privateKey), at);
+      return event;
+    }
+
+    const at = signatureStart + signatureCases.indexOf(item) * 80_000;
+    sign(probe(at + 1), null, at + 1);
+    const [legacySignature] = recommendation(at + 1);
+    assert.equal(legacySignature.checks[0].verifierReceiptStatus, 'verified');
+    assert.equal(legacySignature.checks[0].state, 'coverage-gap');
+    assert.equal(legacySignature.canNotify, false);
+    sign(probe(at + 2), null, at + 2, 'denied');
+    const [deniedSignature] = recommendation(at + 2);
+    assert.equal(deniedSignature.canNotify, false);
+    assert.equal(deniedSignature.checks[0].verifierStatus, 'denied');
+    assert.throws(() => risk.notify(targetId, operator.id, request, at + 2), /fresh signed match/);
+    const previousDecision = sign(probe(at + 3), algorithm, at + 3);
+    const [match] = recommendation(at + 3);
+    assert.ok(match.canNotify);
+    assert.deepEqual(match.recipients, [team]);
+    assert.equal(match.checks[0].verifierReceiptSha256, hash(previousDecision));
+    const queued = risk.notify(targetId, operator.id, request, at + 3);
+    const next = probe(at + 4);
+    const deliveries = [];
+    const sendSigning = async (url, options) => {
+      const event = JSON.parse(options.body);
+      if (event.kind === 'trust-risk-recommendation') deliveries.push({ host: url.hostname, id: event.id });
+      return new Response(null, { status: 204 });
+    };
+    await trust.deliver(targetId, signingRoutes, sendSigning, at + 5);
+    assert.deepEqual(deliveries, []);
+    const held = risk.notificationEvidence(targetId, queued.id, at + 5);
+    const hold = verifyRiskNotification(held, scope, at + 5).delivery.hold;
+    assert.equal(hold.reason, 'fresh-match-required');
+    assert.deepEqual(hold.verifierReceiptGaps.map(row => [row.path, row.owner.id, row.probeReceiptStatus, row.verifierReceiptStatus]),
+      [[path, team.id, 'verified', 'missing']]);
+    const freshDecision = sign(next, algorithm, at + 8);
+    const dispatchAt = at + 60_005;
+    await trust.deliver(targetId, signingRoutes, sendSigning, dispatchAt);
+    assert.deepEqual(deliveries, [{ host: team.id + '.example.invalid', id: queued.id }]);
+    const delivered = risk.notificationEvidence(targetId, queued.id, dispatchAt);
+    const verified = verifyRiskNotification(delivered, scope, dispatchAt);
+    assert.equal(verified.status, 'delivered');
+    assert.deepEqual(verified.delivery.recipientGroupsConfirmed, [team.id]);
+    assert.equal(verified.delivery.dispatches[0].matches[0].verifierReceiptSha256, hash(freshDecision));
+    signingNotices.push({ id: queued.id, workflow: id, purpose });
+    signatureEvidence[id + '-advisory-held.json'] = held;
+    signatureEvidence[id + '-advisory-delivered.json'] = delivered;
+  }
+
+  await verifyApi(cirg, notification.id, signingNotices);
   if (process.env.TRUSTSPAN_CIRG_DEMO_REPORT) {
     const { advisory, total, results } = cirgReport;
     writeFileSync(process.env.TRUSTSPAN_CIRG_DEMO_REPORT, JSON.stringify({
@@ -450,7 +557,7 @@ try {
     for (const [name, document] of Object.entries({ 'pending.json': queuedProof, 'delivered.json': deliveredProof,
       'former-route-held.json': formerRouteProof, 'rerouted.json': reroutedProof, 'expired-match-held.json': expiredProof,
       'unknown-receipt-held.json': unknownReceiptProof, 'retry-partial.json': partialProof,
-      'retry-delivered.json': retryProof, 'verification.json': verification })) {
+      'retry-delivered.json': retryProof, 'verification.json': verification, ...signatureEvidence })) {
       writeFileSync(join(output, name), JSON.stringify(document, null, 2) + '\n');
     }
   }
