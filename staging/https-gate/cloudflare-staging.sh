@@ -114,7 +114,7 @@ for attempt in 1 2 3; do
     "$scratch/cloudflared.log" | tail -n 1)"
   retry_delay=0
   if (( attempt < 3 )) && [[ "$provisioning_status" == 429 || "$readiness_status" == 429 ]]; then
-    retry_delay=$((15 * attempt + RANDOM % 10))
+    retry_delay=$((30 * attempt + RANDOM % 10))
   fi
   record_readiness_failure "$attempt" "$retry_delay"
   stop_tunnel

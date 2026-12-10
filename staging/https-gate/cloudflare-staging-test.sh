@@ -13,7 +13,7 @@ exit 1
 EOF
 cat > "$work/bin/sleep" <<'EOF'
 #!/usr/bin/env bash
-if (( $1 >= 15 )); then
+if (( $1 >= 30 )); then
   printf '%s\n' "$1" >> "$TRUSTSPAN_TEST_DELAYS"
 else
   exec "$TRUSTSPAN_TEST_SLEEP" "$@"
@@ -39,8 +39,8 @@ exercise() {
 
 exercise 429 3
 jq -e -s '
-  .[0].retryDelaySeconds >= 15 and .[0].retryDelaySeconds <= 24
-    and .[1].retryDelaySeconds >= 30 and .[1].retryDelaySeconds <= 39
+  .[0].retryDelaySeconds >= 30 and .[0].retryDelaySeconds <= 39
+    and .[1].retryDelaySeconds >= 60 and .[1].retryDelaySeconds <= 69
 ' "$work/429"/tunnel-attempt-*.json
 jq -r -s '.[0:2][] | .retryDelaySeconds' "$work/429"/tunnel-attempt-*.json | diff - "$work/delays-429"
 exercise 403 2
