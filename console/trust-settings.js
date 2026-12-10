@@ -505,7 +505,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           reached + (reached === 1 ? ' workflow entry reached' : ' workflow entries reached'), 'meta');
       }
       if (!results.length) {
-        const material = { certificate: 'certificate', issuer: 'issuer', audience: 'audience', credential: 'key', algorithm: 'algorithm' };
+        const material = { certificate: 'certificate', issuer: 'issuer', audience: 'audience', credential: 'key', algorithm: 'algorithm',
+          workload: 'agent', 'service-account': 'principal' };
         node(output, 'p', 'No workflows matched this ' + material[selectedSubject.kind] + ' in the search.');
       }
       if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
@@ -549,7 +550,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const certificateRoles = { 'trust-anchor': 'TLS trust anchor', 'tls-server-certificate': 'TLS server certificate' };
         const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'federated-audience': 'Unknown audience coverage',
           'token-signature': 'Unknown token signature coverage', 'tls-server-key': 'Unknown HTTPS server key coverage',
-          ssh: 'Unknown SSH coverage' };
+          ssh: 'Unknown SSH coverage', 'delegated-identity': 'Unknown delegated identity coverage' };
         const coverageTitle = coverageTitles[report.coverageProtocol] ??
           (report.subject?.kind === 'certificate' ? 'Unknown certificate coverage' : null);
         node(output, 'h4', coverageTitle ?? (hasConsumerGaps ? 'Unknown trust coverage' : 'Unknown TLS coverage'));
@@ -599,6 +600,25 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const enrolled = binding.status === 'unknown';
             node(row, 'p', [issuer && (enrolled ? 'Enrolled issuer ' : 'Issuer ') + issuer.slice(0, 12),
               audience && (enrolled ? 'Enrolled audience ' : 'Audience ') + audience.slice(0, 12), binding.owner?.name]
+              .filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      if (report.delegation?.length) {
+        node(output, 'h4', 'Agent and principal bindings');
+        for (const group of report.delegation) {
+          const details = node(output, 'details', '', 'trust-draft');
+          node(details, 'summary', group.name);
+          const list = node(details, 'ul', '', 'trust-paths');
+          for (const binding of group.bindings) {
+            const row = node(list, 'li', '', 'trust-path');
+            const verified = binding.status === 'verified';
+            node(row, 'strong', binding.verifier + ' · ' + (binding.vantage ?? 'Default observer') + (verified ? ' · Verified' : ' · Unknown'));
+            node(row, 'p', binding.servicePath.from + ' → ' + binding.servicePath.to, 'meta');
+            const agent = verified ? binding.actorSha256 : binding.enrolledActorSha256;
+            const principal = verified ? binding.principalSha256 : binding.enrolledPrincipalSha256;
+            node(row, 'p', [agent && (verified ? 'Agent ' : 'Enrolled agent ') + agent.slice(0, 12),
+              principal && (verified ? 'Principal ' : 'Enrolled principal ') + principal.slice(0, 12), binding.owner?.name]
               .filter(Boolean).join(' · '), 'meta');
           }
         }
@@ -684,6 +704,19 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       value.spellcheck = false;
       value.autocomplete = 'off';
       return () => ({ algorithmRef: purpose.value + ':' + value.value.trim(), action: 'change-policy' });
+    });
+    targetLookup('Find a delegated identity', 'Trace identity consumers', 'Tracing identity consumers…', form => {
+      const role = field(form, 'Identity role', { choices: [
+        ['actorSha256', 'Acting agent'], ['principalSha256', 'Represented principal'],
+      ], value: 'actorSha256' });
+      const fingerprint = field(form, 'Identity digest', { hint: 'Enter the SHA-256 digest recorded by the enrolled verifier for this role.' });
+      fingerprint.spellcheck = false;
+      fingerprint.autocomplete = 'off';
+      return () => {
+        const digest = fingerprint.value.trim().toLowerCase();
+        if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Enter a 64-character hexadecimal identity digest.');
+        return { [role.value]: digest };
+      };
     });
     if (!workflows.length) {
       node(block, 'p', 'Confirm a workflow to trace its trust relationships.');

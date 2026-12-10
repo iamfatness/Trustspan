@@ -256,11 +256,45 @@ function verifyAlgorithmLookups(tls, ssh, required) {
   return { tls: true, ssh: true };
 }
 
+function verifyDelegatedIdentityLookups({ data, verify }, required) {
+  const lookups = data.delegatedIdentityLookup;
+  if (required) assert.ok(lookups, 'Missing signed delegated identity searches');
+  if (!lookups) return false;
+  const query = key => verify(lookups[key], 'trust-target-graph-impact');
+  const pinned = query('pinned');
+  assert.equal(pinned.coverageProtocol, 'delegated-identity');
+  assert.equal(pinned.subject.kind, 'service-account');
+  assert.deepEqual(pinned.workflowDependencies.map(item => [item.workflow, item.confidence]), [['delegated-checkout', 'confirmed']]);
+  assert.ok(pinned.delegation[0].bindings.every(binding => binding.status === 'verified' && binding.evidenceSha256 &&
+    binding.probeSha256 && binding.operationSha256 && binding.principalSha256 === pinned.subject.ref));
+  const unknown = query('unknown');
+  assert.equal(unknown.scanned, 3);
+  assert.equal(unknown.matched, 0);
+  assert.deepEqual(unknown.coverageWorkflows.map(row => row.workflow), ['returns']);
+  assert.deepEqual(unknown.coverageWorkflows[0].gaps.map(gap => [gap.vantage, gap.owner.id]), [['returns-east', 'ops'], ['returns-west', 'ops']]);
+  const actor = query('agent');
+  const principal = query('principal');
+  assert.equal(actor.subject.kind, 'workload');
+  assert.equal(principal.subject.kind, 'service-account');
+  assert.equal(actor.subject.ref, principal.subject.ref);
+  assert.deepEqual(actor.workflowDependencies.map(item => item.workflow), ['returns']);
+  assert.deepEqual(principal.workflowDependencies.map(item => item.workflow), ['delegated-checkout']);
+  assert.deepEqual(actor.coverageWorkflows[0].gaps.map(gap => gap.vantage), ['returns-east']);
+  assert.deepEqual(principal.coverageWorkflows, actor.coverageWorkflows);
+  const absent = query('absent');
+  assert.equal(absent.subject.ref, unknown.subject.ref);
+  assert.equal(absent.scanned, unknown.scanned);
+  assert.equal(absent.matched, 0);
+  assert.equal(absent.truncated, false);
+  assert.deepEqual(absent.coverageWorkflows, []);
+  return true;
+}
+
 try {
   const [directory, revision, ...requirements] = process.argv.slice(2);
   assert.ok(directory && /^[a-f0-9]{40}$/.test(revision) &&
-    requirements.every(flag => ['--require-tls-certificate-coverage', '--require-tls-certificate-roles', '--require-tls-server-key', '--require-algorithm-lookup'].includes(flag)),
-    'Usage: node test/control/verify-trust-impact-fixtures.mjs <evidence-directory> <source-commit> [--require-tls-certificate-coverage|--require-tls-certificate-roles] [--require-tls-server-key] [--require-algorithm-lookup]');
+    requirements.every(flag => ['--require-tls-certificate-coverage', '--require-tls-certificate-roles', '--require-tls-server-key', '--require-algorithm-lookup', '--require-delegated-identity-lookup'].includes(flag)),
+    'Usage: node test/control/verify-trust-impact-fixtures.mjs <evidence-directory> <source-commit> [--require-tls-certificate-coverage|--require-tls-certificate-roles] [--require-tls-server-key] [--require-algorithm-lookup] [--require-delegated-identity-lookup]');
   const read = name => readFixture(directory, name, revision);
   const ssh = verifySsh(read('ssh-workflow'), false);
   const sshFixture = read('ssh-host-ca');
@@ -271,8 +305,9 @@ try {
   const caTarget = verifyCaImpact(tls, requireRoles || requirements.includes('--require-tls-certificate-coverage'), requireRoles);
   const tlsServerKey = verifyTlsServerKey(tls, requirements.includes('--require-tls-server-key'));
   const algorithmLookup = verifyAlgorithmLookups(tls, sshFixture, requirements.includes('--require-algorithm-lookup'));
+  const delegatedIdentityLookup = verifyDelegatedIdentityLookups(tls, requirements.includes('--require-delegated-identity-lookup'));
   console.log(JSON.stringify({ evidenceClass: 'fixture', sourceRevision: revision, ssh, sshTarget, ldaps, caTarget,
-    ...(tlsServerKey && { tlsServerKey }), ...(algorithmLookup && { algorithmLookup }) }));
+    ...(tlsServerKey && { tlsServerKey }), ...(algorithmLookup && { algorithmLookup }), ...(delegatedIdentityLookup && { delegatedIdentityLookup }) }));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 2;

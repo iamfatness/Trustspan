@@ -749,6 +749,75 @@ const omittedIdentity = editGraphQuery(recoveredIdentities.query.evidence, edite
 });
 assert.throws(() => verifyTrustExport(omittedIdentity, 'trust-graph-impact', scope, new Map(), start + graphStart + 3),
   /Graph omitted a signed delegated identity/);
+const lookup = (field, digest, offset) => graph.report(target, null,
+  { [field]: digest, scope: 'target', direction: 'consumers', action: 'revoke' }, start + offset);
+const reviewLookup = (report, offset) => verifyTargetTls(report, start + offset);
+const exactPinnedPrincipal = lookup('principalSha256', principal, graphStart + 3);
+const pinnedPrincipal = reviewLookup(exactPinnedPrincipal, graphStart + 3);
+assert.equal(pinnedPrincipal.subject.kind, 'service-account');
+assert.equal(pinnedPrincipal.affectedWorkflows, 1);
+assert.deepEqual(pinnedPrincipal.delegation[0].bindings.map(row => [row.path, row.owner.id, row.status, row.actorSha256, row.principalSha256]),
+  [[affectedPath.id, owner.id, 'verified', sharedAgent, principal]]);
+const expiredIdentity = lookup('principalSha256', principal, graphStart + 60_003);
+const expiredPrincipal = reviewLookup(expiredIdentity, graphStart + 60_003);
+assert.equal(expiredPrincipal.delegation[0].bindings[0].status, 'unknown');
+assert.deepEqual(expiredPrincipal.coverageWorkflows[0].gaps.map(gap => [gap.path, gap.owner.id]), [[affectedPath.id, owner.id]]);
+assert.throws(() => graph.report(target, null, { actorSha256: sharedAgent, principalSha256: principal,
+  scope: 'target', direction: 'consumers', action: 'revoke' }, start + graphStart + 3), /Unexpected or missing fields/);
+
+const { actorSha256: expectedAgent, principalSha256: expectedPrincipal, ...unpinnedRule } = delegatedRule;
+const identityEnrollment = trust.confirm(target, 'returns', 'operator', { snapshot: hash(trust.snapshot(target)),
+  requiredPaths: [returnsPath.id], successCriterion: 'Acknowledge a delegated return', maxAgeSeconds: 60,
+  decisions: { [returnsPath.id]: unpinnedRule }, vantages: { [returnsPath.id]: [
+    { id: 'returns-west', signer: evidenceKeyId(observer.publicKey) },
+    { id: 'returns-east', signer: evidenceKeyId(inventory.publicKey) },
+  ] } }, start + graphStart + 4);
+trust.monitor(target, 'returns', 'operator', { version: identityEnrollment.version, policy }, start + graphStart + 4);
+const absentIdentity = hash('Identity unused by the enrolled workflows');
+const exactUnknownIdentity = lookup('principalSha256', absentIdentity, graphStart + 4);
+const unknownIdentity = reviewLookup(exactUnknownIdentity, graphStart + 4);
+assert.equal(unknownIdentity.matched, 0);
+assert.equal(unknownIdentity.scanned, 3);
+assert.deepEqual(unknownIdentity.coverageWorkflows.map(row => row.workflow), ['returns']);
+assert.deepEqual(unknownIdentity.coverageWorkflows[0].gaps.map(gap => [gap.path, gap.vantage, gap.owner.id]),
+  [[returnsPath.id, 'returns-east', owner.id], [returnsPath.id, 'returns-west', owner.id]]);
+
+function observeReturnsDelegation(vantage, actorSha256, principalSha256, offset) {
+  const binding = { targetSha256: scope.selected.targetSha256, workflow: 'returns', version: identityEnrollment.version,
+    path: returnsPath.id, policy, lane: 'live', vantage, operationSha256: hash({ vantage, offset }), observedAt: at(offset) };
+  const probe = seal({ ...binding, schemaVersion: 1, kind: 'workflow-check', identitySha256: hash('returns delegated TLS'),
+    trust: 'accepted', operation: 'passed', detail: 'Connected to the returns service' }, vantage === 'returns-east' ? inventory.privateKey : observer.privateKey);
+  const { signer, retiredCredentialSha256, ...decision } = unpinnedRule;
+  const receipt = signDecision({ ...binding, ...decision, actorSha256, principalSha256, purpose: 'operation', result: 'accepted',
+    reason: 'authorized', credentialSha256: hash('returns grant'), eventSha256: hash(binding) }, federation.privateKey);
+  trust.observe(target, 'returns', probe, start + offset);
+  trust.observeDecision(target, 'returns', receipt, start + offset);
+  return { probe, receipt, operation: binding.operationSha256 };
+}
+
+const returnsWest = observeReturnsDelegation('returns-west', principal, expectedAgent, graphStart + 5);
+const exactAgentRole = lookup('actorSha256', principal, graphStart + 5);
+const agentRole = reviewLookup(exactAgentRole, graphStart + 5);
+assert.deepEqual(agentRole.workflowDependencies.map(item => [item.workflow, item.confidence]), [['returns', 'confirmed']]);
+assert.equal(agentRole.subject.ref, expectedPrincipal);
+assert.deepEqual(agentRole.coverageWorkflows[0].gaps.map(gap => gap.vantage), ['returns-east']);
+const [westBinding] = agentRole.delegation[0].bindings;
+assert.deepEqual([westBinding.actorSha256, westBinding.principalSha256], [principal, sharedAgent]);
+assert.deepEqual([westBinding.evidenceSha256, westBinding.probeSha256, westBinding.operationSha256],
+  [hash(returnsWest.receipt), hash(returnsWest.probe), returnsWest.operation]);
+const exactPrincipalRole = lookup('principalSha256', principal, graphStart + 5);
+const principalRole = reviewLookup(exactPrincipalRole, graphStart + 5);
+assert.deepEqual(principalRole.workflowDependencies.map(item => [item.workflow, item.confidence]), [[delegated, 'confirmed']]);
+assert.deepEqual(principalRole.coverageWorkflows[0].gaps.map(gap => gap.vantage), ['returns-east']);
+observeReturnsDelegation('returns-east', sharedAgent, controlPrincipal, graphStart + 6);
+const exactAbsentIdentity = lookup('principalSha256', absentIdentity, graphStart + 6);
+const absentIdentityReview = reviewLookup(exactAbsentIdentity, graphStart + 6);
+assert.equal(absentIdentityReview.matched, 0);
+assert.deepEqual(absentIdentityReview.coverageWorkflows, []);
+const undisclosedScope = openSignedEnvelope(exactAbsentIdentity.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
+delete undisclosedScope.coverageRecords.find(record => record.graph.workflow === 'returns').graph.delegatedEnrollments[returnsPath.id].locations;
+assert.throws(() => reviewLookup({ evidence: seal(undisclosedScope, coordinator.privateKey) }, graphStart + 6), /requires enrolled observer scope/);
+
 const adapterWorkflow = 'adapter-checkout';
 const adapterOrigin = endpoint('service', 'entry:' + adapterWorkflow, 'Adapter checkout client');
 const adapterPath = { ...path, from: { id: adapterOrigin.ref, name: adapterOrigin.name },
@@ -898,7 +967,8 @@ for (const { id, requiredPath, endpoint, locations } of [
     locations: [{ id: 'west-client', signer: evidenceKeyId(observer.publicKey) }, { id: 'east-client', signer: evidenceKeyId(federation.publicKey) }] },
 ]) {
   const enrolled = trust.confirm(target, id, 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [requiredPath.id],
-    successCriterion: 'Acknowledge the operation', maxAgeSeconds: 180, vantages: { [requiredPath.id]: locations.map(item => ({ ...item, endpoint })) } },
+    successCriterion: 'Acknowledge the operation', maxAgeSeconds: 180, decisions: {},
+    vantages: { [requiredPath.id]: locations.map(item => ({ ...item, endpoint })) } },
   start + keyOffset);
   trust.monitor(target, id, 'operator', { version: enrolled.version, policy }, start + keyOffset);
   keyFixture[id] = { ...observation, workflow: id, version: enrolled.version, path: requiredPath.id, vantage: locations[0].id, endpoint };
@@ -1021,6 +1091,8 @@ if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GR
   study: study.evidence, acrossWorkflows: targetStudy.evidence, partialSource: after.evidence,
   algorithmQueries, incompleteTls: incompleteQuery.evidence,
   missingTls: missingTls.evidence, unknownRsaSize: unknownRsaSize.evidence, observedDifferentTls: observedDifferentTls.evidence,
+  delegatedIdentityLookup: { pinned: exactPinnedPrincipal.evidence, unknown: exactUnknownIdentity.evidence,
+    agent: exactAgentRole.evidence, principal: exactPrincipalRole.evidence, absent: exactAbsentIdentity.evidence },
   exactAlgorithmLookup: { unknown: exactMissingAlgorithm.evidence, absent: exactAbsentAlgorithm.evidence,
     rsaFamily: exactRsaFamily.evidence, rsa2048: exactRsa2048.evidence, known: exactKnownAlgorithm.evidence },
   missingCa: missingCa.evidence, unknownCa: unknownCa.evidence, differentCa: differentCa.evidence,
