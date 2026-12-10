@@ -21,6 +21,12 @@ node src/release-cli.mjs admit-artifact --config verification.json --artifact bu
 
 `admit-artifact` exits `0` on acceptance, `1` for a signed denial, and `2` on a command or verification error. It writes the signed result for either policy decision. Omit `--manifest` to record that a manifest is missing.
 
+## Trace affected workflows before retiring a signing key
+
+Open **Directed trust graph** and use **Find an installed artifact signer**. Enter the SHA-256 fingerprint of the publisher's DER SubjectPublicKeyInfo. The target-wide report traces the signer through the signed admission and installed artifact to the workflow path and support group. The deployment proof applies to the exact workflow revision, path, release, and operation. Keep paths with expired evidence or missing installed-byte observations in the Unknown coverage list, including paths enrolled for artifact verification. A signed runtime acceptance shows that an operation exercised a signer. The deployment observer supplies separate proof of the installed bytes.
+
+Download the signed report for offline replay using the enrolled target verification file. The [candidate recovery rehearsal](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery) checks altered bytes, rollback, replacement, expiry, and zero matches for the superseded publisher. See the [workflow impact acceptance criteria](must-have-features.md#p0--first-partner-order-pilot).
+
 ## Verify deployment or rollback
 
 Once the deployment worker records an applied receipt, the deployment observer reads the actual installed artifact and signs its digest for the exact release and operation. Supply the intent's `releaseId`, `operationId`, and `git` plus the signed release observation's `requestId` in `operation.json`.

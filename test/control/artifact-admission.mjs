@@ -86,7 +86,7 @@ const owner = { id: 'checkout', name: 'Checkout operations' };
 const entry = { id: 'checkout-api', name: 'Checkout API', ci: { id: 'checkout-ci', owner, support: owner } };
 const from = { id: 'entry:checkout', name: 'Checkout customer' };
 const path = { id: hash({ from: from.id, to: entry.id }), from, to: entry, sources: ['configured-entry'] };
-const snapshot = trust.discover(targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] }] });
+const snapshot = trust.discover(targetId, { workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] }], services: [entry], unmatched: [] });
 const consumers = ['checkout-process', 'partner-bundle'].map((id, index) => ({ id, path: path.id, vantage: null,
   store: 'static-bundle', refresh: index ? 'manual' : 'automatic', issuer: evidenceKeyId(issuingSource.publicKey),
   distribution: evidenceKeyId(distributionSource.publicKey), runtime: evidenceKeyId(runtime.publicKey) }));
@@ -95,7 +95,9 @@ const artifactDecision = { profile: 'artifact-signature', action: 'settle-order'
 const workflow = trust.confirm(targetId, 'checkout', principal.id, { snapshot: hash(snapshot), requiredPaths: [path.id], maxAgeSeconds: 60,
   successCriterion: 'Checkout returns the expected settled-order response', consumers, decisions: { [path.id]: artifactDecision } });
 trust.monitor(targetId, workflow.id, principal.id, { version: workflow.version, policy });
-const graph = new TrustGraph(trust, { map: () => ({ workflows: snapshot.workflows }) }, database);
+const graph = new TrustGraph(trust, { map: () => ({ workflows: trust.snapshot(targetId).workflows }) }, database);
+const signerLookup = artifactSignerSha256 => ({ scope: 'target', direction: 'consumers', action: 'revoke', artifactSignerSha256 });
+const lookupSigner = (signer, at = Date.now()) => graph.report(targetId, null, signerLookup(evidenceKeyId(signer.publicKey)), at).evidence;
 function impact(now, kind, ref, confidence = 'confirmed') {
   const view = graph.view(targetId, workflow.id, now);
   const subject = view.nodes.find(node => node.kind === kind && node.ref === ref);
@@ -263,6 +265,7 @@ try {
   const mismatch = submit('observe', mountedObservation(wrong, 'deployment', candidateRevision), mismatchId);
   assert.equal(mismatch.status, 'rollback-required');
   assert.equal(mismatch.finding, 'deployed-artifact-mismatch');
+  const mismatchSignerImpact = lookupSigner(retired);
   const mismatchGraph = graph.view(targetId, workflow.id);
   assert.ok(mismatchGraph.gaps.some(gap => gap.source === mismatchId && gap.reason.includes('signing evidence')));
   assert.ok(!mismatchGraph.nodes.some(node => node.ref === evidenceKeyId(retired.publicKey)));
@@ -283,6 +286,7 @@ try {
   const rollbackHealth = trust.healthReport(targetId, workflow.id, recoveryAt);
   assert.equal(verifyCbomCoverage(rollbackInventory, rollbackHealth, scope, Date.now(), recoveryExport).artifactDeployment.role, 'recovery');
   const rollbackImpact = impact(recoveryAt, 'credential', evidenceKeyId(publisher.publicKey));
+  const rollbackSignerImpact = lookupSigner(publisher, recoveryAt);
 
   const replacement = await approveCandidate();
   const targets = Object.fromEntries(consumers.map(rule => [rule.id, successorDigest]));
@@ -398,11 +402,19 @@ try {
   assert.ok(inventory.releases.some(record => record.deployment?.status === 'historical'));
   assert.equal(inventory.releases.find(record => record.deployment?.status === 'observed')?.id, replacement);
   const replacementImpact = impact(inventoryAt, 'credential', evidenceKeyId(successorPublisher.publicKey));
+  const currentSignerImpact = lookupSigner(successorPublisher, inventoryAt);
+  const replacedSignerImpact = lookupSigner(publisher, inventoryAt);
   const algorithmImpact = impact(inventoryAt, 'algorithm', 'artifact-signature:Ed25519');
   const replacementGraph = graph.view(targetId, workflow.id, inventoryAt);
   assert.ok(!replacementGraph.nodes.some(node => node.kind === 'credential' && node.ref === evidenceKeyId(publisher.publicKey)));
   const expiredAt = Date.parse(verified.deployedArtifact.observedAt) + scope.trust.maxObservationAgeSeconds * 1000;
   const expiredImpact = impact(expiredAt, 'credential', evidenceKeyId(successorPublisher.publicKey), 'unknown');
+  const expiredSignerImpact = lookupSigner(successorPublisher, expiredAt);
+  const missingRelease = openSignedEnvelope(currentSignerImpact, 'trust-target-graph-impact', [scope.coordinator]).payload;
+  const currentGraph = missingRelease.records[0].graph;
+  delete currentGraph.documents[currentGraph.artifactSignerLookup.receipts[0]];
+  assert.throws(() => verifyTrustExport(seal(missingRelease, coordinator.privateKey), 'trust-target-graph-impact', scope),
+    /Artifact release proof is missing/);
   const relabeled = openSignedEnvelope(replacementImpact, 'trust-graph-impact', [scope.coordinator]).payload;
   const provenSigner = relabeled.graph.edges.find(edge => edge.relation === 'authenticates-with' &&
     edge.sources.some(item => item.kind === 'artifact-deployment'));
@@ -449,6 +461,15 @@ try {
       assert.equal(response.status, 200);
       return response.json();
     };
+    const response = await fetch('http://127.0.0.1:' + port + '/api/v1/trust-settings/' + targetId + '/graph-impact', {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify(signerLookup(evidenceKeyId(successorPublisher.publicKey))),
+    });
+    assert.equal(response.status, 200);
+    const exact = await response.json();
+    const verified = verifyTrustExport(exact.evidence, 'trust-target-graph-impact', scope);
+    assert.equal(verified.matched, 1);
+    assert.deepEqual(verified.workflowDependencies.map(item => item.workflow), [workflow.id]);
     const exported = verifyTrustExport(await get('-export'), 'trust-incident', scope);
     assert.deepEqual((await get('')).deploymentContext, recoveredIncident.deploymentContext);
     assert.deepEqual(exported.deploymentContext, recoveredIncident.deploymentContext);
@@ -460,7 +481,7 @@ try {
   const settlementEntry = { id: 'entry:settlement', name: 'Settlement customer' };
   const settlementPath = { ...path, id: hash({ from: settlementEntry.id, to: entry.id }), from: settlementEntry };
   const settlement = { id: 'settlement', name: 'Settlement', entry, edges: [settlementPath] };
-  const settlementSnapshot = trust.discover(targetId, { workflows: [...snapshot.workflows, settlement] });
+  const settlementSnapshot = trust.discover(targetId, { ...snapshot, workflows: [...snapshot.workflows, settlement] });
   const sourceId = 'checkout-artifact-runtime';
   const settlementOutcome = { source: 'settlement-ledger', assertion: 'settlement-recorded', provenance: 'application' };
   let clock = Date.now();
@@ -527,6 +548,11 @@ try {
   const retiredObservation = openSignedEnvelope(retiredOperation.telemetry, 'workflow-telemetry', scope.trust.evidenceKeys).payload.events[0];
   assert.equal(retiredObservation.reason, 'signer-denied');
 
+  const scopedSignerImpact = lookupSigner(successorPublisher, clock);
+  const scopedSigner = verifyTrustExport(scopedSignerImpact, 'trust-target-graph-impact', scope);
+  assert.deepEqual(scopedSigner.workflowDependencies.map(item => item.workflow), [workflow.id]);
+  assert.deepEqual(scopedSigner.coverageWorkflows.map(item => item.workflow), [settlement.id]);
+
   if (process.env.TRUSTSPAN_ARTIFACT_CBOM) writeFileSync(process.env.TRUSTSPAN_ARTIFACT_CBOM, JSON.stringify(bom, null, 2) + '\n');
   if (process.env.TRUSTSPAN_ARTIFACT_EVIDENCE) {
     writeFileSync(process.env.TRUSTSPAN_ARTIFACT_EVIDENCE, JSON.stringify({ schemaVersion: 2, scenario: 'artifact-recovery', sourceRevision: source,
@@ -540,7 +566,9 @@ try {
       candidateDeploymentIncident, recoveredDeploymentIncident,
       monitoringPolicyChange: { switchedHealth, switchedPolicy, resumedMonitoring },
       inventory: inventoryProof, health: inventoryHealth, rollbackInventory, rollbackHealth,
-      rollbackImpact, replacementImpact, algorithmImpact, expiredImpact, artifactRuntime }, null, 2) + '\n');
+      rollbackImpact, replacementImpact, algorithmImpact, expiredImpact, artifactRuntime,
+      artifactSignerLookups: { mismatch: mismatchSignerImpact, rollback: rollbackSignerImpact, current: currentSignerImpact,
+        replaced: replacedSignerImpact, expired: expiredSignerImpact, scoped: scopedSignerImpact } }, null, 2) + '\n');
   }
   console.log('Verified retired signer denial, deployment rollback, replacement, stale consumer hold, manual reload, and offline release and rollout evidence.');
 } finally {

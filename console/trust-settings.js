@@ -507,7 +507,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       if (!results.length) {
         const material = { certificate: 'certificate', issuer: 'issuer', audience: 'audience', credential: 'key', algorithm: 'algorithm',
           workload: 'agent', 'service-account': 'principal', policy: 'policy', 'consumer-digest': 'trust material' };
-        node(output, 'p', 'No workflows matched this ' + material[selectedSubject.kind] + ' in the search.');
+        const name = selectedSubject.purpose === 'installed-artifact-signer' ? 'artifact signing key' : material[selectedSubject.kind];
+        node(output, 'p', 'No workflows matched this ' + name + ' in the search.');
       }
       if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
       for (const item of results) {
@@ -562,7 +563,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           'token-signature': 'Unknown token signature coverage', 'tls-server-key': 'Unknown HTTPS server key coverage',
           ssh: 'Unknown SSH coverage', 'delegated-identity': 'Unknown delegated identity coverage',
           'monitoring-policy': 'Unknown policy coverage', 'consumer-material': 'Unknown trust-store coverage',
-          'federated-credential': 'Unknown federated key coverage' };
+          'federated-credential': 'Unknown federated key coverage', 'installed-artifact-signer': 'Unknown installed artifact coverage' };
         const coverageTitle = coverageTitles[report.coverageProtocol] ??
           (report.subject?.kind === 'certificate' ? 'Unknown certificate coverage' : null);
         node(output, 'h4', coverageTitle ?? (hasConsumerGaps ? 'Unknown trust coverage' : 'Unknown TLS coverage'));
@@ -574,7 +575,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           for (const gap of item.gaps) {
             const name = item.nodes.find(candidate => candidate.id === gap.node)?.name ?? (gap.path ? 'Path ' + gap.path.slice(0, 12) : item.name);
             const row = node(list, 'li', '', 'trust-path');
-            node(row, 'strong', name + ' · ' + (gap.vantage ?? 'Default observer'));
+            const location = report.coverageProtocol === 'installed-artifact-signer' ? 'Deployment observer' : 'Default observer';
+            node(row, 'strong', name + ' · ' + (gap.vantage ?? location));
             const ownerLabel = gap.ownerSource === 'workflow-fallback' ? 'Workflow support group ' : 'Support group ';
             node(row, 'p', [certificateRoles[gap.certificateRole], gap.source, gap.reason, gap.owner?.name && ownerLabel + gap.owner.name]
               .filter(Boolean).join(' · '), 'meta');
@@ -699,6 +701,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       hint: 'Enter the 64-character SHA-256 digest of a CA bundle or public-key pin.', material: 'trust material' });
     fingerprintSearch({ title: 'Find a federated signing key', label: 'Federated key thumbprint', parameter: 'federatedCredentialSha256',
       hint: 'Enter the 64-character hexadecimal JWK thumbprint.', material: 'key' });
+    fingerprintSearch({ title: 'Find an installed artifact signer', label: 'Artifact signing key fingerprint', parameter: 'artifactSignerSha256',
+      hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.', material: 'artifact signer' });
     targetLookup('Find a federated issuer or audience', 'Trace verifier consumers', 'Tracing verifier consumers…', form => {
       const format = field(form, 'Search by', { choices: [
         ['issuer-url', 'Issuer URL'], ['issuer-digest', 'Issuer SHA-256'], ['audience-value', 'Token audience'], ['audience-digest', 'Audience SHA-256'],
