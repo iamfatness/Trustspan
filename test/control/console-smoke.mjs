@@ -3912,10 +3912,12 @@ try {
   };
   const stageInventory = () => importForm.getByRole('button', { name: 'Add declaration' }).click();
   const saveInventory = async () => {
+    const previousSummary = await importSummary.elementHandle();
     const pending = confirmPaths();
     await confirmWorkflow.click();
     const response = await pending;
     assert.equal(response.status(), 200, await response.text());
+    await page.waitForFunction(summary => !summary.isConnected, previousSummary);
     await importsStatus.getByText('CycloneDX declarations saved.', { exact: true }).waitFor();
     assert.equal(await importSummary.evaluate(el => document.activeElement === el), true);
     return response.json();
@@ -3970,9 +3972,120 @@ try {
   }
 
   await importForm.getByRole('checkbox', { name: new RegExp(hash(certificateBom).slice(0, 12)) }).uncheck();
+  await importsStatus.getByText('Declaration changes pending. Confirm required paths to save.', { exact: true }).waitFor();
   const keptKey = await saveInventory();
   assert.deepEqual(keptKey.cbomDeclarations.map(item => item.bomSha256), [hash(keyBom)]);
   console.log('Chrome verified scoped CycloneDX import, signed offline coverage, stale revision rejection, and removal of a declaration.');
+
+  const returnsSupport = { id: 'returns-support', name: 'Partner returns support' };
+  const returnsService = { id: 'returns-service', name: 'Partner returns gateway',
+    ci: { id: 'returns-ci', owner: { id: 'returns-owner', name: 'Returns owner' }, support: returnsSupport } };
+  const returnsEntry = { id: 'entry:returns', name: 'Returns client' };
+  const returnsPath = { id: hash({ from: returnsEntry.id, to: returnsService.id }), from: returnsEntry, to: returnsService,
+    sources: ['configured-entry'], lastSeen: null };
+  const fixtureDb = new DatabaseSync(join(dir, 'test.sqlite'));
+  const scopedOperations = new TrustOperations(fixtureDb, new Map([[selected.targetId, { selected }]]));
+  const currentTopology = scopedOperations.snapshot(selected.targetId);
+  scopedOperations.discover(selected.targetId, { ...currentTopology, services: [...currentTopology.services, returnsService],
+    workflows: [...currentTopology.workflows, { id: 'returns', name: 'Returns and partner refunds', entry: returnsService, edges: [returnsPath] }] });
+  fixtureDb.close();
+  const sendReturns = (action, value) => fetch(workflowAPI.replace(/\/checkout$/, '/returns') + '/' + action, {
+    method: 'POST', headers: { authorization: 'Bearer ' + roles.operator, 'content-type': 'application/json' }, body: JSON.stringify(value),
+  });
+  const currentDiscovery = await fetch(workflowAPI.replace(/\/checkout$/, ''), { headers: { authorization: 'Bearer ' + roles.operator } })
+    .then(response => response.json());
+  const returnsEndpoint = { ...httpsPin, hostname: 'returns.corp.example' };
+  const enrolledReturns = await sendReturns('confirm', { ...confirm, snapshot: currentDiscovery.snapshotHash,
+    requiredPaths: [returnsPath.id], vantages: { [returnsPath.id]: [
+      { id: 'returns-client', signer: evidenceKeyId(partnerObserver.publicKey), endpoint: returnsEndpoint },
+    ] } });
+  const returnsWorkflow = await enrolledReturns.json();
+  assert.equal(enrolledReturns.status, 200, returnsWorkflow.error);
+  assert.equal((await sendReturns('monitor', { version: returnsWorkflow.version, policy })).status, 200);
+  const affectedKey = hash('reused fixture HTTPS peer key');
+  const otherKey = hash('different fixture HTTPS peer key');
+  const peerProbe = (binding, leaf, key, signer) => seal({ schemaVersion: 1, kind: 'workflow-check',
+    targetSha256: selected.targetSha256, policy, lane: 'live', observedAt: new Date().toISOString(), identitySha256: hash(leaf),
+    trust: 'accepted', operation: 'failed', operationSha256: hash({ binding, leaf, key }),
+    detail: 'Synthetic order check did not pass',
+    transport: { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: 'X25519', publicKeyAlgorithm: 'ec',
+      rsaBits: null, curve: 'prime256v1', signatureOid: '1.2.840.10045.4.3.2', ...(key && { publicKeySha256: key }) }, ...binding }, signer);
+  for (const [vantage, key, signer] of [['east-client', affectedKey, observer.privateKey], ['west-client', otherKey, partnerObserver.privateKey]]) {
+    const check = await send('operator', 'check', peerProbe({ workflow: 'checkout', version: keptKey.version, path: edges[0].id,
+      vantage, endpoint: httpsPin, dns: transitionDns }, 'fixture checkout leaf ' + vantage, key, signer));
+    assert.equal(check.status, 200, await check.text());
+  }
+  const checkReturns = async key => {
+    const check = await sendReturns('check', peerProbe({ workflow: 'returns', version: returnsWorkflow.version, path: returnsPath.id,
+      vantage: 'returns-client', endpoint: returnsEndpoint }, 'a different fixture returns certificate', key, partnerObserver.privateKey));
+    assert.equal(check.status, 200, await check.text());
+  };
+  await checkReturns(null);
+  await openView(page, 'Trust setup');
+  await settingsView.selectOption('graph');
+  const keyLookup = page.getByText('Find an HTTPS server key', { exact: true });
+  await keyLookup.focus();
+  await keyLookup.press('Enter');
+  const fingerprint = page.getByLabel('Public key fingerprint', { exact: true });
+  const find = page.getByRole('button', { name: 'Find key', exact: true });
+  const trace = page.getByRole('button', { name: 'Trace trust relationships' });
+  await fingerprint.fill('incorrect');
+  await find.click();
+  await page.getByText('Enter a 64-character hexadecimal public key fingerprint.', { exact: true }).waitFor();
+  await fingerprint.fill(hash('absent key'));
+  await find.click();
+  await page.getByText('This workflow graph has no HTTPS observation for that fingerprint.', { exact: false }).waitFor();
+  await fingerprint.fill(affectedKey.toUpperCase());
+  await fingerprint.press('Enter');
+  assert.equal(await trace.evaluate(button => button === document.activeElement), true);
+  assert.equal(await page.getByLabel('Trace', { exact: true }).inputValue(), 'consumers');
+  assert.equal(await page.getByLabel('Search scope', { exact: true }).inputValue(), 'target');
+  await page.getByLabel('Proposed action', { exact: true }).selectOption('revoke');
+  await trace.click();
+  const unknownKeyHeading = page.getByRole('heading', { name: 'Unknown HTTPS server key coverage' });
+  await unknownKeyHeading.waitFor();
+  const keyResults = unknownKeyHeading.locator('..');
+  await keyResults.getByText('2 workflows searched · 1 workflow entry reached', { exact: true }).waitFor();
+  await keyResults.locator('summary').getByText(/^Checkout · [0-9]+ relationships?$/).press('Enter');
+  const affectedGateway = keyResults.locator('summary').getByText('Checkout gateway · service · confirmed', { exact: true });
+  await affectedGateway.press('Enter');
+  await affectedGateway.locator('..').getByText('Support group · Payments support', { exact: true }).waitFor({ state: 'visible' });
+  await keyResults.locator('summary').getByText('Returns and partner refunds', { exact: true }).press('Enter');
+  await keyResults.getByText('Partner returns gateway · returns-client', { exact: true }).waitFor();
+  await keyResults.getByText('The signed probe did not identify the TLS server public key · Support group Partner returns support', { exact: true }).waitFor();
+  const downloadKeyReview = async () => {
+    const pending = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download signed graph report' }).click();
+    return JSON.parse(readFileSync(await (await pending).path(), 'utf8'));
+  };
+  const missingKeyReport = await downloadKeyReview();
+  const keyReview = verifyTrustExport(missingKeyReport, 'trust-target-graph-impact', scope);
+  assert.equal(keyReview.coverageProtocol, 'tls-server-key');
+  assert.equal(keyReview.affectedWorkflows, 1);
+  assert.deepEqual(keyReview.coverageWorkflows[0].gaps.map(gap => [gap.vantage, gap.owner.id]), [['returns-client', returnsSupport.id]]);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS) {
+      await keyLookup.locator('..').screenshot({ path: join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'https-key-lookup-' + width + '.png') });
+      await keyResults.screenshot({ path: join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'https-key-coverage-' + width + '.png') });
+    }
+  }
+  if (process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'key-impact.json'), JSON.stringify(missingKeyReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_KEY_IMPACT_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
+  }
+  await checkReturns(affectedKey);
+  await trace.click();
+  await page.getByText('2 workflows searched · 2 workflow entries reached', { exact: true }).waitFor();
+  assert.equal(await unknownKeyHeading.count(), 0);
+  const sharedKeyReview = verifyTrustExport(await downloadKeyReview(), 'trust-target-graph-impact', scope);
+  assert.deepEqual(sharedKeyReview.workflowDependencies.map(item => item.workflow).sort(), ['checkout', 'returns']);
+  await checkReturns(otherKey);
+  await trace.click();
+  await page.getByText('2 workflows searched · 1 workflow entry reached', { exact: true }).waitFor();
+  assert.equal(await unknownKeyHeading.count(), 0);
+  console.log('Chrome verified exact HTTPS key lookup across certificates and workflows, attributed Unknown coverage, and signed impact export.');
   console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();
