@@ -7,7 +7,8 @@ import { validateTlsAnchorObservation } from './trust-bundles.mjs';
 import { hasHttpsEndpointPin, pathChecks, validateVantages, verifyHttpsEndpointPin, verifyLdapsAnchorEnrollment } from './trust-vantages.mjs';
 import { ldapsOperation } from './trust-ldaps.mjs';
 import { evaluateDecision, matchDecisionRule, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
-import { matchConsumer, unknownConsumerImpact, validateConsumerEvidence, verifyConsumerReport } from './trust-consumers.mjs';
+import { currentConsumerStage, hasComparableConsumerRuntime, matchConsumer, unknownConsumerImpact,
+  validateConsumerEvidence, validateConsumerRules, verifyConsumerReport } from './trust-consumers.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { validateTelemetryRules, verifyPeerAssociation } from './trust-telemetry.mjs';
@@ -156,6 +157,15 @@ const ownershipGapReasons = {
 const ownershipGap = node => ({ node: node.id, source: 'ServiceNow ownership', reason: ownershipGapReasons[node.ownershipIssue] });
 const targetLimits = { scanned: 25, included: 10, edges: 2500 };
 const artifactSignatureAlgorithm = 'artifact-signature:Ed25519';
+
+function consumerMaterialNode(rule, digest) {
+  const kind = rule.store === 'certificate-pin' ? 'certificate' : rule.store === 'public-key-pin' ? 'credential' : 'bundle';
+  return added(kind, digest, kind === 'bundle' ? 'Trust bundle' : 'Consumer pin');
+}
+
+function consumerStoreNode(workflow, rule) {
+  return added('trust-store', workflow + ':' + rule.id, rule.id + ' · ' + rule.store);
+}
 
 function loadedBundleMembers(rule, event) {
   return event.bundleMembers ?? (event.digest === rule.declaredBundle?.digest ? rule.declaredBundle.members : []);
@@ -462,7 +472,7 @@ function delegatedBindings(graph, subject, scope) {
 function graphConsumerSubject(node, graph) {
   if (node.kind === 'certificate') return { kind: 'certificate', id: node.ref };
   if (node.kind === 'bundle' || (node.kind === 'credential' && graph.edges.some(edge => edge.to === node.id &&
-    edge.relation === 'contains' && edge.sources.some(source => source.kind === 'consumer')))) {
+    edge.sources.some(source => ['consumer', 'consumer-digest-declaration', 'consumer-exercised'].includes(source.kind))))) {
     return { kind: 'consumer-digest', id: node.ref };
   }
   return null;
@@ -529,6 +539,27 @@ function graphConsumerGaps(graph, subject, report) {
     const owner = nodes.get(edge?.from)?.owner ?? graph.owner;
     return [{ node: nodes.has(store) ? store : null, path: consumer.path, vantage: consumer.observer, consumer,
       owner, reason: 'Consumer trust material is Unknown' }];
+  });
+}
+
+function consumerMaterialGaps(graph, report) {
+  const consumers = new Map((report?.consumers ?? []).map(row => [row.rule.id, row]));
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  return (graph.consumerStoreEnrollments ?? []).flatMap(({ rule, toRef }) => {
+    if (rule.store === 'certificate-pin') return [];
+    const row = consumers.get(rule.id);
+    const distinct = row?.stages.loaded.event?.digest && row?.stages.exercised.event?.digest &&
+      row.stages.loaded.event.digest !== row.stages.exercised.event.digest;
+    if (row && !distinct && hasComparableConsumerRuntime(row, report, 'consumer-digest') &&
+        ['loaded', 'exercised'].every(stage => typeof row.stages[stage].receivedAt === 'string')) return [];
+    const store = nodeId(consumerStoreNode(graph.workflow, rule));
+    const destination = nodeId(added('service', toRef));
+    const owner = nodes.get(destination)?.owner;
+    return [{ node: nodes.has(store) ? store : null, path: rule.path, vantage: rule.vantage,
+      consumer: { id: rule.id, path: rule.path, observer: rule.vantage, load: row?.stages.loaded.status ?? 'missing',
+        use: row?.stages.exercised.status ?? 'missing' },
+      owner: owner ?? graph.owner, ownerSource: owner ? 'path' : 'workflow-fallback',
+      reason: distinct ? 'Loaded and exercised digests differ' : 'Consumer trust material is Unknown' }];
   });
 }
 
@@ -655,6 +686,7 @@ function policyLookupEvidence(graph, scope) {
 function targetCoverageGaps(graph, subject, scope) {
   if (!subject) return [];
   if (subject.kind === 'policy') return policyLookupEvidence(graph, scope).gaps;
+  if (subject.kind === 'consumer-digest') return consumerMaterialGaps(graph, graphConsumerReport(graph, scope));
   if (Object.hasOwn(delegatedRoles, subject.purpose)) return delegatedCoverageGaps(graph, subject, scope);
   if (federationScopes[subject.purpose] || subject.purpose === tokenSignaturePurpose) return federatedCoverageGaps(graph, subject, scope);
   const consumerGaps = subject.consumer ? graphConsumerGaps(graph, subject.consumer, graphConsumerReport(graph, scope)) : [];
@@ -724,6 +756,7 @@ const fingerprintSubjects = {
   tlsServerKeySha256: { kind: 'credential', name: 'HTTPS server public key', purpose: serverKeyPurpose },
   certificateSha256: { kind: 'certificate', name: 'X.509 certificate' },
   policySha256: { kind: 'policy', name: 'Workflow monitoring policy' },
+  consumerDigestSha256: { kind: 'consumer-digest', name: 'Consumer trust material', purpose: 'consumer-material' },
   issuerSha256: { kind: 'issuer', name: 'Federated issuer', purpose: issuerPurpose },
   audienceSha256: { kind: 'audience', name: 'Token audience', purpose: audiencePurpose },
   actorSha256: { kind: 'workload', name: 'Delegated agent', purpose: 'delegated-actor' },
@@ -787,7 +820,20 @@ function delegatedIdentityEdge(edge, subject) {
       edge.from === nodeId(delegatedVerifier(source.path, source.name)));
 }
 
+function consumerMaterialEdge(edge, nodes, digest) {
+  const from = nodes.get(edge.from);
+  const to = nodes.get(edge.to);
+  return from?.kind === 'trust-store' && ['bundle', 'credential'].includes(to?.kind) && to.ref === digest &&
+    edge.sources.some(source => ['consumer', 'consumer-declaration', 'consumer-digest-declaration', 'consumer-exercised'].includes(source.kind));
+}
+
+function matchingConsumerMaterials(graph, digest) {
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  return graph.edges.filter(edge => consumerMaterialEdge(edge, nodes, digest)).map(edge => edge.to);
+}
+
 function exactTargetMatch(graph, subject) {
+  if (subject.kind === 'consumer-digest') return matchingConsumerMaterials(graph, subject.ref).length > 0;
   if (subject.kind === 'policy') return graph.policy === subject.ref;
   if (Object.hasOwn(delegatedRoles, subject.purpose)) return graph.edges.some(edge => delegatedIdentityEdge(edge, subject));
   if (subject.kind === 'algorithm') return matchingAlgorithmNodes(graph, subject).length > 0;
@@ -809,7 +855,8 @@ function exactTargetMatch(graph, subject) {
 function targetWorkflowInput(input, graph, exactSubject) {
   if (!exactSubject) return { ...input, revision: graph.revision };
   return { scope: input.scope, direction: input.direction, action: input.action, revision: graph.revision,
-    ...(exactSubject.kind === 'algorithm' ? { algorithmRef: exactSubject.ref } : { subject: exactSubject.id }),
+    ...(exactSubject.kind === 'algorithm' ? { algorithmRef: exactSubject.ref } :
+      exactSubject.kind === 'consumer-digest' ? { consumerDigestSha256: exactSubject.ref } : { subject: exactSubject.id }),
     ...(Object.hasOwn(delegatedRoles, exactSubject.purpose) && { identityRole: exactSubject.purpose }) };
 }
 
@@ -989,7 +1036,7 @@ export class TrustGraph {
   }
 
   view(target, id, now = Date.now(), includeEvidence = false, state = this.#targetState(target, now),
-    { certificateFingerprint, policyFingerprint } = {}) {
+    { certificateFingerprint, policyFingerprint, consumerMaterialSearch = false } = {}) {
     const scope = this.trust.scope(target);
     const { topology, discoveryHealth } = state;
     const workflow = state.workflows.find(item => item.id === id);
@@ -1185,10 +1232,12 @@ export class TrustGraph {
     const consumerState = workflow.consumers ? this.trust.consumers.assess(workflow, scope, workflow.policy, 'live', now,
       workflow.monitoringSince ?? '', {}, true) : [];
     const hasConsumerCoverage = consumerState.length && workflow.policy && workflow.monitoringSince;
+    const consumerStoreEnrollments = [];
     for (const consumer of consumerState) {
       const { rule, stages } = consumer;
       const item = paths.get(rule.path);
-      const trustStore = added('trust-store', id + ':' + rule.id, rule.id + ' · ' + rule.store);
+      const trustStore = consumerStoreNode(id, rule);
+      consumerStoreEnrollments.push({ rule, fromRef: item.from.id, toRef: item.to.id, locations: workflow.vantages?.[rule.path] ?? null });
       const enrollment = { from: service(item.to), to: trustStore, relation: 'loads-from' };
       attach(enrollment,
         { name: 'consumer-enrollment', kind: 'rule', status: 'declared', at: workflow.confirmedAt }, [item.to.ci?.support]);
@@ -1200,15 +1249,17 @@ export class TrustGraph {
         for (const member of declaredBundle.members) {
           attach({ from: bundle, to: added('certificate', member, 'CA certificate'), relation: 'contains' }, { ...declaration, status: 'declared' });
         }
+      } else if (rule.declaredDigest) {
+        attach({ from: trustStore, to: consumerMaterialNode(rule, rule.declaredDigest), relation: 'contains' },
+          { name: rule.id, kind: 'consumer-digest-declaration', status: 'declared', at: workflow.confirmedAt, path: rule.path, vantage: rule.vantage });
       }
       const loaded = stages.loaded;
       if (loaded.event?.digest) {
-        const kind = rule.store === 'certificate-pin' ? 'certificate' : rule.store === 'public-key-pin' ? 'credential' : 'bundle';
-        const material = added(kind, loaded.event.digest, kind === 'bundle' ? 'Trust bundle' : 'Loaded trust material');
+        const material = consumerMaterialNode(rule, loaded.event.digest);
         const status = ['observed', 'different-digest'].includes(loaded.status) ? 'observed' : 'unknown';
         const origin = { name: rule.id, kind: 'consumer', status, at: loaded.event.observedAt, vantage: rule.vantage, path: rule.path, rule };
         attach({ from: trustStore, to: material, relation: 'contains' }, origin, [], loaded.evidence);
-        if (kind === 'bundle') {
+        if (material.kind === 'bundle') {
           const members = loadedBundleMembers(rule, loaded.event);
           if (status === 'observed' && members.length) {
             attach(enrollment, { ...origin, fromRef: item.from.id }, [], loaded.evidence);
@@ -1219,6 +1270,14 @@ export class TrustGraph {
             attach({ from: material, to: added('certificate', member, 'CA certificate'), relation: 'contains' }, origin, [], loaded.evidence);
           }
         }
+      }
+      const exercised = stages.exercised;
+      if (exercised.event?.digest) {
+        const status = currentConsumerStage(consumer, 'exercised', { at: context.at, since: workflow.monitoringSince,
+          maxAgeSeconds: workflow.maxAgeSeconds }) && typeof exercised.receivedAt === 'string' ? 'observed' : 'unknown';
+        attach({ from: trustStore, to: consumerMaterialNode(rule, exercised.event.digest), relation: 'authenticates-with' },
+          { name: rule.id, kind: 'consumer-exercised', status, at: exercised.event.observedAt, path: rule.path, vantage: rule.vantage },
+          [], exercised.evidence);
       }
       if (!loaded.event?.digest || loaded.status === 'stale') {
         gaps.push({ node: node(trustStore), source: rule.id, reason: 'Effective loaded digest is unverified' });
@@ -1354,6 +1413,7 @@ export class TrustGraph {
         ...probeReceiptTimingGaps(selected, receiptTimes)],
       tlsAlgorithmGaps: algorithms, tlsTrustAnchorGaps: anchors, workflowPathReview,
       ...(hasConsumerCoverage && { consumerCoverageSha256: hash(consumerState) }),
+      ...((consumerStoreEnrollments.length || consumerMaterialSearch) && { consumerStoreEnrollments, consumerConfirmedAt: workflow.confirmedAt }),
       truncated: selected.length !== edges.size || peers.some(source => source.truncated) };
     if (workflow.reviewedGraphPathDetails) {
       published.reviewedGraphPathStates = reviewedGraphPathStates(workflow.reviewedGraphPathDetails, published);
@@ -1421,6 +1481,7 @@ export class TrustGraph {
       const candidate = this.view(target, workflow.id, now, true, state, {
         ...(exactSubject?.kind === 'certificate' && { certificateFingerprint: exactSubject.ref }),
         ...(exactSubject?.kind === 'policy' && { policyFingerprint: exactSubject.ref }),
+        consumerMaterialSearch: exactSubject?.kind === 'consumer-digest',
       });
       truncated ||= candidate.truncated;
       const matched = exactSubject ? exactTargetMatch(candidate, exactSubject) : candidate.nodes.some(node => node.id === input.subject);
@@ -1438,7 +1499,7 @@ export class TrustGraph {
     }
     const subject = exactSubject ?? withTlsServerKey(
       withTlsCertificateRoles(targetCoverageSubject(anchor.result.subject, anchor.graph, includeConsumers, true), tlsCertificateRoles(records)), records);
-    const coverageProtocol = subject?.kind === 'policy' ? 'monitoring-policy' : coverageProtocols[subject?.purpose];
+    const coverageProtocol = graphCoverageProtocol(subject);
     const coverageRecords = [];
     const coverageWorkflows = [];
     const addCoverage = (graph, gaps) => {
@@ -1500,6 +1561,12 @@ export class TrustGraph {
   }
 }
 
+function graphCoverageProtocol(subject) {
+  if (subject?.kind === 'policy') return 'monitoring-policy';
+  if (subject?.kind === 'consumer-digest') return 'consumer-material';
+  return coverageProtocols[subject?.purpose];
+}
+
 function verifyTlsCertificateRoles(payload, subject, records) {
   if (Object.hasOwn(payload, 'tlsCertificateRoles')) {
     const roles = tlsCertificateRoles(records);
@@ -1552,7 +1619,7 @@ export function verifyTargetGraphImpact(payload, scope) {
   const baseCoverage = !exactSubject && Object.hasOwn(payload, 'coverageRecords') ? targetCoverageSubject(payload.records[0].result.subject,
     payload.records[0].graph, payload.includeConsumerCoverage === true, payload.includeTlsCertificateCoverage === true) : null;
   const subject = exactSubject ?? withTlsServerKey(verifyTlsCertificateRoles(payload, baseCoverage, payload.records), payload.records);
-  const coverageProtocol = subject?.kind === 'policy' ? 'monitoring-policy' : coverageProtocols[subject?.purpose];
+  const coverageProtocol = graphCoverageProtocol(subject);
   const policyEvaluations = [];
   if (Object.hasOwn(payload, 'includeConsumerCoverage')) assert.ok(payload.includeConsumerCoverage === true && subject?.consumer,
     'Consumer coverage requires a supported trust material query');
@@ -1561,6 +1628,8 @@ export function verifyTargetGraphImpact(payload, scope) {
     assert.ok(Object.hasOwn(payload, 'coverageRecords'), 'The server key query omitted coverage scope');
   }
   function verifyRecord(item) {
+    if (exactSubject?.kind === 'consumer-digest') assert.ok(Array.isArray(item.graph.consumerStoreEnrollments),
+      'Exact consumer material query omitted the trust-store enrollment scope');
     if (exactSubject?.kind === 'policy' || Object.hasOwn(item.graph, 'policyLookup')) {
       assert.ok(exactSubject?.kind === 'policy' && item.graph.policyLookup?.fingerprint === exactSubject.ref,
         'Workflow policy scope differs from the target query');
@@ -1640,6 +1709,51 @@ function sourceStatus(latest, deadline, now) {
   return deadline <= now ? 'stale' : 'current';
 }
 
+function verifyConsumerStoreScope(graph, scope, report) {
+  const enrollments = graph.consumerStoreEnrollments;
+  assert.ok(Array.isArray(enrollments) && enrollments.length <= 50 && validTime(graph.consumerConfirmedAt) &&
+    graph.consumerConfirmedAt <= graph.at, 'Invalid trust-store enrollment scope');
+  const paths = new Map();
+  const locations = {};
+  for (const enrollment of enrollments) {
+    requireShape(enrollment, ['rule', 'fromRef', 'toRef', 'locations']);
+    const { rule, fromRef, toRef } = enrollment;
+    assert.match(fromRef, refPattern);
+    assert.match(toRef, refPattern);
+    assert.ok(rule.path === hash({ from: fromRef, to: toRef }) && graph.workflowPathReview?.required.includes(rule.path),
+      'Consumer store is outside required workflow paths');
+    paths.set(rule.path, { id: rule.path });
+    if (Object.hasOwn(locations, rule.path)) assert.deepEqual(locations[rule.path], enrollment.locations);
+    else locations[rule.path] = enrollment.locations;
+  }
+  const requiredPaths = [...paths.values()];
+  const vantages = validateVantages(Object.fromEntries(Object.entries(locations).filter(([, value]) => value !== null)),
+    requiredPaths, scope.trust.evidenceKeys);
+  const rules = validateConsumerRules(enrollments.map(item => item.rule), requiredPaths, scope.trust.evidenceKeys, vantages);
+  if (report) assert.deepEqual(rules, report.consumers.map(row => row.rule), 'Graph trust stores differ from the signed consumer report');
+  if (!graph.truncated) {
+    const edges = new Map(graph.edges.map(edge => [edge.id, edge.sources]));
+    const rows = new Map((report?.consumers ?? []).map(row => [row.rule.id, row]));
+    for (const { rule, toRef } of enrollments) {
+      const store = consumerStoreNode(graph.workflow, rule);
+      const enrollment = edgeId({ from: added('service', toRef), to: store, relation: 'loads-from' });
+      assert.ok(edges.get(enrollment)?.some(source => source.name === 'consumer-enrollment'), 'Graph omitted an enrolled trust store');
+      function requireMaterial(digest, relation, kind) {
+        if (!digest) return;
+        const edge = edgeId({ from: store, to: consumerMaterialNode(rule, digest), relation });
+        assert.ok(edges.get(edge)?.some(source => source.kind === kind && source.name === rule.id),
+          'Graph omitted required consumer material evidence');
+      }
+      const declaration = rule.declaredBundle?.digest ?? rule.declaredDigest;
+      requireMaterial(declaration, 'contains', rule.declaredBundle ? 'consumer-declaration' : 'consumer-digest-declaration');
+      const stages = rows.get(rule.id)?.stages;
+      requireMaterial(stages?.loaded.event?.digest, 'contains', 'consumer');
+      requireMaterial(stages?.exercised.event?.digest, 'authenticates-with', 'consumer-exercised');
+    }
+  }
+  return new Map(enrollments.map(item => [item.rule.id, item]));
+}
+
 function verifyMtlsCertificateScope(graph, scope) {
   const query = graph.mtlsCertificateQuery;
   requireShape(query, ['fingerprint', 'sources']);
@@ -1685,6 +1799,8 @@ export function verifyGraphImpact(payload, scope) {
   const verifiedReceiptReferences = new Set();
   const mtlsEnrollments = graph.mtlsCertificateQuery ? verifyMtlsCertificateScope(graph, scope) : null;
   const policyCoverage = Object.hasOwn(graph, 'policyLookup') ? policyLookupEvidence(graph, scope) : null;
+  const consumerReport = graphConsumerReport(graph, scope, coordinatorBuild);
+  const consumerEnrollments = Object.hasOwn(graph, 'consumerStoreEnrollments') ? verifyConsumerStoreScope(graph, scope, consumerReport) : null;
   const httpsLocations = graph.requiredHttpsLocations ?? {};
   const httpsPaths = Object.keys(httpsLocations);
   assert.ok(httpsPaths.length <= 100 && httpsPaths.every(path => sha256.test(path)), 'Invalid graph HTTPS enrollment paths');
@@ -1940,6 +2056,7 @@ export function verifyGraphImpact(payload, scope) {
   }
   const cbomLinks = new Set(cbomGraphLinks(graph.cbomImports).map(({ edge, source }) => hash({ id: edgeId(edge), source })));
   const seenRetiredChecks = new Set();
+  const observedConsumers = new Map((consumerReport?.consumers ?? []).map(row => [row.rule.id, row]));
   for (const edge of graph.edges) {
     const from = nodes.get(edge.from);
     const to = nodes.get(edge.to);
@@ -2213,9 +2330,36 @@ export function verifyGraphImpact(payload, scope) {
           assert.ok(delegatedIdentityEdges(verifier, rule).some(item => edge.id === edgeId(item)),
             'Delegated relationship differs from the enrolled identity');
         }
+      } else if (source.kind === 'consumer-digest-declaration' || source.kind === 'consumer-exercised') {
+        const enrollment = consumerEnrollments?.get(source.name);
+        assert.ok(enrollment && from.id === nodeId(consumerStoreNode(graph.workflow, enrollment.rule)),
+          'Consumer material is outside the signed trust-store enrollment');
+        const { rule } = enrollment;
+        const { path, vantage } = rule;
+        if (source.kind === 'consumer-digest-declaration') {
+          assert.ok(rule.declaredDigest && !rule.declaredBundle && edge.relation === 'contains' &&
+            to.id === nodeId(consumerMaterialNode(rule, rule.declaredDigest)), 'Material differs from the declared digest');
+          assert.deepEqual(source, { name: rule.id, kind: 'consumer-digest-declaration', status: 'declared',
+            at: graph.consumerConfirmedAt, path, vantage, reference: null });
+        } else {
+          const row = observedConsumers.get(rule.id);
+          const use = row?.stages.exercised;
+          assert.ok(use?.event?.digest && use.evidence && edge.relation === 'authenticates-with' &&
+            to.id === nodeId(consumerMaterialNode(rule, use.event.digest)), 'Material differs from the signed consumer use');
+          const status = currentConsumerStage(row, 'exercised', consumerReport) && typeof use.receivedAt === 'string' ? 'observed' : 'unknown';
+          assert.deepEqual(source, { name: rule.id, kind: 'consumer-exercised', status,
+            at: use.event.observedAt, path, vantage, reference: hash(use.evidence) });
+          assert.deepEqual(documents[source.reference], use.evidence, 'Graph omitted the signed consumer use receipt');
+        }
       } else if (source.kind === 'consumer') {
         const { payload: event, signer } = readProof(source.reference, 'workflow-consumer');
         const { rule } = source;
+        if (consumerEnrollments) {
+          assert.deepEqual(rule, consumerEnrollments.get(source.name)?.rule, 'Load evidence differs from the enrolled store');
+          const loaded = observedConsumers.get(rule.id)?.stages.loaded;
+          assert.ok(loaded?.evidence && source.reference === hash(loaded.evidence),
+            'Graph load differs from the current signed consumer report');
+        }
         validateConsumerEvidence(event);
         matchConsumer(event, signer, rule);
         assert.ok(event.stage === 'loaded' && event.lane === 'live' && event.policy === graph.policy && event.observedAt <= graph.at);
@@ -2253,6 +2397,8 @@ export function verifyGraphImpact(payload, scope) {
         assert.ok(cbomLinks.delete(hash({ id: edge.id, source })), 'CycloneDX relationship differs from the signed declaration');
       } else if (source.kind === 'consumer-declaration') {
         const { rule } = source;
+        if (consumerEnrollments) assert.deepEqual(rule, consumerEnrollments.get(source.name)?.rule,
+          'Bundle declaration differs from the enrolled store');
         assert.match(rule.id, identifier);
         assert.match(rule.path, sha256);
         assert.ok(bundleStores.includes(rule.store) && source.name === rule.id && source.path === rule.path && source.vantage === rule.vantage);
@@ -2417,7 +2563,6 @@ export function verifyGraphImpact(payload, scope) {
   if (policyCoverage?.evaluation) assert.ok(graph.edges.some(edge => edge.relation === policyRelation),
     'Graph omitted the active workflow policy relationship');
   assert.deepEqual(result, traverseGraph(graph, input), 'Graph traversal differs from the signed dependency snapshot');
-  const consumerReport = graphConsumerReport(graph, scope, coordinatorBuild);
   const consumerGaps = input.direction === 'consumers' ?
     graphConsumerGaps(graph, graphConsumerSubject(result.subject, graph), consumerReport) : [];
   verifyQueryMeasurement(payload.queryMeasurement, [graph], 1);
@@ -2467,7 +2612,12 @@ export function traverseGraph(graph, input) {
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   let subject;
   let starts;
-  if (Object.hasOwn(input, 'algorithmRef')) {
+  if (Object.hasOwn(input, 'consumerDigestSha256')) {
+    assert.ok(input.direction === 'consumers' && !Object.hasOwn(input, 'subject'), 'Trace consumers from a trust-store digest');
+    subject = exactTargetSubject({ scope: 'target', direction: input.direction, action: input.action,
+      consumerDigestSha256: input.consumerDigestSha256 });
+    starts = new Set(matchingConsumerMaterials(graph, subject.ref));
+  } else if (Object.hasOwn(input, 'algorithmRef')) {
     assert.ok(input.direction === 'consumers' && !Object.hasOwn(input, 'subject'), 'Trace consumers from an algorithm reference');
     subject = directAlgorithmSubject(input.algorithmRef);
     starts = new Set(matchingAlgorithmNodes(graph, subject).map(node => node.id));
@@ -2508,7 +2658,9 @@ export function traverseGraph(graph, input) {
     }
     if (result.size === limits.matches) { truncated = queue.length > 0 || connections.has(state.id) || truncated; break; }
     for (const edge of connections.get(state.id) ?? []) {
-      if (edge.relation === 'alternative' || (identity && starts.has(state.id) && !delegatedIdentityEdge(edge, identity))) continue;
+      if (edge.relation === 'alternative') continue;
+      if (starts.has(state.id) && ((identity && !delegatedIdentityEdge(edge, identity)) ||
+        (subject.kind === 'consumer-digest' && !consumerMaterialEdge(edge, nodes, subject.ref)))) continue;
       const id = reverse ? edge.from : edge.to;
       if (seen.has(id)) continue;
       if (state.route.length >= limits.depth) { truncated = true; continue; }

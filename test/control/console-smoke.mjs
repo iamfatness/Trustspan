@@ -2141,6 +2141,26 @@ try {
   await policySearch.getByText('No workflows matched this policy in the search.', { exact: true }).waitFor();
   await policyLookup.press('Enter');
   console.log('Chrome verified active policy lookup, signed same-cutoff coverage, and a no-match policy search.');
+  const storeLookup = page.getByText('Find a trust-store digest', { exact: true });
+  await storeLookup.press('Enter');
+  const storeSearch = storeLookup.locator('..');
+  const storeDigest = storeSearch.getByLabel('Trust-store digest', { exact: true });
+  const traceStore = storeSearch.getByRole('button', { name: 'Trace trust material consumers', exact: true });
+  await storeDigest.fill(consoleBundle.digest);
+  await traceStore.click();
+  await storeSearch.getByText(/1 workflow entry reached/).waitFor();
+  const storeDownload = page.waitForEvent('download');
+  await storeSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+  const storeReceipt = verifyTrustExport(JSON.parse(readFileSync(await (await storeDownload).path(), 'utf8')), 'trust-target-graph-impact', scope);
+  assert.deepEqual([storeReceipt.subject.ref, storeReceipt.workflowDependencies[0].workflow], [consoleBundle.digest, 'checkout']);
+  assert.ok(storeReceipt.coverageWorkflows.find(row => row.workflow === 'checkout').gaps.some(gap =>
+    gap.consumer.id === 'checkout-bundle' && gap.consumer.use === 'unknown'));
+  await storeDigest.fill(hash('unseen console trust-store material'));
+  await traceStore.click();
+  await storeSearch.getByText('No workflows matched this trust material in the search.', { exact: true }).waitFor();
+  await storeSearch.getByRole('heading', { name: 'Unknown trust-store coverage', exact: true }).waitFor();
+  await storeLookup.press('Enter');
+  console.log('Chrome verified direct trust-store digest lookup, Unknown runtime coverage, and the signed target report.');
   const sources = page.getByText('Graph sources and declared relationships', { exact: true });
   await sources.click();
   await page.getByText('Enroll or update a graph source', { exact: true }).click();

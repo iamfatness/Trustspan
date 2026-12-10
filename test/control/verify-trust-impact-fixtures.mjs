@@ -314,11 +314,39 @@ function verifyPolicyLookups({ data, verify }, required) {
   return { activeWorkflows: confirmed.affectedWorkflows, retiredMatches: replaced.matched };
 }
 
+function verifyConsumerMaterialLookups({ data, verify }, required) {
+  const reports = data.consumerMaterialLookup;
+  if (required) assert.ok(reports, 'Missing signed trust-store material searches');
+  if (!reports) return null;
+  const query = key => verify(reports[key], 'trust-target-graph-impact');
+  const declaration = query('declarationOnly');
+  assert.equal(declaration.coverageProtocol, 'consumer-material');
+  assert.deepEqual(declaration.workflowDependencies.map(item => [item.workflow, item.confidence]), [['checkout', 'potential']]);
+  assert.deepEqual(declaration.coverageWorkflows.map(item => item.workflow), ['checkout', 'returns']);
+  const exercised = query('exercised');
+  const loaded = query('loaded');
+  assert.notEqual(exercised.subject.ref, loaded.subject.ref);
+  for (const report of [exercised, loaded]) {
+    assert.equal(report.affectedWorkflows, 1);
+    assert.deepEqual(report.coverageWorkflows[0].gaps.map(gap => [gap.consumer.id, gap.owner.id, gap.reason]),
+      [['checkout-pin', 'ops', 'Loaded and exercised digests differ']]);
+  }
+  assert.deepEqual(query('bundle').workflowDependencies.map(item => item.workflow), ['returns']);
+  const unresolved = query('unresolved');
+  assert.equal(unresolved.matched, 0);
+  assert.deepEqual(unresolved.coverageWorkflows.map(item => item.workflow), ['checkout']);
+  assert.deepEqual(query('current').coverageWorkflows, []);
+  const expired = query('expired');
+  assert.ok(expired.coverageWorkflows.find(item => item.workflow === 'checkout').gaps.some(gap =>
+    gap.consumer.load === 'stale' && gap.consumer.use === 'stale'));
+  return { declaredMatch: true, conflictingRuntime: true, verifiedBundle: true };
+}
+
 try {
   const [directory, revision, ...requirements] = process.argv.slice(2);
   assert.ok(directory && /^[a-f0-9]{40}$/.test(revision) &&
-    requirements.every(flag => ['--require-tls-certificate-coverage', '--require-tls-certificate-roles', '--require-tls-server-key', '--require-algorithm-lookup', '--require-delegated-identity-lookup', '--require-policy-lookup'].includes(flag)),
-    'Usage: node test/control/verify-trust-impact-fixtures.mjs <evidence-directory> <source-commit> [--require-tls-certificate-coverage|--require-tls-certificate-roles] [--require-tls-server-key] [--require-algorithm-lookup] [--require-delegated-identity-lookup] [--require-policy-lookup]');
+    requirements.every(flag => ['--require-tls-certificate-coverage', '--require-tls-certificate-roles', '--require-tls-server-key', '--require-algorithm-lookup', '--require-delegated-identity-lookup', '--require-policy-lookup', '--require-consumer-material-lookup'].includes(flag)),
+    'Usage: node test/control/verify-trust-impact-fixtures.mjs <evidence-directory> <source-commit> [--require-tls-certificate-coverage|--require-tls-certificate-roles] [--require-tls-server-key] [--require-algorithm-lookup] [--require-delegated-identity-lookup] [--require-policy-lookup] [--require-consumer-material-lookup]');
   const read = name => readFixture(directory, name, revision);
   const ssh = verifySsh(read('ssh-workflow'), false);
   const sshFixture = read('ssh-host-ca');
@@ -331,9 +359,10 @@ try {
   const algorithmLookup = verifyAlgorithmLookups(tls, sshFixture, requirements.includes('--require-algorithm-lookup'));
   const delegatedIdentityLookup = verifyDelegatedIdentityLookups(tls, requirements.includes('--require-delegated-identity-lookup'));
   const policyLookup = verifyPolicyLookups(tls, requirements.includes('--require-policy-lookup'));
+  const consumerMaterialLookup = verifyConsumerMaterialLookups(tls, requirements.includes('--require-consumer-material-lookup'));
   console.log(JSON.stringify({ evidenceClass: 'fixture', sourceRevision: revision, ssh, sshTarget, ldaps, caTarget,
     ...(tlsServerKey && { tlsServerKey }), ...(algorithmLookup && { algorithmLookup }), ...(delegatedIdentityLookup && { delegatedIdentityLookup }),
-    ...(policyLookup && { policyLookup }) }));
+    ...(policyLookup && { policyLookup }), ...(consumerMaterialLookup && { consumerMaterialLookup }) }));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 2;
