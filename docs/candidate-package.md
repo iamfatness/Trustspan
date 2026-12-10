@@ -338,8 +338,8 @@ Current pinned-consumer packets also replay the moment issuance evidence expires
 The candidate also carries `pinned-cohort-reload.json`. Readiness holds before load, on a signed settlement failure, while a second order is pending, and when the receipts expire. After both synthetic checkout clients load and exercise the replacement pin, the same-order acknowledgment verifies both consumers. An acknowledgment for a different later order holds the review again. A passing settlement order with an Unknown receipt also holds readiness until a fresh order has its own signed receipts. The packet retains per-consumer receipt digests and support groups.
 
 ```sh
-node test/control/verify-cohort-reload.mjs pinned-cohort-reload.json "$(cat SOURCE_COMMIT)" --require-reload-receipts
-node test/control/verify-cohort-reload.mjs unknown-predecessor-reload.json "$(cat SOURCE_COMMIT)" --require-reload-receipts
+node test/control/verify-cohort-reload.mjs pinned-cohort-reload.json "$(cat SOURCE_COMMIT)" --require-reload-receipts --require-consumer-enrollment
+node test/control/verify-cohort-reload.mjs unknown-predecessor-reload.json "$(cat SOURCE_COMMIT)" --require-reload-receipts --require-consumer-enrollment
 ```
 
 The second fixture also enrolls an external consumer without a declared predecessor or current runtime receipts. Both peers verify replacement and signed application recovery. The review keeps the external support group visible and holds on its Unknown exposure and replacement. The signed reverse-impact report also retains the consumer’s coverage gap when its application probe passes and when the queried certificate has zero confirmed consumers. The target-wide graph also keeps the separately enrolled Returns workflow in Unknown trust coverage when its trust-store evidence is missing and the selected certificate is absent from that workflow’s graph. [Consumer reload acceptance](must-have-features.md#p1--planned-cryptographic-change)

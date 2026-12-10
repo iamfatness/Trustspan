@@ -10,6 +10,13 @@ import {
 } from './trust-consumers.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
+function verifyConsumerEnrollment(report, health) {
+  if (health?.consumerRulesSha256 === undefined) return 'unknown';
+  assert.equal(hash(report.consumers.map(row => row.rule)), health.consumerRulesSha256,
+    'Consumer enrollment differs from signed workflow health');
+  return 'verified';
+}
+
 function replacementTiming(row, context, replacementDigest, loaded, exercised) {
   const at = Date.parse(context.at);
   const age = context.maxAgeSeconds * 1000;
@@ -162,6 +169,7 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
     assert.ok(health.at >= after.at, 'Capture signed workflow health after the replacement use checkpoint');
   }
 
+  const consumerEnrollment = verifyConsumerEnrollment(after, health);
   const beforeContext = { ...before, at: oldImpact.at };
   const afterContext = { ...after, at: newImpact.at };
   const assessedAt = health?.at > newImpact.at ? health.at : newImpact.at;
@@ -208,8 +216,9 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
       before: runtimeCheckpoint(row, beforeContext, kind, plan.previousDigest, plan.replacementDigest),
       after: checkpoint }];
   });
-  const ready = !workflowOutcomeHold && consumerProgress.every(row => row.after.status === 'replacement-verified' &&
-    (!cohortOutcomes || row.after.applicationOutcome.status === 'passed'));
+  const ready = !workflowOutcomeHold && (!cohortOutcomes || consumerEnrollment === 'verified') &&
+    consumerProgress.every(row => row.after.status === 'replacement-verified' &&
+      (!cohortOutcomes || row.after.applicationOutcome.status === 'passed'));
   const timing = consumerProgress.find(row => row.id === plan.consumer).after.replacementTiming;
   return { targetSha256: scope.selected.targetSha256, environment: scope.selected.environment,
     workflow: plan.workflow, version: plan.version, policy: plan.policy, consumer: plan.consumer,
@@ -224,7 +233,7 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
       beforeImpact: oldImpact.coordinatorBuild ?? null, afterImpact: newImpact.coordinatorBuild ?? null,
       ...(health && { workflowHealth: health.coordinatorBuild ?? null }),
     },
-    consumerProgress,
+    consumerProgress, consumerEnrollment,
     consumerReadiness: ready ? 'verified' : 'held',
     remainingImpact: newImpact.matches.map(({ path, vantage, owner, confidence, consumerAssociations = [] }) => ({
       path: path.id, observer: vantage ?? null, supportGroup: owner?.id ?? null, confidence,
@@ -252,8 +261,9 @@ export function verifyCurrentConsumerReview(evidence, scope, now = Date.now()) {
   for (const field of ['requiredLocations', 'requiredOutcomes', 'requiredDecisions']) {
     assert.deepEqual(report[field] ?? {}, health[field] ?? {}, 'Consumer and workflow enrollment differ at ' + field);
   }
+  const consumerEnrollment = verifyConsumerEnrollment(report, health);
   return { targetSha256: report.targetSha256, environment: scope.selected.environment, workflow: report.workflow, version: report.version,
-    policy: report.policy, at: report.at, ...(report.coordinatorBuild && { coordinatorBuild: report.coordinatorBuild }),
+    policy: report.policy, at: report.at, ...(report.coordinatorBuild && { coordinatorBuild: report.coordinatorBuild }), consumerEnrollment,
     consumers: report.consumers.map(row => ({
       id: row.rule.id, path: row.rule.path, observer: row.rule.vantage, stageStatus: row.status,
       supportGroup: health.paths.find(item => item.path.id === row.rule.path).owner?.id ?? null,
