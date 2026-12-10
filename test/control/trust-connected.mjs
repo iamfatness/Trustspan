@@ -1471,7 +1471,23 @@ try {
     const { id, ...httpsObserver } = pilotObservers.get(path.id).location;
     return [role === 'gateway' ? 'ingress' : role, { path: path.id, observer: id, httpsObserver }];
   }));
+  const internalCertificate = new X509Certificate(readFileSync(trusted.cert));
+  const internalCbomImport = {
+    path: internalPath.id, componentRefs: ['order-intake-leaf', 'order-intake-key'],
+    bom: {
+      bomFormat: 'CycloneDX', specVersion: '1.6', version: 1,
+      components: [
+        { type: 'cryptographic-asset', name: 'Order intake certificate', 'bom-ref': 'order-intake-leaf',
+          cryptoProperties: { assetType: 'certificate', certificateProperties: { certificateFormat: 'X.509' } },
+          hashes: [{ alg: 'SHA-256', content: digest(internalCertificate.raw) }] },
+        { type: 'cryptographic-asset', name: 'Order intake public key', 'bom-ref': 'order-intake-key',
+          cryptoProperties: { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } },
+          hashes: [{ alg: 'SHA-256', content: digest(internalCertificate.publicKey.export({ type: 'spki', format: 'der' })) }] },
+      ],
+    },
+  };
   const partnerWorkflow = await api('/' + partnerWorkflowId + '/confirm', { snapshot: partnerDiscovery.snapshotHash,
+    cbomImports: [internalCbomImport],
     requiredPaths: [gatewayPath.id, partnerPath.id, controlPath.id, internalPath.id],
     successCriterion: partnerScenario.outcome.criterion,
     maxAgeSeconds: partnerScenario.maxAgeSeconds, vantages: pilotVantages,
@@ -2812,6 +2828,10 @@ try {
   }, verifying).cbomCoverage.workflowScoped, true);
   assert.equal(verifiedCbom.required, coverage.requiredPairs);
   assert.equal(coverage.unknownPairs, 1);
+  const staleIntake = coverage.pairs.find(pair => pair.path === internalPath.id && pair.observer === internalVantage);
+  assert.equal(staleIntake.tlsServerKeyCoverage, 'unknown');
+  assert.equal(staleIntake.cbomDeclarations[0].bomSha256, hash(internalCbomImport.bom));
+  assert.equal(staleIntake.cbomDeclarations[0].references.length, 2);
   const targetCbom = await read(reviewerAccess, cbomRoute + 'cbom?format=signed');
   const { payload: targetInventory } = openSignedEnvelope(targetCbom, 'trust-cbom', [verifying.coordinator]);
   assert.ok(targetInventory.bom.services.length > verifiedCbom.required);
@@ -3303,22 +3323,21 @@ try {
   });
 
   if (process.env.TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE) {
+    const packageEvidence = { baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
+      pendingGraph, dependencyGraph, signedCbom, cbomImport: internalCbomImport, traceOutageGraph, pilotEnrollment, pilotPreflights,
+      partnerConsumerImpact, pilotIncidentWindow: pilotWindow, pilotBaselineGraph: baselineGraph, pilotWebhookRuntime };
     writeFileSync(process.env.TRUSTSPAN_PARTNER_OUTAGE_EVIDENCE, JSON.stringify({
       schemaVersion: 1, scenario: 'unexpected-partner-trust-break', environment: 'Local HTTPS coordinator and connector fixtures',
       ...(process.env.GITHUB_SHA && { sourceRevision: process.env.GITHUB_SHA }),
       scenarioBinding: seal({ kind: 'acceptance-scenario', schemaVersion: 1, scenario: partnerScenario.scenario,
         evidenceClass: partnerScenario.evidenceClass, manifestSha256: hash(partnerScenario),
         sourceRevision: process.env.GITHUB_SHA ?? null, workflowRevision: partnerWorkflow.version,
-        evidenceSha256: hash({ baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-          pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact,
-          pilotIncidentWindow: pilotWindow, pilotBaselineGraph: baselineGraph, pilotWebhookRuntime }) }, coordinator.privateKey),
+        evidenceSha256: hash(packageEvidence) }, coordinator.privateKey),
       verification, manifest: { workflow: partnerWorkflowId, version: partnerWorkflow.version, policy: partnerPolicy,
         paths: { gateway: gatewayPath.id, partner: partnerPath.id, control: controlPath.id, internal: internalPath.id },
         internalVantage, supportGroup: partnerOwner,
         outcome: partnerOutcome.assertion, verify: 'node src/trust-verify.mjs <kind> <report.json> <verification.json>' },
-      baselineHealth, transportFailed, deniedPartner, waitingForOrder, partnerRecovery, missingObserver,
-      pendingGraph, dependencyGraph, signedCbom, traceOutageGraph, pilotEnrollment, pilotPreflights, partnerConsumerImpact,
-      pilotIncidentWindow: pilotWindow, pilotBaselineGraph: baselineGraph, pilotWebhookRuntime,
+      ...packageEvidence,
     }, null, 2) + '\n');
   }
 
