@@ -107,6 +107,11 @@ assert.throws(() => verifyAlteredSilence(projected => { delete projected.coverag
   /Application coverage omitted its signed deadline basis/);
 assert.throws(() => verifyAlteredSilence(projected => { projected.coverageBasis.probe = silentHealth.paths[0].evidence; }),
   /Application deadline basis refers to another probe operation/);
+assert.throws(() => verifyAlteredSilence(projected => {
+  projected.coverageBasis.probe = silentHealth.paths[0].evidence;
+  projected.coverageBasis.outcome = signWorkflowOutcome({ ...priorOrder,
+    operationSha256: silentHealth.paths[0].operationSha256 }, outcomes.privateKey);
+}), /The coverage basis cannot replace the current operation outcome/);
 assert.throws(() => verifyAlteredSilence(projected => { projected.coverageBasis.probeReceivedAt = time(60013); }),
   /Deadline basis probe receipt is outside the workflow evidence cutoff/);
 const lateBasis = structuredClone(silentHealth);
