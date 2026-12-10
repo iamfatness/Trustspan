@@ -156,7 +156,6 @@ async function verifyFootprint() {
   if (restore.notificationHealth) {
     assert.equal(restore.notificationHealth.heldPending, opening.counts['incident-notifications'].all.records);
     assert.equal(restore.notificationHealth.recoveredPending, recovered.counts['incident-notifications'].all.records);
-    if (earlierCapture) assert.ok(restore.notificationHealth.sourceAt <= earlierCapture.startedAt);
   }
   const { countsDelta, storedPayloadBytesDelta } = compareEvidenceRetention(before, after, scope);
   assert.equal(countsDelta['application-outcomes'].all.records, 1);
@@ -170,6 +169,8 @@ async function verifyFootprint() {
     assert.ok(captureWindow.earlier.completedAt <= storage.sourceStoppedAt &&
       captureWindow.later.startedAt >= restore.recoveredAt,
     'Footprint captures must bracket standby reconciliation and checkout recovery');
+    if (restore.notificationHealth) assert.ok(restore.notificationHealth.sourceAt <= captureWindow.earlier.startedAt,
+      'Capture source notification health before starting the backup');
   }
   return { ...restore, workflow: opening.workflow, workflowRevision: opening.workflowRevision,
     recoveredSnapshotSha256: recovered.snapshotSha256, recoveredSnapshotBytes: recovered.snapshotBytes,
