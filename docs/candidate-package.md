@@ -431,6 +431,12 @@ The `staging-federation-refresh.json` packet comes from an **owned staging** Hel
 node test/control/staging-federation-refresh.mjs verify /path/to/staging-federation-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-gateway-telemetry --require-token-algorithm-lookup
 ```
 
+The `staging-ssh-algorithm.json` packet covers a Helm-installed coordinator in **owned staging**. An enrolled probe uses a disposable OpenSSH listener. Before the first check, target-wide algorithm lookup returns zero matches and identifies the unobserved automation path and its support group. After the probe verifies the host and negotiates Curve25519, the algorithm appears in lookup even though the server rejects the user certificate. The replacement listener negotiates ML-KEM-768 with X25519 and accepts the certificate. The incident stays open through the successful HTTPS order check until the checkout ledger signs the acknowledgment for that exact order. Offline replay binds each algorithm lookup to its checkpoint, signed probe receipt, and workflow. [Cohort transition acceptance criteria](must-have-features.md)
+
+```bash
+node test/control/staging-ssh-algorithm.mjs verify /path/to/staging-ssh-algorithm.json "$(cat /path/to/SOURCE_COMMIT)"
+```
+
 The [support matrix](trust-observability-support.md) records the remaining customer qualification. See the [Phase 3 checkpoint](agenda.md#phase-checkpoints) for its pilot scope.
 
 ## Verify emergency rotation and supply-chain recovery
