@@ -59,6 +59,8 @@ const exportIncident = id => request('incident-export?id=' + id);
 const observe = (passing, operationSha256 = hash(randomUUID())) => request('check', seal({ ...binding, schemaVersion: 1, kind: 'workflow-check',
   operationSha256,
   observedAt: new Date().toISOString(), identitySha256: passing ? hash('checkout certificate') : null,
+  ...(passing && { transport: { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: 'X25519',
+    publicKeyAlgorithm: 'rsa', rsaBits: 2048, curve: null, signatureOid: '1.2.840.113549.1.1.11' } }),
   trust: passing ? 'accepted' : 'rejected', operation: passing ? 'passed' : 'unverified',
   detail: passing ? 'Checkout gateway accepted the request' : 'Checkout gateway trust check failed' }, observer));
 const acknowledgeOrder = operationSha256 => request('outcome', signWorkflowOutcome({ ...binding,

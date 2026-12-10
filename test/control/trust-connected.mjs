@@ -3514,11 +3514,15 @@ try {
   const changedVerifierReceipt = shiftImpactReceipt(reconciled.partner.verifierSha256);
   assert.equal(verifyTrustExport(changedVerifierReceipt, 'trust-graph-impact', verifying).rootAffected, true);
   assert.throws(() => reconcileReverseImpact(changedVerifierReceipt), /disagree on the partner verifier receipt time/);
-  const omittedInternalProbe = editReverseImpact(graph => {
-    const edge = graph.edges.find(item => item.relation === 'calls' &&
-      item.sources.some(source => source.reference === reconciled.internal.probeSha256));
-    edge.sources = edge.sources.filter(source => source.reference !== reconciled.internal.probeSha256);
+  const omittedInternalProbe = editReverseImpact((graph, input, payload) => {
+    const reference = reconciled.internal.probeSha256;
+    for (const edge of graph.edges) edge.sources = edge.sources.filter(source => source.reference !== reference);
+    graph.edges = graph.edges.filter(edge => edge.sources.length);
+    delete graph.documents[reference];
+    delete graph.workflowEvidenceReceiptTimes[reference];
+    delete payload.queryMeasurement;
   });
+  assert.equal(verifyTrustExport(omittedInternalProbe, 'trust-graph-impact', verifying).rootAffected, true);
   assert.throws(() => reconcileReverseImpact(omittedInternalProbe), /omitted the signed health probe for the approved internal observer/);
   const changedPartnerOwner = editReverseImpact(graph => {
     const partner = graph.nodes.find(node => node.kind === 'service' && node.ref === partnerPath.to.id);
