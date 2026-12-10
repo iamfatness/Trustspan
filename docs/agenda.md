@@ -72,6 +72,8 @@ The trust coverage view traces the checkout graph in both directions and shows h
 
 The directed-graph fixture verifies forward and reverse impact through a queue and federation boundary. It also verifies the confidence changes after a source refresh, partial report, and expiry while the external partner remains Unknown. [Offline graph source refresh](candidate-package.md#verify-a-graph-source-refresh)
 
+The CycloneDX walkthrough in the demo source replays four signed observations from synthetic checkout in Trustspan-owned Kubernetes staging. It shows the declared certificate and public key, the previously observed key, Unknown key coverage when the probe omits the fingerprint, and reuse of the replacement key under a different leaf certificate. [Offline staging replay](../site/README.md#replay-the-cyclonedx-staging-walkthrough)
+
 ## Phase 2 fixture evidence
 
 The Linux checkout drill captures delivery, effective reload, first verified use, and loss of collector readiness. The operator review verifies remaining impact against the signed consumer state and keeps the external partner and its owner visible. The owned-staging manual pin demo also shows how an early probe or a different certificate keeps the application result Unknown after reload. The signed first-use interval stays stable when a later order verifies recovery. [Manual pin replay](candidate-package.md#verify-manual-pin-refresh-on-the-installed-coordinator) The negotiated transition drill verifies 16 signed TLS attempts across two observers, including legacy, successor, hybrid, rejected and inconclusive attempts. [Reload review](candidate-package.md#verify-a-consumer-reload-and-its-remaining-impact) · [Transition drill](candidate-package.md#verify-negotiated-tls-transition-counts)
