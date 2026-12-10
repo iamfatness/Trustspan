@@ -333,7 +333,7 @@ function reviewBaselineInspection(evidence, reviewed, scope) {
     assert.ok(!approvedOrder || discovery.at <= approvedOrder.to, 'Discovery was captured after the approved order window');
     const eligible = currentDiscoveryCoverage(discovery);
     return { status: eligible ? 'ready' : 'hold', coverage, snapshotAt,
-      ...(!eligible && discovery.failure?.currentConfiguration && discovery.failure.issues && { issues: discovery.failure.issues }) };
+      ...(coverage.reason === 'refresh-failed' && discovery.failure?.issues && { issues: discovery.failure.issues }) };
   });
   let initial;
   const healthCheck = assess(evidence.health, true, document => {
@@ -348,10 +348,15 @@ function reviewBaselineInspection(evidence, reviewed, scope) {
   const graphCheck = assess(evidence.graph, true, document => {
     const query = signed(document, 'trust-graph-impact');
     assert.equal(query.input.action, 'rotate', 'Baseline graph must use the rotate impact query');
-    const result = verifyPilotBaselineGraph(query, requireHealth(), reviewed, approvedOrder?.to);
+    const baseline = requireHealth();
+    const result = verifyPilotBaselineGraph(query, baseline, reviewed, approvedOrder?.to);
     if (discovery && result.discovery) {
-      assert.equal(discovery.configurationSha256, result.discovery.configurationSha256,
-        'The discovery report and baseline graph use different connector configurations');
+      assert.ok(discovery.at >= baseline.at && Date.parse(discovery.at) < Date.parse(baseline.at) + baseline.maxAgeSeconds * 1000,
+        'Discovery was captured outside the signed baseline health window');
+      const separate = { configurationSha256: discovery.configurationSha256, snapshotAt: discovery.snapshotAt,
+        snapshotSha256: discovery.success?.snapshotSha256 };
+      const [earlier, later] = discovery.at <= result.at ? [separate, result.discovery] : [result.discovery, separate];
+      assertPilotDiscoveryContinuity(earlier, later);
     }
     return { at: result.at, graphRevision: result.graphRevision };
   });
@@ -363,7 +368,8 @@ function reviewBaselineInspection(evidence, reviewed, scope) {
     verifyPilotWebhookBaseline(document, reviewed, requireHealth(), scope));
   const checks = { discovery: discoveryCheck, health: healthCheck, graph: graphCheck, routing: routingCheck, webhookRuntime: webhookCheck };
   const ready = Object.values(checks).every(check => ['ready', 'not-required'].includes(check.status));
-  return { status: ready ? 'ready' : 'hold', evidenceClass: reviewed.evidenceClass, targetSha256: enrollment.targetSha256,
+  return { schemaVersion: 1, kind: 'trust-pilot-baseline-inspection-review', status: ready ? 'ready' : 'hold',
+    evidenceClass: reviewed.evidenceClass, targetSha256: enrollment.targetSha256,
     workflow: enrollment.workflow, workflowRevision: enrollment.version, policy: enrollment.policy, enrollmentSha256,
     ...(coordinatorBuild && { coordinatorBuild }), checks };
 }

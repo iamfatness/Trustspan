@@ -1715,6 +1715,10 @@ try {
   assert.equal(webhookSourceReview.baseline.webhookRuntime.source, 'partner-events');
   assert.equal(webhookSourceReview.baseline.webhookRuntime.path, approvedPilotPaths.partner.path);
   assert.equal(webhookSourceReview.baseline.webhookRuntime.observer, approvedPilotPaths.partner.observer);
+  const webhookInspection = await runWebhookCapture('inspect-baseline');
+  assert.equal(webhookInspection.review.status, 'ready');
+  assert.equal(webhookInspection.review.checks.webhookRuntime.source, 'partner-events');
+  assert.equal(webhookInspection.review.checks.webhookRuntime.observer, approvedPilotPaths.partner.observer);
   const baselineWithoutRuntime = structuredClone(webhookBaseline);
   delete baselineWithoutRuntime.baselineWebhookRuntime;
   await assert.rejects(runWebhookCapture('pending', files('webhook-baseline-without-source.json', baselineWithoutRuntime)),
@@ -1761,6 +1765,15 @@ try {
   assert.throws(() => verifyPilotBaselineInspection({ ...routingInspection, evidence: { ...routingInspection.evidence, graph: null } },
     routingInput, verifying), /Pilot inspection differs from the signed evidence and approved enrollment/);
   assert.equal(countPilotNotices(), noticesBeforeRouting, 'Inspection must not send a notification');
+  const unavailableInspection = await capturePilot('inspect-baseline', routingInput, verifying, {
+    fetcher: (url, options) => url.pathname.endsWith('/health-export') ?
+      Response.json({ error: 'Untrusted provider response' }, { status: 503 }) : fetch(url, options),
+  });
+  assert.equal(unavailableInspection.review.status, 'hold');
+  assert.equal(unavailableInspection.review.checks.health.status, 'unavailable');
+  assert.equal(unavailableInspection.review.checks.discovery.status, 'ready');
+  assert.ok(unavailableInspection.evidence.routing, 'An unavailable health snapshot must not prevent collecting the signed routing receipt');
+  assert.doesNotMatch(JSON.stringify(unavailableInspection), /Untrusted provider response/);
   // Exercise the live approval rules with ephemeral fixture keys. Published artifacts retain their fixture approval.
   const livePlan = { ...pilotPlan, evidenceClass: 'live-customer' };
   const liveEnrollment = approvePilotEnrollment(livePlan, approver.privateKey, verifying,
@@ -2465,6 +2478,7 @@ try {
       enrollment: 'routing-enrollment.json', authorization: 'authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' }) + '\n');
     packageFile('routing-baseline.json', JSON.stringify(routingBaseline) + '\n');
     packageFile('routing-inspection.json', JSON.stringify(routingInspection) + '\n');
+    packageFile('webhook-inspection.json', JSON.stringify(webhookInspection) + '\n');
     packageFile('routing-pending.json', JSON.stringify(routingPending) + '\n');
     packageFile('held-review-receipt.json', JSON.stringify(heldReviewReceipt) + '\n');
     packageFile('reviewer-public.pem', pilotReviewer.publicKey);

@@ -155,6 +155,9 @@ jobs:
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" verify-inspection \
             rehearsal/pilot-capture/routing-checkpoints.json rehearsal/pilot-capture/routing-inspection.json \
             | jq -e --arg revision "$GITHUB_SHA" '.status == "ready" and .evidenceClass == "fixture" and .coordinatorBuild.sourceRevision == $revision'
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" verify-inspection \
+            rehearsal/pilot-capture/webhook-checkpoint-config.json rehearsal/pilot-capture/webhook-inspection.json \
+            | jq -e '.status == "ready" and .checks.webhookRuntime.status == "ready"'
           for stage in baseline pending; do
             sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" "verify-$stage" \
               rehearsal/pilot-capture/routing-checkpoints.json "rehearsal/pilot-capture/routing-$stage.json" \
