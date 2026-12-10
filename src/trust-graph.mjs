@@ -11,6 +11,7 @@ import { matchConsumer, unknownConsumerImpact, validateConsumerEvidence, verifyC
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { validateTelemetryRules, verifyPeerAssociation } from './trust-telemetry.mjs';
+import { verifyWorkflowCoverage } from './trust-workflow-coverage.mjs';
 import { currentDiscoveryCoverage, discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
 import { reviewedWorkflowPaths } from './trust-topology.mjs';
 import { validateCurrentOwnership } from './trust-discovery.mjs';
@@ -28,6 +29,7 @@ const sourceCoverage = graphSourceSchema.properties.coverage.enum;
 const sourceTimePattern = new RegExp(graphSourceSchema.properties.observedAt.pattern, 'u');
 const impactActions = ['rotate', 'revoke', 'change-policy'];
 const resultStates = ['confirmed', 'potential', 'unknown'];
+const policyRelation = 'evaluates-under';
 const nodeId = node => hash({ kind: node.kind, ref: node.ref });
 const edgeId = edge => hash({ from: nodeId(edge.from), to: nodeId(edge.to), relation: edge.relation });
 const date = time => new Date(time).toISOString();
@@ -607,8 +609,52 @@ function mtlsCertificateGaps(graph, subject) {
   });
 }
 
+function policyLookupEvidence(graph, scope) {
+  const { fingerprint, evidenceSha256 } = graph.policyLookup;
+  requireShape(graph.policyLookup, ['fingerprint', 'evidenceSha256']);
+  assert.match(fingerprint, sha256);
+  if (graph.policy !== fingerprint) {
+    assert.equal(evidenceSha256, null, 'A policy nonmatch cannot supply matching workflow health');
+    return { gaps: graph.policy === null ? [{
+      node: graph.root, path: null, vantage: null, reason: 'No active monitoring policy is recorded', owner: graph.owner,
+      ownerSource: 'workflow-fallback',
+    }] : [] };
+  }
+  const document = graph.documents?.[evidenceSha256];
+  assert.ok(document && hash(document) === evidenceSha256, 'Signed policy workflow health is missing or mismatched');
+  const coverage = verifyWorkflowCoverage(document, scope, Date.parse(graph.at));
+  const { payload } = openSignedEnvelope(document, 'workflow-health', [scope.coordinator]);
+  assert.deepEqual([coverage.workflow, coverage.workflowRevision, coverage.policy, payload.since, coverage.at, coverage.freshnessSeconds],
+    [graph.workflow, graph.version, fingerprint, graph.monitoringSince, graph.at, graph.maxAgeSeconds],
+    'Workflow health differs from the signed policy monitoring session');
+  assert.equal(payload.probeReceiptCutoff, true, 'Policy lookup requires recorded probe receipt coverage');
+  assert.deepEqual(payload.paths.map(item => item.path.id).sort(), graph.workflowPathReview.required,
+    'Policy health differs from the required workflow paths');
+  const paths = new Map(payload.paths.map(item => [item.path.id, item.path]));
+  const gaps = [];
+  let evaluatedPairs = 0;
+  for (const pair of coverage.pairs) {
+    const probe = pair.receipts[0];
+    const evaluated = probe.freshness === 'current' && probe.receiptTiming === 'known';
+    if (evaluated) {
+      evaluatedPairs++;
+      if (!pair.missingEvidence && !pair.staleEvidence && !pair.inconclusive) continue;
+    }
+    const path = paths.get(pair.path);
+    const reason = evaluated ? 'Workflow outcome lacks complete current evidence under this policy' :
+      probe.receiptTiming === 'unknown' ? 'Policy probe receipt time is Unknown' :
+      probe.freshness === 'stale' ? 'The signed policy evaluation has expired' : 'No current signed policy evaluation';
+    gaps.push({ node: nodeId(added('service', path.to.id)), path: pair.path, vantage: pair.observer, at: probe.observedAt,
+      reason, owner: pair.supportGroup ?? graph.owner, ownerSource: pair.ownerSource ?? 'workflow-fallback' });
+  }
+  return { gaps, evaluation: { workflow: graph.workflow, name: graph.name, policy: fingerprint, activeSince: graph.monitoringSince,
+    version: graph.version, status: coverage.status, requiredPairs: coverage.requiredPairs,
+    evaluatedPairs, coveredPairs: coverage.coveredPairs, evidenceSha256, pairs: coverage.pairs } };
+}
+
 function targetCoverageGaps(graph, subject, scope) {
   if (!subject) return [];
+  if (subject.kind === 'policy') return policyLookupEvidence(graph, scope).gaps;
   if (Object.hasOwn(delegatedRoles, subject.purpose)) return delegatedCoverageGaps(graph, subject, scope);
   if (federationScopes[subject.purpose] || subject.purpose === tokenSignaturePurpose) return federatedCoverageGaps(graph, subject, scope);
   const consumerGaps = subject.consumer ? graphConsumerGaps(graph, subject.consumer, graphConsumerReport(graph, scope)) : [];
@@ -677,6 +723,7 @@ function observerCoverageGaps(graph, subject, scope) {
 const fingerprintSubjects = {
   tlsServerKeySha256: { kind: 'credential', name: 'HTTPS server public key', purpose: serverKeyPurpose },
   certificateSha256: { kind: 'certificate', name: 'X.509 certificate' },
+  policySha256: { kind: 'policy', name: 'Workflow monitoring policy' },
   issuerSha256: { kind: 'issuer', name: 'Federated issuer', purpose: issuerPurpose },
   audienceSha256: { kind: 'audience', name: 'Token audience', purpose: audiencePurpose },
   actorSha256: { kind: 'workload', name: 'Delegated agent', purpose: 'delegated-actor' },
@@ -726,6 +773,7 @@ function exactTargetSubject(input) {
   assert.ok(impactActions.includes(input.action), 'Choose an impact action');
   if (field === 'algorithmRef') return directAlgorithmSubject(input.algorithmRef);
   const subject = { ...fingerprintSubjects[field], ref: input[field] };
+  if (subject.kind === 'policy') assert.equal(input.action, 'change-policy', 'A policy lookup models a policy change');
   assert.ok(typeof subject.ref === 'string' && sha256.test(subject.ref), 'Enter a SHA-256 ' + subject.name + ' fingerprint');
   const identified = { ...subject, id: nodeId(subject) };
   return subject.kind === 'certificate' ? withTlsCertificateRoles({ ...identified, consumer: graphConsumerSubject(subject) },
@@ -740,6 +788,7 @@ function delegatedIdentityEdge(edge, subject) {
 }
 
 function exactTargetMatch(graph, subject) {
+  if (subject.kind === 'policy') return graph.policy === subject.ref;
   if (Object.hasOwn(delegatedRoles, subject.purpose)) return graph.edges.some(edge => delegatedIdentityEdge(edge, subject));
   if (subject.kind === 'algorithm') return matchingAlgorithmNodes(graph, subject).length > 0;
   if (subject.kind === 'certificate') return graph.nodes.some(node => node.id === subject.id);
@@ -939,7 +988,8 @@ export class TrustGraph {
       artifacts: this.store?.artifactInventory(target, now, { includeEvidence: true }).releases ?? [] };
   }
 
-  view(target, id, now = Date.now(), includeEvidence = false, state = this.#targetState(target, now), certificateFingerprint) {
+  view(target, id, now = Date.now(), includeEvidence = false, state = this.#targetState(target, now),
+    { certificateFingerprint, policyFingerprint } = {}) {
     const scope = this.trust.scope(target);
     const { topology, discoveryHealth } = state;
     const workflow = state.workflows.find(item => item.id === id);
@@ -982,6 +1032,14 @@ export class TrustGraph {
     const root = draft?.edges.find(edge => edge.from.id === 'entry:' + id)?.from ?? workflow.paths.find(edge => edge.from.id === 'entry:' + id)?.from;
     const service = item => added('service', item.id, item.name);
     const rootId = node(service(root), draft?.entry.ci?.support ?? workflow.entry.ci.support);
+    const policyLookup = policyFingerprint !== undefined && { fingerprint: policyFingerprint, evidenceSha256: null };
+    let policyEdge;
+    if (policyLookup && context.policy === policyFingerprint) {
+      const relationship = { from: service(root), to: added('policy', policyFingerprint, 'Workflow monitoring policy'), relation: policyRelation };
+      policyLookup.evidenceSha256 = attach(relationship, { name: 'monitoring-policy', kind: 'monitoring-policy', status: 'declared',
+        at: workflow.monitoringSince }, [], this.trust.healthReport(target, id, now));
+      policyEdge = edges.get(edgeId(relationship));
+    }
     const traceCoverage = topology.traceCoverage;
     if (traceCoverage) gaps.push(traceGap(rootId, traceCoverage));
     const staleDiscovery = discoveryIsUnverified(discoveryHealth);
@@ -1252,7 +1310,12 @@ export class TrustGraph {
     for (const node of nodes.values()) if (node.kind === 'partner' && !observedConsumers.has(node.id)) {
       gaps.push({ node: node.id, source: null, reason: 'External dependencies are unverified' });
     }
-    const selected = [...edges.values()].sort((a, b) => a.id.localeCompare(b.id)).slice(0, limits.collected);
+    const byId = (a, b) => a.id.localeCompare(b.id);
+    const selected = [...edges.values()].sort(byId).slice(0, limits.collected);
+    if (policyEdge && !selected.includes(policyEdge)) {
+      selected[selected.length - 1] = policyEdge;
+      selected.sort(byId);
+    }
     const nodeIds = new Set([rootId, ...selected.flatMap(edge => [edge.from, edge.to])]);
     const graphNodes = [...nodes.values()].filter(node => nodeIds.has(node.id)).sort((a, b) => a.id.localeCompare(b.id));
     const httpsLocations = Object.fromEntries(Object.entries(workflow.vantages ?? {})
@@ -1272,6 +1335,7 @@ export class TrustGraph {
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
       workflowEvidenceReceiptTimes: receiptTimes,
       ...(mtlsCertificateQuery && { mtlsCertificateQuery }),
+      ...(policyLookup && { policyLookup }),
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
       ...(Object.keys(httpsLocations).length && { requiredHttpsLocations: httpsLocations, tlsServerKeyEvidence: true }),
       ...(Object.keys(ldapsLocations).length && { requiredLdapsLocations: ldapsLocations }),
@@ -1354,7 +1418,10 @@ export class TrustGraph {
     let truncated = state.workflows.length > targetLimits.scanned;
     for (const workflow of state.workflows.filter(item => item.id !== anchor?.graph.workflow).slice(0, targetLimits.scanned - scanned)) {
       scanned++;
-      const candidate = this.view(target, workflow.id, now, true, state, exactSubject?.kind === 'certificate' ? exactSubject.ref : undefined);
+      const candidate = this.view(target, workflow.id, now, true, state, {
+        ...(exactSubject?.kind === 'certificate' && { certificateFingerprint: exactSubject.ref }),
+        ...(exactSubject?.kind === 'policy' && { policyFingerprint: exactSubject.ref }),
+      });
       truncated ||= candidate.truncated;
       const matched = exactSubject ? exactTargetMatch(candidate, exactSubject) : candidate.nodes.some(node => node.id === input.subject);
       if (!matched) {
@@ -1371,14 +1438,19 @@ export class TrustGraph {
     }
     const subject = exactSubject ?? withTlsServerKey(
       withTlsCertificateRoles(targetCoverageSubject(anchor.result.subject, anchor.graph, includeConsumers, true), tlsCertificateRoles(records)), records);
-    const coverageProtocol = coverageProtocols[subject?.purpose];
+    const coverageProtocol = subject?.kind === 'policy' ? 'monitoring-policy' : coverageProtocols[subject?.purpose];
     const coverageRecords = [];
     const coverageWorkflows = [];
     const addCoverage = (graph, gaps) => {
       if (gaps.length) coverageWorkflows.push({ workflow: graph.workflow, name: graph.name,
         revision: graph.revision, owner: graph.owner, nodes: graph.nodes, gaps });
     };
-    for (const { graph } of records) addCoverage(graph, targetCoverageGaps(graph, subject, scope));
+    const policyEvaluations = [];
+    for (const { graph } of records) {
+      const policy = subject?.kind === 'policy' ? policyLookupEvidence(graph, scope) : null;
+      if (policy) policyEvaluations.push(policy.evaluation);
+      addCoverage(graph, policy?.gaps ?? targetCoverageGaps(graph, subject, scope));
+    }
     const candidates = coverageCandidates.map(graph => ({ graph, gaps: targetCoverageGaps(graph, subject, scope) }));
     if (exactSubject) candidates.sort((a, b) => Number(b.gaps.length > 0) - Number(a.gaps.length > 0));
     for (const { graph: candidate, gaps } of candidates) {
@@ -1423,6 +1495,7 @@ export class TrustGraph {
     ...(retirementControls.length && { retirementControls }),
     ...(federation.length && { federation }),
     ...(delegation.length && { delegation }),
+    ...(policyEvaluations.length && { policyEvaluations }),
     evidence: seal(payload, scope.privateKey) };
   }
 }
@@ -1479,7 +1552,8 @@ export function verifyTargetGraphImpact(payload, scope) {
   const baseCoverage = !exactSubject && Object.hasOwn(payload, 'coverageRecords') ? targetCoverageSubject(payload.records[0].result.subject,
     payload.records[0].graph, payload.includeConsumerCoverage === true, payload.includeTlsCertificateCoverage === true) : null;
   const subject = exactSubject ?? withTlsServerKey(verifyTlsCertificateRoles(payload, baseCoverage, payload.records), payload.records);
-  const coverageProtocol = coverageProtocols[subject?.purpose];
+  const coverageProtocol = subject?.kind === 'policy' ? 'monitoring-policy' : coverageProtocols[subject?.purpose];
+  const policyEvaluations = [];
   if (Object.hasOwn(payload, 'includeConsumerCoverage')) assert.ok(payload.includeConsumerCoverage === true && subject?.consumer,
     'Consumer coverage requires a supported trust material query');
   if (Object.hasOwn(payload, 'coverageRecords')) assert.ok(subject, 'Coverage-only records require a supported trust query');
@@ -1487,6 +1561,10 @@ export function verifyTargetGraphImpact(payload, scope) {
     assert.ok(Object.hasOwn(payload, 'coverageRecords'), 'The server key query omitted coverage scope');
   }
   function verifyRecord(item) {
+    if (exactSubject?.kind === 'policy' || Object.hasOwn(item.graph, 'policyLookup')) {
+      assert.ok(exactSubject?.kind === 'policy' && item.graph.policyLookup?.fingerprint === exactSubject.ref,
+        'Workflow policy scope differs from the target query');
+    }
     if (exactMtlsCoverage || item.graph.mtlsCertificateQuery) {
       assert.ok(exactMtlsCoverage && item.graph.mtlsCertificateQuery?.fingerprint === exactSubject.ref,
         'Workflow mTLS coverage differs from the target certificate query');
@@ -1504,8 +1582,9 @@ export function verifyTargetGraphImpact(payload, scope) {
     for (const gap of valid.probeReceiptTimingGaps ?? []) receiptTimingGaps.push({ workflow: valid.workflow, ...gap });
     return valid;
   }
-  function recordCoverage(graph) {
-    const gaps = targetCoverageGaps(graph, subject, scope);
+  function recordCoverage(graph, policy) {
+    if (policy?.evaluation) policyEvaluations.push(policy.evaluation);
+    const gaps = policy?.gaps ?? targetCoverageGaps(graph, subject, scope);
     if (gaps.length) coverageWorkflows.push({ workflow: graph.workflow, name: graph.name,
       revision: graph.revision, owner: graph.owner, gaps });
     return gaps.length;
@@ -1523,12 +1602,12 @@ export function verifyTargetGraphImpact(payload, scope) {
     observedAlternatives.push(...valid.observedAlternatives.map(alternative => ({
       workflow: valid.workflow, revision: valid.revision, ...alternative,
     })));
-    recordCoverage(item.graph);
+    recordCoverage(item.graph, valid.policyCoverage);
   }
   for (const item of coverageRecords) {
     assert.deepEqual(item.input, { revision: item.graph.revision, subject: item.graph.root, direction: 'dependencies', action: payload.input.action });
-    verifyRecord(item);
-    const gaps = recordCoverage(item.graph);
+    const valid = verifyRecord(item);
+    const gaps = recordCoverage(item.graph, valid.policyCoverage);
     if (exactSubject) {
       assert.ok(!exactTargetMatch(item.graph, exactSubject), 'A target dependency was classified as a nonmatch');
     } else {
@@ -1549,6 +1628,7 @@ export function verifyTargetGraphImpact(payload, scope) {
     ...(retirementControls.length && { retirementControls }),
     ...(federation.length && { federation }),
     ...(delegation.length && { delegation }),
+    ...(policyEvaluations.length && { policyEvaluations }),
     truncated: payload.truncated, at: payload.at, ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }),
     ...(coordinatorBuild && { coordinatorBuild }) };
 }
@@ -1604,6 +1684,7 @@ export function verifyGraphImpact(payload, scope) {
     'Invalid graph receipt times');
   const verifiedReceiptReferences = new Set();
   const mtlsEnrollments = graph.mtlsCertificateQuery ? verifyMtlsCertificateScope(graph, scope) : null;
+  const policyCoverage = Object.hasOwn(graph, 'policyLookup') ? policyLookupEvidence(graph, scope) : null;
   const httpsLocations = graph.requiredHttpsLocations ?? {};
   const httpsPaths = Object.keys(httpsLocations);
   assert.ok(httpsPaths.length <= 100 && httpsPaths.every(path => sha256.test(path)), 'Invalid graph HTTPS enrollment paths');
@@ -1724,7 +1805,8 @@ export function verifyGraphImpact(payload, scope) {
   }
   const nodes = new Map(graph.nodes.map(node => {
     assert.equal(node.id, nodeId(node));
-    assert.ok(nodeKinds.includes(node.kind));
+    assert.ok(nodeKinds.includes(node.kind) || (node.kind === 'policy' && policyCoverage?.evaluation &&
+      node.ref === graph.policyLookup.fingerprint), 'Unexpected trust graph node kind');
     if (node.kind === 'audience') assert.match(node.ref, sha256, 'Token audience references must be opaque digests');
     if (Object.hasOwn(node, 'currentOwnership')) {
       assert.equal(node.kind, 'service', 'Current CI ownership belongs to a service');
@@ -1861,11 +1943,20 @@ export function verifyGraphImpact(payload, scope) {
   for (const edge of graph.edges) {
     const from = nodes.get(edge.from);
     const to = nodes.get(edge.to);
-    assert.ok(from && to && edge.from !== edge.to && edge.sources.length && relations.includes(edge.relation));
+    assert.ok(from && to && edge.from !== edge.to && edge.sources.length && (relations.includes(edge.relation) ||
+      (edge.relation === policyRelation && policyCoverage?.evaluation && edge.sources.length === 1 && edge.sources[0].kind === 'monitoring-policy')));
+    assert.equal(edge.relation === policyRelation, from.kind === 'policy' || to.kind === 'policy',
+      'Policy nodes must use the signed monitoring relationship');
     assert.equal(edge.id, edgeId({ from, to, relation: edge.relation }));
     for (const source of edge.sources) {
       assert.ok(['observed', 'declared', 'unknown'].includes(source.status));
-      if (['runtime', 'configuration'].includes(source.kind)) {
+      if (source.kind === 'monitoring-policy') {
+        assert.ok(policyCoverage?.evaluation && from.id === graph.root && from.kind === 'service' &&
+          from.ref === 'entry:' + graph.workflow && to.kind === 'policy' && edge.relation === policyRelation,
+          'Policy relationship is outside the matched monitoring workflow');
+        assert.deepEqual(source, { name: 'monitoring-policy', kind: 'monitoring-policy', status: 'declared',
+          at: graph.monitoringSince, reference: graph.policyLookup.evidenceSha256 }, 'Policy relationship differs from signed health');
+      } else if (['runtime', 'configuration'].includes(source.kind)) {
         const state = sourceStates.get(source.name);
         assert.equal(state.kind, source.kind);
         const event = snapshot(source.reference, state);
@@ -2323,6 +2414,8 @@ export function verifyGraphImpact(payload, scope) {
     assert.deepEqual(graph.gaps.filter(gap => gap.source === 'workflow-probe receipt timing'), receiptTimingGaps,
       'Probe receipt timing gaps differ from the signed graph evidence');
   }
+  if (policyCoverage?.evaluation) assert.ok(graph.edges.some(edge => edge.relation === policyRelation),
+    'Graph omitted the active workflow policy relationship');
   assert.deepEqual(result, traverseGraph(graph, input), 'Graph traversal differs from the signed dependency snapshot');
   const consumerReport = graphConsumerReport(graph, scope, coordinatorBuild);
   const consumerGaps = input.direction === 'consumers' ?
@@ -2366,7 +2459,7 @@ export function verifyGraphImpact(payload, scope) {
     ...(retirementChecks.length && { retirementControls: [{ workflow: graph.workflow, name, checks: retirementChecks }] }),
     ...(graph.discoveryHealth && { discoveryCoverage: graph.discoveryHealth.coverage }),
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }),
-    ...(coordinatorBuild && { coordinatorBuild }) };
+    ...(coordinatorBuild && { coordinatorBuild }), ...(policyCoverage && { policyCoverage }) };
 }
 
 export function traverseGraph(graph, input) {

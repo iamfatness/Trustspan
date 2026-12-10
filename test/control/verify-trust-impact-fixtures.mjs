@@ -290,11 +290,35 @@ function verifyDelegatedIdentityLookups({ data, verify }, required) {
   return true;
 }
 
+function verifyPolicyLookups({ data, verify }, required) {
+  const lookups = data.policyLookup;
+  if (required) assert.ok(lookups, 'Missing signed workflow policy searches');
+  if (!lookups) return null;
+  const query = key => verify(lookups[key], 'trust-target-graph-impact');
+  const pending = query('pending');
+  assert.deepEqual(pending.policyEvaluations.map(item => [item.workflow, item.status, item.evaluatedPairs, item.coveredPairs]),
+    [['checkout', 'unverified', 1, 0]]);
+  assert.ok(pending.coverageWorkflows.some(item => item.workflow === 'returns' &&
+    item.gaps.some(gap => gap.reason === 'No active monitoring policy is recorded')));
+  const confirmed = query('confirmed');
+  assert.equal(confirmed.affectedWorkflows, 2);
+  assert.deepEqual(confirmed.policyEvaluations.map(item => [item.workflow, item.status, item.evaluatedPairs, item.coveredPairs]),
+    [['checkout', 'healthy', 1, 1], ['returns', 'unverified', 0, 0]]);
+  const expired = query('expired');
+  assert.ok(expired.coverageWorkflows.some(item => item.workflow === 'checkout' &&
+    item.gaps.some(gap => gap.reason === 'The signed policy evaluation has expired')));
+  const replaced = query('replaced');
+  assert.equal(replaced.subject.ref, confirmed.subject.ref);
+  assert.deepEqual([replaced.scanned, replaced.matched, replaced.truncated], [2, 0, false]);
+  assert.deepEqual(replaced.coverageWorkflows, []);
+  return { activeWorkflows: confirmed.affectedWorkflows, retiredMatches: replaced.matched };
+}
+
 try {
   const [directory, revision, ...requirements] = process.argv.slice(2);
   assert.ok(directory && /^[a-f0-9]{40}$/.test(revision) &&
-    requirements.every(flag => ['--require-tls-certificate-coverage', '--require-tls-certificate-roles', '--require-tls-server-key', '--require-algorithm-lookup', '--require-delegated-identity-lookup'].includes(flag)),
-    'Usage: node test/control/verify-trust-impact-fixtures.mjs <evidence-directory> <source-commit> [--require-tls-certificate-coverage|--require-tls-certificate-roles] [--require-tls-server-key] [--require-algorithm-lookup] [--require-delegated-identity-lookup]');
+    requirements.every(flag => ['--require-tls-certificate-coverage', '--require-tls-certificate-roles', '--require-tls-server-key', '--require-algorithm-lookup', '--require-delegated-identity-lookup', '--require-policy-lookup'].includes(flag)),
+    'Usage: node test/control/verify-trust-impact-fixtures.mjs <evidence-directory> <source-commit> [--require-tls-certificate-coverage|--require-tls-certificate-roles] [--require-tls-server-key] [--require-algorithm-lookup] [--require-delegated-identity-lookup] [--require-policy-lookup]');
   const read = name => readFixture(directory, name, revision);
   const ssh = verifySsh(read('ssh-workflow'), false);
   const sshFixture = read('ssh-host-ca');
@@ -306,8 +330,10 @@ try {
   const tlsServerKey = verifyTlsServerKey(tls, requirements.includes('--require-tls-server-key'));
   const algorithmLookup = verifyAlgorithmLookups(tls, sshFixture, requirements.includes('--require-algorithm-lookup'));
   const delegatedIdentityLookup = verifyDelegatedIdentityLookups(tls, requirements.includes('--require-delegated-identity-lookup'));
+  const policyLookup = verifyPolicyLookups(tls, requirements.includes('--require-policy-lookup'));
   console.log(JSON.stringify({ evidenceClass: 'fixture', sourceRevision: revision, ssh, sshTarget, ldaps, caTarget,
-    ...(tlsServerKey && { tlsServerKey }), ...(algorithmLookup && { algorithmLookup }), ...(delegatedIdentityLookup && { delegatedIdentityLookup }) }));
+    ...(tlsServerKey && { tlsServerKey }), ...(algorithmLookup && { algorithmLookup }), ...(delegatedIdentityLookup && { delegatedIdentityLookup }),
+    ...(policyLookup && { policyLookup }) }));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 2;

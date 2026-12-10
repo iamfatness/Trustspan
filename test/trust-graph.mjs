@@ -1092,6 +1092,79 @@ if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {
   }, coordinator.privateKey);
   writeFileSync(process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE, JSON.stringify({ verification, evidence }, null, 2) + '\n');
 }
+const policyDatabase = new DatabaseSync(':memory:');
+const policyTrust = new TrustOperations(policyDatabase, new Map([[target, scope]]));
+const policyTopology = new TrustTopology(policyTrust, () => null);
+policyTrust.topology = policyTopology;
+const policyGraph = new TrustGraph(policyTrust, policyTopology);
+policyTrust.graph = policyGraph;
+policyTrust.discover(target, discover(), start);
+const settlementRule = { source: 'settlement', assertion: 'order-settled', signer: evidenceKeyId(runtime.publicKey), provenance: 'application' };
+const policyCheckout = policyTrust.confirm(target, 'checkout', 'operator', { snapshot: hash(policyTrust.snapshot(target)), requiredPaths: [path.id],
+  successCriterion: 'Payment settled', maxAgeSeconds: 60, outcomes: { [path.id]: settlementRule } }, start);
+const policyReturns = policyTrust.confirm(target, 'returns', 'operator', { snapshot: hash(policyTrust.snapshot(target)), requiredPaths: [returnsPath.id],
+  successCriterion: 'Return accepted', maxAgeSeconds: 60 }, start);
+const searchPolicy = (policySha256, offset) => policyGraph.report(target, null,
+  { scope: 'target', direction: 'consumers', action: 'change-policy', policySha256 }, start + offset).evidence;
+const reviewPolicy = document => verifyTrustExport(document, 'trust-target-graph-impact', scope);
+policyTrust.monitor(target, 'checkout', 'operator', { version: policyCheckout.version, policy }, start);
+const order = hash('policy fixture order');
+const policyProbe = { ...observation, version: policyCheckout.version, operationSha256: order };
+policyTrust.observe(target, 'checkout', seal(policyProbe, observer.privateKey), start + 3);
+const pendingPolicy = searchPolicy(policy, 4);
+const pendingPolicyReview = reviewPolicy(pendingPolicy);
+assert.deepEqual([pendingPolicyReview.scanned, pendingPolicyReview.matched, pendingPolicyReview.affectedWorkflows], [2, 1, 1]);
+assert.deepEqual(pendingPolicyReview.workflowDependencies.map(item => [item.workflow, item.confidence, item.owner.id]),
+  [['checkout', 'potential', 'ops']]);
+assert.deepEqual(pendingPolicyReview.policyEvaluations.map(item => [item.workflow, item.status, item.evaluatedPairs, item.coveredPairs]),
+  [['checkout', 'unverified', 1, 0]]);
+assert.deepEqual(pendingPolicyReview.coverageWorkflows.map(item => [item.workflow, item.gaps[0].reason]),
+  [['checkout', 'Workflow outcome lacks complete current evidence under this policy'],
+    ['returns', 'No active monitoring policy is recorded']]);
+
+const { source: settlementSource, assertion: settlementAssertion, provenance: settlementProvenance } = settlementRule;
+policyTrust.observeOutcome(target, 'checkout', signWorkflowOutcome({ targetSha256: policyProbe.targetSha256,
+  workflow: 'checkout', version: policyCheckout.version, path: path.id, policy, lane: 'live', operationSha256: order,
+  source: settlementSource, assertion: settlementAssertion, provenance: settlementProvenance,
+  result: 'passed', eventSha256: hash('policy fixture receipt'), observedAt: at(5) }, runtime.privateKey), start + 6);
+policyTrust.monitor(target, 'returns', 'operator', { version: policyReturns.version, policy }, start + 6);
+const confirmedPolicy = searchPolicy(policy, 7);
+const confirmedPolicyReview = reviewPolicy(confirmedPolicy);
+assert.deepEqual(confirmedPolicyReview.policyEvaluations.map(item => [item.workflow, item.status, item.evaluatedPairs, item.coveredPairs]),
+  [['checkout', 'healthy', 1, 1], ['returns', 'unverified', 0, 0]]);
+assert.deepEqual(confirmedPolicyReview.coverageWorkflows[0].gaps.map(gap => [gap.path, gap.owner.id, gap.reason]),
+  [[returnsPath.id, owner.id, 'No current signed policy evaluation']]);
+
+const expiredPolicy = searchPolicy(policy, 60_003);
+assert.deepEqual(reviewPolicy(expiredPolicy).coverageWorkflows.map(item => [item.workflow, item.gaps[0].reason]),
+  [['checkout', 'The signed policy evaluation has expired'], ['returns', 'No current signed policy evaluation']]);
+const successorPolicy = hash('replaced monitoring policy');
+for (const enrolled of [policyCheckout, policyReturns]) {
+  policyTrust.monitor(target, enrolled.id, 'operator', { version: enrolled.version, policy: successorPolicy }, start + 60_004);
+}
+const replacedPolicy = searchPolicy(policy, 60_005);
+const replacedPolicyReview = reviewPolicy(replacedPolicy);
+assert.deepEqual([replacedPolicyReview.scanned, replacedPolicyReview.matched, replacedPolicyReview.truncated], [2, 0, false]);
+assert.deepEqual(replacedPolicyReview.coverageWorkflows, []);
+
+const changedPolicy = openSignedEnvelope(confirmedPolicy, 'trust-target-graph-impact', [scope.coordinator]).payload;
+const changedRecord = changedPolicy.records[0];
+const changedGraph = changedRecord.graph;
+const { payload: healthAtWrongTime } = openSignedEnvelope(changedGraph.documents[changedGraph.policyLookup.evidenceSha256],
+  'workflow-health', [scope.coordinator]);
+healthAtWrongTime.at = at(8);
+const alternateHealth = seal(healthAtWrongTime, coordinator.privateKey);
+delete changedGraph.documents[changedGraph.policyLookup.evidenceSha256];
+changedGraph.policyLookup.evidenceSha256 = hash(alternateHealth);
+changedGraph.documents[hash(alternateHealth)] = alternateHealth;
+changedGraph.edges.find(edge => edge.relation === 'evaluates-under').sources[0].reference = hash(alternateHealth);
+const { revision: oldPolicyRevision, at: policyAt, name: policyGraphName, configuration: policyConfig,
+  evidenceSources: policySources, documents: policyDocuments, ...policyProjection } = changedGraph;
+changedRecord.input.revision = changedGraph.revision = hash(policyProjection);
+changedRecord.result = traverseGraph(changedGraph, changedRecord.input);
+assert.throws(() => reviewPolicy(seal(changedPolicy, coordinator.privateKey)), /Workflow health differs from the signed policy monitoring session/);
+policyDatabase.close();
+
 if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GRAPH_EVIDENCE, JSON.stringify({
   scope: 'Synthetic checkout service, queue, workload identity, federation verifier and partner graph',
   evidenceClass: 'fixture', sourceRevision: process.env.GITHUB_SHA ?? null, verification,
@@ -1108,6 +1181,7 @@ if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GR
   matchingLeaf: matchingLeaf.evidence, unknownLeafReceipt: unknownLeafReceipt.evidence, workflowLeaf: workflowLeaf.evidence,
   crossRole: crossRole.evidence, crossRoleFromLeaf: crossRoleFromLeaf.evidence,
   sameWorkflowRoles: sameWorkflowRoles.evidence, unknownBothRoles: unknownBothRoles.evidence,
+  policyLookup: { pending: pendingPolicy, confirmed: confirmedPolicy, expired: expiredPolicy, replaced: replacedPolicy },
   exactCertificateLookup: { mixedRoles: exactMixedRoles.evidence, ldapsUnknown: exactLdaps.evidence,
     noMatch: exactNoCertificate.evidence, noMatchWithUnknown: exactUnknownCertificate.evidence },
   tlsServerKeyImpact: { pending: pendingPeerKey.evidence, missing: missingPeerKey.evidence, matching: matchingPeerKey.evidence,
