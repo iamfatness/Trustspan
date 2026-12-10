@@ -37,7 +37,7 @@ contexts:
       user: coordinator
 current-context: installed-artifact
 YAML
-"${kube[@]}" create secret generic artifact-coordinator-kube --from-file="$dir/kubeconfig"
+"${kube[@]}" create secret generic artifact-coordinator-kube --from-file="config=$dir/kubeconfig"
 
 render() {
   local workload="$1" release="$2" file="$3"
