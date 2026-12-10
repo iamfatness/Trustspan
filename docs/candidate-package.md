@@ -326,10 +326,10 @@ The `staging-manual-pin.json` packet comes from an **owned staging** Helm instal
 
 ```sh
 node test/control/staging-manual-pin.mjs verify staging-manual-pin.json "$(cat SOURCE_COMMIT)" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use
-node test/control/staging-manual-pin.mjs verify staging-manual-pin-public-key.json "$(cat SOURCE_COMMIT)" --public-key-pin --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-key-impact
+node test/control/staging-manual-pin.mjs verify staging-manual-pin-public-key.json "$(cat SOURCE_COMMIT)" --public-key-pin --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-key-impact --require-key-inventory
 ```
 
-The public-key pin packet verifies that a different key and an older-style probe with no peer key each hold recovery even after a signed checkout acknowledgment. After the leaf is reissued, the same approved replacement key and matching signed checkout acknowledgment clear the hold. Signed graph queries trace the replacement key through both leaves and trace the previous key when the probe sees it. Both packets use synthetic checkouts.
+The public-key pin packet verifies that a different key and an older-style probe with no peer key each hold recovery even after a signed checkout acknowledgment. After the leaf is reissued, the same approved replacement key and matching signed checkout acknowledgment clear the hold. Signed graph queries trace the replacement key through both leaves and trace the previous key when the probe sees it. The bound CBOM verifies the same opaque key reference across reissue, the previous key when observed, and Unknown key coverage alongside a current certificate when the probe omits the peer key. Both packets use synthetic checkouts.
 
 A reload review can span a coordinator upgrade when its workflow revision, monitoring session, and policy still match. The offline verifier reports each checkpoint's signed build independently. Older packets can be replayed without `--require-checkpoint-builds` and show `null` for checkpoints that lack build metadata. Current packets also replay the two signed documents available in **Trust health** and compare their stage timing and application results with the before-and-after review. Use `--require-current-review` for these packets. Use `--require-first-use` to require proof that the first-use receipt stays the same after later orders exercise the pin.
 
@@ -452,7 +452,7 @@ node test/control/verify-graph-alternative.mjs graph-alternative.json "$(cat SOU
 The HTTPS trust anchor fixture pins an intermediate CA and exercises checkout against a server that sends only the leaf. It verifies the CA fingerprint in the calling service's directed graph, workflow impact and scoped CycloneDX CBOM. It switches certificates on the enrolled endpoint and verifies the request target against the signed health, graph, impact and transition exports. Passing probes for a different hostname, port, path or query are rejected. The signed rotation review holds until the application acknowledges the exact test order. The revocation review verifies when the successor rejects the approved endpoint and leaf and the application acknowledges the approved order. An authenticated rejection stays held if the approval omits the control or identifies a different endpoint or leaf. The current packet also verifies a 2048-bit RSA leaf key, an ECDSA certificate signature, and X25519 key establishment from one signed checkout probe. Omit the RSA requirement when replaying an archived packet without that checkpoint. This packet is fixture evidence. [HTTPS endpoint enrollment](trust-operations.md#enroll-an-https-request-target) · [HTTPS probe setup](trust-operations.md#record-the-https-trust-anchor) · [CA rejection control](trust-operations.md#test-rejection-of-a-retired-https-ca)
 
 ~~~sh
-node test/control/https-trust-anchor.mjs --verify https-trust-anchor.json "$(cat SOURCE_COMMIT)" --require-rsa-inventory
+node test/control/https-trust-anchor.mjs --verify https-trust-anchor.json "$(cat SOURCE_COMMIT)" --require-rsa-inventory --require-server-key-inventory
 ~~~
 
 ## Verify runtime coverage offline

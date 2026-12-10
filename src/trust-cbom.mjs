@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
-import { pathChecks } from './trust-vantages.mjs';
+import { hasHttpsEndpointPin, pathChecks } from './trust-vantages.mjs';
 import { sshKeyExchangePurpose, sshOperation } from './trust-ssh.mjs';
 import { consumerBundles, verifyConsumerReport } from './trust-consumers.mjs';
 import { bundleStores } from './trust-bundles.mjs';
@@ -16,6 +16,8 @@ const declaredAssetsProperty = 'trustspan:workflow-declared-assets';
 const caBundleProperty = 'trustspan:ca-bundle';
 export const tlsAnchorCoverageProfile = 'tls-trust-anchor-coverage';
 export const tlsAnchorCoverageProperty = 'trustspan:' + tlsAnchorCoverageProfile;
+export const tlsServerKeyCoverageProfile = 'tls-server-key-coverage';
+export const tlsServerKeyProperty = 'trustspan:tls-server-key';
 export const workflowProbeReceiptProfile = 'workflow-probe-receipt';
 export const workflowProbeReceiptProperty = 'trustspan:' + workflowProbeReceiptProfile;
 export const delegatedIdentityProfile = 'delegated-identity';
@@ -68,6 +70,16 @@ export function cbomTlsComponents(scope, transport) {
   const tls = asset(cipher ?? protocol, cbomReference(scope, 'tls', { protocol, cipher }),
     { assetType: 'protocol', protocolProperties: { type: 'tls', version: protocol.slice(4) } });
   return { signature, tls, assets: [signature, publicKey, exchange, tls].filter(Boolean) };
+}
+
+export function cbomTlsServerKey(scope, endpoint, transport) {
+  if (!hasHttpsEndpointPin(endpoint)) return { coverage: 'not-applicable' };
+  if (!transport?.publicKeySha256) return { coverage: 'unknown' };
+  assert.match(transport.publicKeySha256, sha256, 'Invalid HTTPS server public-key digest');
+  const reference = cbomReference(scope, 'tls-server-key', transport.publicKeySha256);
+  return { coverage: 'observed', reference, component: asset('TLS server public key ' + reference.slice(-12), reference,
+    { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } },
+    [property('source', 'signed-live-client-check')]) };
 }
 
 export function cbomSshComponents(scope, endpoint, observation, observedAt) {
@@ -264,6 +276,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       const fresh = probeReceipt.timing === 'known' && Date.parse(check.expiresAt) > now;
       const transport = fresh ? check.transport : null;
       const enrollment = workflow.vantages?.[check.path.id]?.find(item => item.id === check.vantage)?.endpoint;
+      const serverKey = cbomTlsServerKey(scope, enrollment, check.trust === 'accepted' ? transport : null);
       const ssh = enrollment?.operation === sshOperation ? {
         ...(enrollment.hostCaSha256 && { hostAuthority: true }),
         hostTrust: fresh ? (check.ssh?.hostTrust ?? 'unverified') : 'unverified',
@@ -300,6 +313,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         property(workflowProbeReceiptProfile, JSON.stringify(probeReceipt)),
         property('tls-coverage', transport ? 'observed' : ssh ? 'not-applicable' : 'unknown'),
         property(tlsAnchorCoverageProfile, ssh ? 'not-applicable' : transport?.trustAnchorSha256 ? 'observed' : 'unknown'),
+        property(tlsServerKeyCoverageProfile, serverKey.coverage),
         ...(delegatedIdentity ? [property(delegatedIdentityProfile, JSON.stringify(delegatedIdentity))] : []),
       ] };
       services.push(app);
@@ -365,6 +379,11 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       if (signature) certificate.cryptoProperties.certificateProperties.signatureAlgorithmRef = signature['bom-ref'];
       app.properties.push(property('source', 'signed-live-client-check'), property('observed-at', check.observedAt));
       addUses(pathRef, [certificateRef, ...assets.map(component => component['bom-ref'])]);
+      if (serverKey.reference) {
+        components.set(serverKey.reference, serverKey.component);
+        app.properties.push({ name: tlsServerKeyProperty, value: serverKey.reference });
+        addUses(pathRef, [serverKey.reference]);
+      }
       if (transport.trustAnchorSha256) {
         const anchorRef = ref('certificate', transport.trustAnchorSha256);
         if (!components.has(anchorRef)) addCertificate({ sha256: transport.trustAnchorSha256 });
@@ -430,7 +449,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
   const bom = { $schema: 'https://cyclonedx.org/schema/bom-1.6.schema.json', bomFormat: 'CycloneDX',
     specVersion: '1.6', serialNumber: 'urn:uuid:' + randomUUID(), version: 1,
     metadata: { timestamp: new Date(now).toISOString(), properties: [
-      property('profile', 'tls-x509'), property('profile', tlsAnchorCoverageProfile),
+      property('profile', 'tls-x509'), property('profile', tlsAnchorCoverageProfile), property('profile', tlsServerKeyCoverageProfile),
       property('profile', 'signed-verifier'), property('profile', 'signed-artifact-release'), property('target', scope),
       property('profile', workflowProbeReceiptProfile),
       ...(scoped ? [{ name: workflowScopeProperty, value: workflowScope }] : []),
@@ -544,6 +563,8 @@ export function verifyCbom(payload, scope) {
   const metadata = new Map(bom.metadata.properties.map(({ name, value }) => [name, value]));
   assert.equal(metadata.get('trustspan:target'), payload.targetSha256);
   const workflowScope = cbomWorkflowScope(bom);
+  const components = new Map(bom.components.map(item => [item['bom-ref'], item]));
+  const dependencies = new Map(bom.dependencies.map(item => [item.ref, item.dependsOn]));
   let bundleCoverage;
   if (Object.hasOwn(payload, 'workflowHealthSha256')) {
     assert.ok(workflowScope, 'Bound workflow health requires a workflow-scoped CBOM');
@@ -553,8 +574,6 @@ export function verifyCbom(payload, scope) {
   if (workflowScope !== undefined) {
     assert.equal(bom.metadata.properties.filter(item => item.name === workflowScopeProperty).length, 1, 'Duplicate CBOM workflow scope');
     assert.match(workflowScope, /^urn:trustspan:workflow:[a-f0-9]{64}$/, 'Invalid CBOM workflow scope');
-    const components = new Map(bom.components.map(item => [item['bom-ref'], item]));
-    const dependencies = new Map(bom.dependencies.map(item => [item.ref, item.dependsOn]));
     const used = scopedAssetRefs(bom.services, components, dependencies);
     const serviceRefs = new Set(bom.services.map(service => service['bom-ref']));
     assert.ok(used.size === bom.components.length && [...dependencies.keys()].every(ref => used.has(ref) || serviceRefs.has(ref)),
@@ -604,6 +623,29 @@ export function verifyCbom(payload, scope) {
     const classification = states[index] === 'not-applicable' ? 'not-applicable' : hasAnchor ? 'observed' : 'unknown';
     assert.deepEqual(projection, anchorProfiles.length ? [classification] : [], 'Invalid CBOM TLS trust anchor coverage');
   }
+  const serverKeyProfiles = bom.metadata.properties.filter(item => item.name === 'trustspan:profile' && item.value === tlsServerKeyCoverageProfile);
+  assert.ok(serverKeyProfiles.length <= 1, 'Duplicate CBOM TLS server key profile');
+  if (serverKeyProfiles.length) assert.equal(receiptProfiles.length, 1, 'CBOM TLS server key coverage requires recorded probe receipts');
+  const serverKeyRef = /^urn:trustspan:tls-server-key:[a-f0-9]{64}$/;
+  const serverKeys = bom.components.filter(item => serverKeyRef.test(item['bom-ref']));
+  const observedKeys = new Set();
+  for (const [index, service] of bom.services.entries()) {
+    const coverage = service.properties.filter(item => item.name === 'trustspan:' + tlsServerKeyCoverageProfile).map(item => item.value);
+    const references = service.properties.filter(item => item.name === tlsServerKeyProperty).map(item => item.value);
+    const uses = (dependencies.get(service['bom-ref']) ?? []).filter(ref => serverKeyRef.test(ref));
+    assert.ok(coverage.length === serverKeyProfiles.length &&
+      coverage.every(state => ['observed', 'unknown', 'not-applicable'].includes(state)), 'Invalid CBOM TLS server key coverage');
+    assert.equal(references.length, coverage[0] === 'observed' ? 1 : 0, 'Invalid CBOM TLS server key reference');
+    assert.deepEqual(references, uses, 'CBOM service and TLS server key dependency differ');
+    for (const ref of references) {
+      const key = components.get(ref);
+      assert.ok(states[index] === 'observed' && key?.type === 'cryptographic-asset' &&
+        key.cryptoProperties?.assetType === 'related-crypto-material' &&
+        key.cryptoProperties.relatedCryptoMaterialProperties?.type === 'public-key', 'Invalid CBOM TLS server key asset');
+      observedKeys.add(ref);
+    }
+  }
+  assert.equal(observedKeys.size, serverKeys.length, 'Duplicate or unreferenced CBOM TLS server key');
   const covered = states.filter(state => state === 'observed').length;
   assert.equal(metadata.get('trustspan:runtime-covered-paths'), String(covered));
   assert.equal(metadata.get('trustspan:unobserved-paths'), String(bom.services.length - covered));
