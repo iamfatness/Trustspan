@@ -88,6 +88,36 @@ assert.equal(silentOutcome.missingEvidence, true);
 assert.equal(silentOutcome.staleAt, null);
 assert.deepEqual(silentOutcome.receipts[1], { kind: 'application-outcome', observedAt: null, expiresAt: null,
   coverageDeadline: time(60009), freshness: 'missing' });
+const silence = trust.healthReport(target, workflow.id, now + 60012);
+assert.equal(verifyWorkflowCoverage(silence, scope, now + 60012).applicationCoverageBasisVerified, true);
+const { payload: silentHealth } = openSignedEnvelope(silence, 'workflow-health', [coordinator.publicKey]);
+const { coverageBasis } = silentHealth.paths[0].outcome;
+const { payload: priorOrder } = openSignedEnvelope(coverageBasis.outcome, 'workflow-outcome', [outcomes.publicKey]);
+assert.equal(priorOrder.operationSha256, hash('post-action'));
+assert.equal(coverageBasis.probeReceivedAt, time(8));
+assert.equal(coverageBasis.outcomeReceivedAt, time(9));
+const verifyAlteredSilence = change => {
+  const changed = structuredClone(silentHealth);
+  change(changed.paths[0].outcome, changed);
+  return verifyWorkflowCoverage(seal(changed, coordinator.privateKey), scope, now + 60012);
+};
+assert.throws(() => verifyAlteredSilence(projected => { projected.coverageExpiresAt = time(60010); }),
+  /Application coverage deadline differs from its signed basis/);
+assert.throws(() => verifyAlteredSilence(projected => { delete projected.coverageBasis; }),
+  /Application coverage omitted its signed deadline basis/);
+assert.throws(() => verifyAlteredSilence(projected => { projected.coverageBasis.probe = silentHealth.paths[0].evidence; }),
+  /Application deadline basis refers to another probe operation/);
+assert.throws(() => verifyAlteredSilence(projected => { projected.coverageBasis.probeReceivedAt = time(60013); }),
+  /Deadline basis probe receipt is outside the workflow evidence cutoff/);
+const lateBasis = structuredClone(silentHealth);
+lateBasis.paths[0].outcome.coverageBasis.outcomeReceivedAt = time(60010);
+const historicalSilence = verifyWorkflowCoverage(seal(lateBasis, coordinator.privateKey), scope, now + 60012, { windowEnd: time(60009) });
+assert.equal(historicalSilence.pairs[0].receipts[1].coverageDeadline, null);
+const archivedSilence = verifyAlteredSilence((projected, packet) => {
+  delete projected.coverageBasis;
+  delete packet.applicationCoverageBasis;
+});
+assert.equal(archivedSilence.applicationCoverageBasisVerified, undefined);
 assert.deepEqual(view.incident.affected, [{ path: path.id, since: time(60009) }]);
 assert.ok(view.incident.open, 'Fresh probes cannot extend missing application coverage');
 check('clock-ahead', 60020, 'live', 60013);

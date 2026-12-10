@@ -730,7 +730,8 @@ export class TrustOperations {
     });
   }
 
-  evaluate(target, workflow, policy, now = Date.now(), since = '', lane = 'live', { retainTransportConfirmation = false } = {}) {
+  evaluate(target, workflow, policy, now = Date.now(), since = '', lane = 'live',
+    { retainTransportConfirmation = false, retainApplicationCoverageBasis = false } = {}) {
     const scope = this.scope(target);
     const at = date(now);
     const snapshot = this.snapshot(target);
@@ -750,7 +751,8 @@ export class TrustOperations {
           return { document, ...openSignedEnvelope(document, 'workflow-check', scope.trust.evidenceKeys).payload, receivedAt: row.received_at };
         }) : [];
         const [latest, previous] = observations;
-        const outcome = outcomeRule ? this.outcomes.assess(latest, outcomeRule, scope.trust.evidenceKeys, now, since, workflow.maxAgeSeconds) : null;
+        const outcome = outcomeRule ? this.outcomes.assess(latest, outcomeRule, scope.trust.evidenceKeys, now, since, workflow.maxAgeSeconds,
+          { includeCoverageBasis: retainApplicationCoverageBasis }) : null;
         const decisions = decisionRule ? this.decisions.assess(latest, decisionRule, scope.trust.evidenceKeys, now, since, workflow.maxAgeSeconds) : null;
         const transportStatus = state(latest);
         const outcomeStatus = outcome?.status === 'failed' ? 'broken' : outcome?.status === 'passed' ? 'healthy' : 'unverified';
@@ -794,7 +796,8 @@ export class TrustOperations {
         ...(ownershipIssue && { ownershipIssue }), ...(locations && { locations }) };
     });
     return { state: summaryState(paths), paths, probeReceiptCutoff: true, ...(workflow.vantages && { requiredLocations: workflow.vantages }),
-      ...(workflow.outcomes && { requiredOutcomes: workflow.outcomes }), ...(workflow.decisions && { requiredDecisions: workflow.decisions }) };
+      ...(workflow.outcomes && { requiredOutcomes: workflow.outcomes, ...(retainApplicationCoverageBasis && { applicationCoverageBasis: true }) }),
+      ...(workflow.decisions && { requiredDecisions: workflow.decisions }) };
   }
 
   #nextIncidentNotice(scope, workflow, id) {
@@ -1234,7 +1237,7 @@ export class TrustOperations {
       ...(workflow.consumers?.length && { consumerRulesSha256: hash(workflow.consumers) }),
       ...(workflow.cbomDeclarations && { cbomDeclarations: workflow.cbomDeclarations }),
       incident: incident ? { id: incident.id, open: incident.open } : null,
-      ...this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince) }, scope.privateKey);
+      ...this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince, 'live', { retainApplicationCoverageBasis: true }) }, scope.privateKey);
   }
 
   rehearse(target, id, policy, since, now = Date.now()) {

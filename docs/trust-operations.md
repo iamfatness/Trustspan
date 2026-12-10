@@ -1519,6 +1519,8 @@ The report contains up to 50 linked changes through the active revision. It iden
 
 Open **Trust health** to see an expired probe, application outcome, or verifier decision with its freshness deadline beside the affected path and observer. The console uses the same coverage calculation as offline review of the signed workflow health export.
 
+When the application acknowledgement is missing past its deadline, Trust health shows **Application coverage overdue** alongside the current probe. A current signed workflow-health export includes the earlier terminal application receipt and its matching probe when they set that deadline. Offline review verifies their operation, path, signer, and cutoff, and reports `applicationCoverageBasisVerified`. If the workflow has no prior qualifying outcome in the monitoring session, the deadline starts at enrollment into that session.
+
 Download the signed workflow-health export and the trusted verification configuration for its target. Use the same command before a pilot fault and after its recovery.
 
 ```sh
