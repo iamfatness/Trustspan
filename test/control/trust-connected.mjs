@@ -2581,6 +2581,12 @@ try {
     webhookReceiptRequirements).review.webhookRuntime, webhookReview.webhookRuntime);
   assert.throws(() => signPilotReviewReceipt(webhookWithoutBaseline, verifying, pilotReviewer.privateKey, webhookReceiptRequirements),
     /requires the signed webhook source baseline/);
+  const optionalWebhookReceipt = signPilotReviewReceipt(webhookWithoutBaseline, verifying, pilotReviewer.privateKey, importReceiptRequirements);
+  const { payload: missingWebhookSource } = openSignedEnvelope(optionalWebhookReceipt, 'trust-pilot-review-receipt',
+    [createPublicKey(pilotReviewer.publicKey)]);
+  missingWebhookSource.requirements.requireWebhookRuntime = true;
+  assert.throws(() => verifyPilotReviewReceipt(seal(missingWebhookSource, pilotReviewer.privateKey), webhookWithoutBaseline,
+    verifying, pilotReviewer.publicKey), /requires the signed webhook source baseline/);
   assert.throws(() => signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, webhookReceiptRequirements),
     /Pilot review requires verified webhook runtime/);
   const handoffReviewReceipt = signPilotReviewReceipt(handoffBundle, verifying, pilotReviewer.privateKey, importReceiptRequirements);
@@ -2588,7 +2594,25 @@ try {
   const routingReviewReceipt = signPilotReviewReceipt(routingBundle, verifying, pilotReviewer.privateKey, routingReceiptRequirements);
   const verifyReceipt = (document, bundle, scope = verifying, reviewerKey = pilotReviewer.publicKey, requirements = receiptRequirements) =>
     verifyPilotReviewReceipt(document, bundle, scope, reviewerKey, requirements);
-  assert.deepEqual(verifyReceipt(reviewReceipt, automatedBundle, verifying, pilotReviewer.publicKey, importReceiptRequirements).review, automatedReview);
+  const auditedReceipt = verifyReceipt(reviewReceipt, automatedBundle, verifying, pilotReviewer.publicKey, importReceiptRequirements);
+  assert.deepEqual(auditedReceipt.review, automatedReview);
+  assert.ok(auditedReceipt.completedEvidenceAt <= auditedReceipt.signedAt);
+  assert.ok(auditedReceipt.completedEvidenceAt >= automatedReview.incidentWindow.at);
+  const { payload: delayedWindow } = openSignedEnvelope(automatedBundle.evidence.incidentWindow, 'workflow-incident-window', [verifying.coordinator]);
+  const firstReviewTime = Date.parse(auditedReceipt.completedEvidenceAt);
+  delayedWindow.at = new Date(firstReviewTime + 1000).toISOString();
+  const delayedHandoff = { ...automatedBundle, evidence: { ...automatedBundle.evidence,
+    incidentWindow: seal(delayedWindow, coordinator.privateKey) } };
+  assert.equal(verifyPilotReviewBundle(delayedHandoff, verifying, false, firstReviewTime).incidentWindow.at, delayedWindow.at);
+  assert.throws(() => signPilotReviewReceipt(delayedHandoff, verifying, pilotReviewer.privateKey, importReceiptRequirements, firstReviewTime),
+    /must follow the last completed pilot evidence capture/);
+  const { payload: legacyCutoffReceipt } = openSignedEnvelope(reviewReceipt, 'trust-pilot-review-receipt',
+    [createPublicKey(pilotReviewer.publicKey)]);
+  const earlierCompletion = new Date(firstReviewTime - 1).toISOString();
+  assert.throws(() => verifyReceipt(seal({ ...legacyCutoffReceipt, completedEvidenceAt: earlierCompletion }, pilotReviewer.privateKey),
+    automatedBundle), /Signed pilot review receipt differs from the recomputed review/);
+  delete legacyCutoffReceipt.completedEvidenceAt;
+  assert.equal(verifyReceipt(seal(legacyCutoffReceipt, pilotReviewer.privateKey), automatedBundle).completedEvidenceAt, undefined);
   assert.deepEqual(verifyReceipt(handoffReviewReceipt, handoffBundle, verifying, pilotReviewer.publicKey, importReceiptRequirements).review, handoffReview);
   assert.throws(() => verifyReceipt(reviewReceipt, olderBundle), /Pilot bundle differs from the signed review receipt/);
   assert.deepEqual(verifyReceipt(routingReviewReceipt, routingBundle, verifying, pilotReviewer.publicKey, routingReceiptRequirements)

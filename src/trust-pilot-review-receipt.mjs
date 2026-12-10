@@ -36,7 +36,16 @@ function validateRequirements(requirements) {
   if (requirements.sourceCommit !== null) assert.match(requirements.sourceCommit, gitCommit, 'Supply a full lowercase Git source commit');
 }
 
-function receiptFor(bundle, scope, key, requirements, signedAt) {
+function completedPilotEvidenceAt(bundle, scope, review) {
+  const { payload: incident } = openSignedEnvelope(bundle.evidence.recovery, 'trust-incident', [scope.coordinator]);
+  const captures = [incident.at, review.dependencyQueries.recovery.at, review.cbomCoverage.at, review.cbomCoverage.healthAt,
+    review.certificateImpact.at];
+  if (review.incidentWindow) captures.push(review.incidentWindow.at);
+  if (review.webhookRuntime) captures.push(review.webhookRuntime.recovered.at);
+  return new Date(Math.max(...captures.map(Date.parse))).toISOString();
+}
+
+function receiptFor(bundle, scope, key, requirements, signedAt, includesEvidenceCutoff) {
   validateRequirements(requirements);
   assert.equal(key.asymmetricKeyType, 'ed25519', 'Expected an Ed25519 pilot reviewer key');
   assert.ok(![scope.coordinator, ...scope.trust.approvalKeys, ...scope.trust.evidenceKeys].some(participant => key.equals(participant)),
@@ -54,21 +63,24 @@ function receiptFor(bundle, scope, key, requirements, signedAt) {
   }
   assert.ok(review.recoveryVerifiedAt <= signedAt && review.cbomCoverage.at <= signedAt && review.certificateImpact.at <= signedAt,
     'The reviewer receipt must follow the completed pilot evidence');
-  if (requirements.requireWebhookRuntime) assert.ok(review.webhookRuntime, 'Pilot review requires verified webhook runtime');
+  if (requirements.requireWebhookRuntime) assertPilotWebhookRuntime(review);
   if (review.webhookRuntime) assert.ok(review.webhookRuntime.recovered.at <= signedAt, 'The reviewer receipt must follow the recovered webhook runtime');
   if (requirements.requireNoticeSequence) assert.equal(review.noticeSequenceVerified, true,
     'Pilot review requires complete signed incident notice sequences');
   if (requirements.sourceCommit !== null) assert.equal(review.coordinatorBuild?.sourceRevision, requirements.sourceCommit,
     'The pilot bundle belongs to another coordinator source commit');
+  const completedEvidenceAt = includesEvidenceCutoff ? completedPilotEvidenceAt(bundle, scope, review) : null;
+  if (completedEvidenceAt) assert.ok(completedEvidenceAt <= signedAt,
+    'The reviewer receipt must follow the last completed pilot evidence capture');
   const payload = { schemaVersion: 1, kind, signedAt, requirements, evidenceClass: review.evidenceClass,
-    verificationSha256: hash(scope.verification), bundleSha256: review.bundleSha256, reviewSha256: hash(review) };
+    verificationSha256: hash(scope.verification), bundleSha256: review.bundleSha256, reviewSha256: hash(review),
+    ...(completedEvidenceAt && { completedEvidenceAt }) };
   return { payload, review };
 }
 
 export function signPilotReviewReceipt(bundle, scope, reviewerPrivateKey, options = {}, now = Date.now()) {
   const requirements = { ...defaults, ...options };
-  const { payload, review } = receiptFor(bundle, scope, createPublicKey(reviewerPrivateKey), requirements, new Date(now).toISOString());
-  if (requirements.requireWebhookRuntime) assertPilotWebhookRuntime(review);
+  const { payload } = receiptFor(bundle, scope, createPublicKey(reviewerPrivateKey), requirements, new Date(now).toISOString(), true);
   return seal(payload, reviewerPrivateKey);
 }
 
@@ -78,8 +90,9 @@ export function verifyPilotReviewReceipt(document, bundle, scope, reviewerPublic
   assert.match(reviewerPublicKey, /^-----BEGIN PUBLIC KEY-----\r?\n/, 'Supply the trusted pilot reviewer public key');
   const key = createPublicKey(reviewerPublicKey);
   const { payload, signer } = openSignedEnvelope(document, kind, [key]);
+  const includesEvidenceCutoff = Object.hasOwn(payload, 'completedEvidenceAt');
   requireShape(payload, ['schemaVersion', 'kind', 'signedAt', 'requirements', 'evidenceClass',
-    'verificationSha256', 'bundleSha256', 'reviewSha256']);
+    'verificationSha256', 'bundleSha256', 'reviewSha256', ...(includesEvidenceCutoff ? ['completedEvidenceAt'] : [])]);
   const signedAt = Date.parse(payload.signedAt);
   assert.ok(Number.isFinite(signedAt) && new Date(signedAt).toISOString() === payload.signedAt && signedAt <= now,
     'Pilot review signature is dated in the future or invalid');
@@ -101,13 +114,12 @@ export function verifyPilotReviewReceipt(document, bundle, scope, reviewerPublic
   if (expected.requireCbomImports) assert.equal(requirements.requireCbomImports, true, 'The receipt did not require verified CycloneDX import sources');
   if (expected.sourceCommit !== null) assert.equal(requirements.sourceCommit, expected.sourceCommit,
     'The receipt did not require the expected coordinator source commit');
-  let { payload: replayed, review } = receiptFor(bundle, scope, key, requirements, payload.signedAt);
+  let { payload: replayed, review } = receiptFor(bundle, scope, key, requirements, payload.signedAt, includesEvidenceCutoff);
   if (payload.reviewSha256 !== replayed.reviewSha256 && review.incidentMetrics.openingCoverageDeadlines) {
     review = { ...review, incidentMetrics: legacyIncidentDeadlineMetrics(review.incidentMetrics) };
     replayed = { ...replayed, reviewSha256: hash(review) };
   }
   assert.deepEqual(payload, replayed, 'Signed pilot review receipt differs from the recomputed review');
-  if (expected.requireWebhookRuntime) assertPilotWebhookRuntime(review);
   return { signer, receiptSha256: hash(document), ...replayed, review };
 }
 
@@ -118,16 +130,17 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       'require-routing-preflight': { type: 'boolean' }, 'require-incident-window-checkpoints': { type: 'boolean' },
       'require-reviewed-paths': { type: 'boolean' }, 'require-discovery-checkpoints': { type: 'boolean' },
       'require-webhook-runtime': { type: 'boolean' }, 'require-cbom-imports': { type: 'boolean' },
-      'require-recovery-certificate': { type: 'boolean' }, 'source-commit': { type: 'string' },
+      'require-recovery-certificate': { type: 'boolean' }, 'require-completed-evidence': { type: 'boolean' }, 'source-commit': { type: 'string' },
     } });
     const [mode, ...files] = positionals;
     assert.ok((mode === 'sign' && files.length === 3) || (mode === 'verify' && files.length === 4),
       'Usage: node src/trust-pilot-review-receipt.mjs sign bundle.json verification.json reviewer-private.pem [requirements]\n' +
-      '       node src/trust-pilot-review-receipt.mjs verify bundle.json verification.json receipt.json reviewer-public.pem [requirements]\n' +
+      '       node src/trust-pilot-review-receipt.mjs verify bundle.json verification.json receipt.json reviewer-public.pem [requirements] [--require-completed-evidence]\n' +
       'Requirements: --require-live-evidence --require-notice-sequence --require-routing-preflight --require-reviewed-paths ' +
       '--require-discovery-checkpoints --require-incident-window-checkpoints --require-webhook-runtime --require-cbom-imports ' +
       '--require-recovery-certificate --source-commit COMMIT');
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
+    assert.ok(!values['require-completed-evidence'] || mode === 'verify', 'Use --require-completed-evidence when verifying a review receipt');
     const [bundleFile, verificationFile, receiptOrKey, publicKey] = files;
     const bundle = read(bundleFile);
     const scope = verificationScope(read(verificationFile));
@@ -143,6 +156,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const result = mode === 'sign'
       ? signPilotReviewReceipt(bundle, scope, readFileSync(receiptOrKey, 'utf8'), requirements)
       : verifyPilotReviewReceipt(read(receiptOrKey), bundle, scope, readFileSync(publicKey, 'utf8'), requirements);
+    if (values['require-completed-evidence']) assert.ok(result.completedEvidenceAt, 'The receipt did not bind the completed pilot evidence time');
     console.log(JSON.stringify(result));
   } catch (error) {
     console.error(error.message.split('\n')[0]);
