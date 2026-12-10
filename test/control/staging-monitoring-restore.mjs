@@ -9,9 +9,11 @@ import { verifyMonitoringRestoreRecoverySnapshot, verifyMonitoringRestoreSet } f
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { compareEvidenceRetention, measureFootprintCaptureWindow, verifyEvidenceRetentionSnapshot } from '../../src/trust-retention.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { notificationHealthKind } from '../../src/trust-notification-status.mjs';
 
 const [mode, input, argument, snapshot, ...extra] = process.argv.slice(2);
-assert.ok(['prepare', 'held', 'canary', 'record', 'verify', 'verify-footprint'].includes(mode) && input && argument && !extra.length);
+assert.ok(['prepare', 'held', 'notification-health', 'canary', 'record', 'verify', 'verify-footprint'].includes(mode) &&
+  input && argument && (!extra.length || mode === 'verify-footprint'));
 const readFile = file => JSON.parse(readFileSync(file, 'utf8'));
 const read = name => readFile(join(input, name));
 const write = (name, content) => writeFileSync(join(input, name), JSON.stringify(content) + '\n', { mode: 0o600 });
@@ -54,8 +56,10 @@ function prepare() {
 
 async function verify(packet, revision, archive, capture) {
   assert.match(revision, gitCommit);
-  requireShape(packet, ['schemaVersion', 'verification', 'reports', 'before', 'held', 'recovered', 'storage']);
-  assert.equal(packet.schemaVersion, 1);
+  const hasNotificationHealth = packet.schemaVersion === 2;
+  assert.ok(hasNotificationHealth || packet.schemaVersion === 1, 'Unsupported installed restore evidence version');
+  requireShape(packet, ['schemaVersion', 'verification', 'reports', 'before', 'held', 'recovered', 'storage',
+    ...(hasNotificationHealth ? ['notificationHealth'] : [])]);
   const scopes = new Map(packet.verification.map(config => [config.manifest.targetId, verificationScope(config)]));
   assert.equal(packet.verification.length, 2);
   assert.deepEqual([...scopes.keys()].sort(), [primaryId, peerId]);
@@ -92,21 +96,44 @@ async function verify(packet, revision, archive, capture) {
   assert.ok(before.at < storage.sourceStoppedAt && storage.sourceStoppedAt < result.restoredAt &&
     result.restoredAt <= held.at && held.at < result.reconciledAt && recovered.at <= storage.at);
   assert.ok(recovery.signedApplicationOutcomes > 0);
+  let notificationHealth;
+  if (hasNotificationHealth) {
+    const checkpoints = packet.notificationHealth;
+    requireShape(checkpoints, ['source', 'held', 'recovered']);
+    const [source, standby, resumed] = ['source', 'held', 'recovered'].map(name => {
+      const view = verifyTrustExport(checkpoints[name], notificationHealthKind, scope);
+      assert.deepEqual(view.coordinatorBuild, before.coordinatorBuild);
+      return view;
+    });
+    assert.deepEqual([source.routing, standby.routing, resumed.routing], ['not-configured', 'reconcile-only', 'not-configured']);
+    assert.ok(before.at <= source.at && source.at < storage.sourceStoppedAt && held.at <= standby.at &&
+      standby.at < result.reconciledAt && recovered.at <= resumed.at && resumed.at <= storage.at);
+    assert.ok(source.backlog.queued > 0 && source.backlog.queued === source.backlog.pending);
+    assert.deepEqual(standby.backlog, source.backlog, 'The held standby changed the archived backlog');
+    assert.ok(resumed.backlog.queued > standby.backlog.queued && resumed.backlog.pending === resumed.backlog.queued &&
+      resumed.backlog.oldestPendingAt === standby.backlog.oldestPendingAt,
+      'Recovery must queue its notice while preserving the opening on a target without routes');
+    notificationHealth = { sourceAt: source.at, heldAt: standby.at, recoveredAt: resumed.at, heldPending: standby.backlog.pending,
+      recoveredPending: resumed.backlog.pending, oldestPendingAt: source.backlog.oldestPendingAt };
+  }
   return { evidenceClass: storage.evidenceClass, sourceRevision: revision, targets: result.targets.map(item => item.target),
     snapshotSha256: result.snapshotSha256, snapshotBytes: recovery.snapshotBytes, independentStandbyClaim: true,
     heldWriteRejected: true, reconciliationMs: result.reconciliationMs, recoveryMs: recovery.recoveryMs,
     incident: recovered.id, recoveredAt: recovery.recoveredAt, recoveryVerified: true,
-    ...(recovery.backupCapture && { backupCapture: recovery.backupCapture }) };
+    ...(recovery.backupCapture && { backupCapture: recovery.backupCapture }), ...(notificationHealth && { notificationHealth }) };
 }
 
 async function verifyFootprint() {
   const packet = read('restore.json');
   const archive = join(input, 'snapshot.sqlite');
   const captureNames = ['source-capture.json', 'recovered-capture.json'];
-  assert.ok(snapshot === undefined || snapshot === '--require-captures', 'Unknown footprint verification option');
-  const captures = snapshot === '--require-captures' || captureNames.some(name => existsSync(join(input, name))) ? captureNames.map(read) : [];
+  const requirements = [snapshot, ...extra].filter(Boolean);
+  assert.ok(requirements.every(flag => ['--require-captures', '--require-notification-health'].includes(flag)), 'Unknown footprint verification option');
+  const captures = requirements.includes('--require-captures') || captureNames.some(name => existsSync(join(input, name))) ? captureNames.map(read) : [];
   const [earlierCapture, laterCapture] = captures;
   const restore = await verify(packet, argument, archive, earlierCapture);
+  if (requirements.includes('--require-notification-health')) assert.ok(restore.notificationHealth,
+    'Installed restore evidence is missing the signed notification backlog');
   const scope = verificationScope(packet.verification.find(config => config.manifest.targetId === primaryId));
   const { payload: storage } = openSignedEnvelope(packet.storage, storageKind, scope.trust.evidenceKeys.slice(0, 1));
   const before = read('checkout-before.json');
@@ -126,6 +153,10 @@ async function verifyFootprint() {
     assert.ok(opening.counts[family].all.records > 0);
     assert.deepEqual(control.counts[family].all, { records: 0, bytes: 0 });
   }
+  if (restore.notificationHealth) {
+    assert.equal(restore.notificationHealth.heldPending, opening.counts['incident-notifications'].all.records);
+    assert.equal(restore.notificationHealth.recoveredPending, recovered.counts['incident-notifications'].all.records);
+  }
   const { countsDelta, storedPayloadBytesDelta } = compareEvidenceRetention(before, after, scope);
   assert.equal(countsDelta['application-outcomes'].all.records, 1);
   assert.ok(countsDelta['incident-events'].all.records > 0);
@@ -138,6 +169,8 @@ async function verifyFootprint() {
     assert.ok(captureWindow.earlier.completedAt <= storage.sourceStoppedAt &&
       captureWindow.later.startedAt >= restore.recoveredAt,
     'Footprint captures must bracket standby reconciliation and checkout recovery');
+    if (restore.notificationHealth) assert.ok(restore.notificationHealth.sourceAt <= captureWindow.earlier.startedAt,
+      'Capture source notification health before starting the backup');
   }
   return { ...restore, workflow: opening.workflow, workflowRevision: opening.workflowRevision,
     recoveredSnapshotSha256: recovered.snapshotSha256, recoveredSnapshotBytes: recovered.snapshotBytes,
@@ -161,6 +194,16 @@ async function captureHeld() {
   assert.equal(held.status, 200);
   write('held-incident.json', await held.json());
   write('held-write-status.json', rejected.status);
+  await captureNotificationHealth('held');
+}
+
+async function captureNotificationHealth(checkpoint) {
+  assert.ok(['source', 'held', 'recovered'].includes(checkpoint));
+  const response = await fetch(origin + '/api/v1/trust-workflows/' + primaryId + '/notification-health', {
+    headers: { authorization: 'Bearer ' + pem('fixture-reviewer.token') }, redirect: 'error', signal: AbortSignal.timeout(5000),
+  });
+  assert.ok(response.ok, 'Cannot capture standby notification health');
+  write('notification-health-' + checkpoint + '.json', await response.json());
 }
 
 async function canary() {
@@ -175,6 +218,7 @@ async function canary() {
 if (mode === 'prepare') prepare();
 else if (mode === 'canary') await canary();
 else if (mode === 'held') await captureHeld();
+else if (mode === 'notification-health') await captureNotificationHealth(argument);
 else if (mode === 'verify') console.log(JSON.stringify(await verify(readFile(input === '-' ? 0 : input), argument, snapshot)));
 else if (mode === 'verify-footprint') console.log(JSON.stringify(await verifyFootprint()));
 else {
@@ -182,8 +226,9 @@ else {
   const { selected } = verificationScope(verification[0]);
   const storage = seal({ ...read('storage.json'), schemaVersion: 1, kind: storageKind, at: new Date().toISOString(),
     targetSha256: selected.targetSha256, evidenceClass: 'owned-staging', sourceRevision: argument }, pem('observer-signing.key'));
-  const packet = { schemaVersion: 1, verification, reports: read('restore-reports.json'), before: read('workflow-before.json'),
-    held: read('held-incident.json'), recovered: read('workflow-recovered.json'), storage };
+  const packet = { schemaVersion: 2, verification, reports: read('restore-reports.json'), before: read('workflow-before.json'),
+    held: read('held-incident.json'), recovered: read('workflow-recovered.json'), storage,
+    notificationHealth: Object.fromEntries(['source', 'held', 'recovered'].map(name => [name, read('notification-health-' + name + '.json')])) };
   await verify(packet, argument, snapshot);
   console.log(JSON.stringify(packet));
 }

@@ -55,6 +55,7 @@ source_pod="$("${kube[@]}" get pod -l "app.kubernetes.io/instance=$primary" -o j
   < test/control/seed-upgrade-workflow.mjs > "$state/bindings.json"
 jq -e '.checkout' "$state/bindings.json" > "$state/workflow-binding.json"
 NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs open "$state"
+stage notification-health source
 "${kube[@]}" exec "deployment/$primary" -- node src/backup.mjs snapshot --database /var/lib/trustspan/release.sqlite \
   --output /tmp/source.sqlite --config /etc/trustspan/config/config.json --target fixture > "$state/snapshot.json"
 jq -e '.capture' "$state/snapshot.json" > "$state/source-capture.json"
@@ -134,6 +135,7 @@ restore status | jq -e '.status == "reconcile-only"'
 jq -s '.' "$state/fixture-confirmation.json" "$state/fixture-peer-confirmation.json" | restore resume --evidence /dev/stdin
 restore monitoring-reports > "$state/restore-reports.json"
 NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs recover "$state"
+stage notification-health recovered
 "${kube[@]}" exec "deployment/$standby" -- node src/backup.mjs snapshot --database /var/lib/trustspan/release.sqlite \
   --output /tmp/recovered.sqlite --config /etc/trustspan/config/config.json --target fixture > "$state/recovered-snapshot.json"
 jq -e '.capture' "$state/recovered-snapshot.json" > "$state/recovered-capture.json"
@@ -150,4 +152,4 @@ cp "$snapshot" "$TRUSTSPAN_PVC_RESTORE_EVIDENCE/snapshot.sqlite"
 cp "$state/"{recovered.sqlite,checkout-before.json,checkout-after.json,canary-before.json,source-capture.json,recovered-capture.json} "$TRUSTSPAN_PVC_RESTORE_EVIDENCE/"
 chmod 755 "$TRUSTSPAN_PVC_RESTORE_EVIDENCE"
 chmod 644 "$TRUSTSPAN_PVC_RESTORE_EVIDENCE/"{restore.json,snapshot.sqlite,recovered.sqlite,checkout-before.json,checkout-after.json,canary-before.json,source-capture.json,recovered-capture.json}
-node test/control/staging-monitoring-restore.mjs verify-footprint "$TRUSTSPAN_PVC_RESTORE_EVIDENCE" "$GITHUB_SHA" --require-captures
+node test/control/staging-monitoring-restore.mjs verify-footprint "$TRUSTSPAN_PVC_RESTORE_EVIDENCE" "$GITHUB_SHA" --require-captures --require-notification-health

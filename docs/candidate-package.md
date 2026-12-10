@@ -127,7 +127,7 @@ The packet establishes continuity and delivery in the loopback fixture. The rehe
 
 ## Verify monitoring restore on deployed storage
 
-The `trustspan-installed-pvc-restore` artifact contains a signed two-target standby recovery and its exact archived SQLite snapshot. The owned staging rehearsal verifies a held write, rejects reconciliation with one missing approval, and verifies the original checkout's recovery after restoring onto a separate persistent volume claim. [Backup and restore procedure](coordinator-backup.md)
+The `trustspan-installed-pvc-restore` artifact contains a signed two-target standby recovery and its exact archived SQLite snapshot. The owned staging rehearsal verifies a held write, rejects reconciliation with one missing approval, and verifies the original checkout's recovery after restoring onto a separate persistent volume claim. Signed notification health matches the archived backlog before and during the hold. The verifier checks the added recovery notice against the post-restore snapshot. [Backup and restore procedure](coordinator-backup.md)
 
 ```sh
 node test/control/staging-monitoring-restore.mjs verify restore.json "$(cat SOURCE_COMMIT)" snapshot.sqlite
