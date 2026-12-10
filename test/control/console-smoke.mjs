@@ -4634,6 +4634,20 @@ try {
   const [signatureGap] = webhookAlgorithmProof.coverageWorkflows.find(item => item.workflow === coverageWorkflow).gaps;
   assert.deepEqual([signatureGap.path, signatureGap.vantage, signatureGap.owner.id], [ledgerPath.id, null, 'coverage-ledger-support']);
   console.log('Chrome verified exact webhook signer and algorithm lookups, scoped Unknowns, and the signed downloads.');
+  await settingsView.selectOption('transitions');
+  await page.getByLabel('Workflow', { exact: true }).selectOption(coverageWorkflow);
+  await page.getByLabel('Cryptographic purpose').selectOption('webhook-signature');
+  await page.getByLabel('Successor selections').fill('Ed25519');
+  await page.getByRole('checkbox', { name: 'Include signed receipts' }).check();
+  await page.getByRole('button', { name: 'Measure transition' }).click();
+  await page.getByText(/^2 attempts ·.*2 unknown$/).waitFor();
+  const webhookTransitionDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed transition report' }).click();
+  const webhookTransition = verifyTrustExport(JSON.parse(readFileSync(await (await webhookTransitionDownload).path(), 'utf8')),
+    'trust-transition', scope);
+  assert.equal(webhookTransition.purpose, 'webhook-signature');
+  assert.deepEqual([webhookTransition.totals.unknown, webhookTransition.verifierReceiptsVerified], [2, 1]);
+  console.log('Chrome verified webhook signature transition counts and signed receipt replay.');
   console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();

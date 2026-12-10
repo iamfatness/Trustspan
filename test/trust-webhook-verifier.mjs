@@ -20,6 +20,8 @@ import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { verifyRiskNotification } from '../src/trust-risk-evidence.mjs';
 import { createSignedWebhookVerifier } from '../src/trust-webhook-verifier.mjs';
+import { approveTransitionCriteria } from '../src/trust-transition-coverage.mjs';
+import { transitionReport } from '../src/trust-transitions.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const pem = key => key.export({ type: 'spki', format: 'pem' });
@@ -48,7 +50,7 @@ const db = stage ? null : new DatabaseSync(':memory:');
 let inbox = new DatabaseSync(appPath);
 let server;
 // Leave room to replay an expired observation at a past cutoff without waiting during the fixture.
-let clock = stage ? Date.now() : Date.now() - 65_000;
+let clock = stage ? Date.now() : Date.now() - 80_000;
 let inboxUnavailable = false;
 const targetId = scope.selected.targetId;
 const observerKey = stage ? read('observer-signing.key') : observer.privateKey;
@@ -154,7 +156,14 @@ try {
       const operationSha256 = req.headers['x-trustspan-operation'];
       const result = await check({ headers: req.headers, body: Buffer.concat(parts), operationSha256,
         purpose: req.url === '/retirement' ? 'retirement' : 'operation' });
-      await observe('verifier', result.evidence);
+      let decisionEvidence = result.evidence;
+      if (!stage && operationSha256 === hash('before') && result.authorized) {
+        // Model an older verifier that accepted the same signed webhook before recording algorithms.
+        const { payload } = openSignedEnvelope(result.evidence, 'workflow-verifier', scope.trust.evidenceKeys);
+        delete payload.webhookSignatureAlgorithm;
+        decisionEvidence = seal(payload, decisionKey);
+      }
+      await observe('verifier', decisionEvidence);
       if (result.telemetry) await observe('telemetry', result.telemetry);
       res.writeHead(result.authorized ? 202 : result.duplicate ? 409 : 403).end();
     } catch (error) {
@@ -246,9 +255,27 @@ try {
   const result = verifyTrustExport(degraded, 'trust-runtime-report', scope, new Map(), clock);
   assert.deepEqual(result.operationLinks.filter(link => link.verifierResult === null).map(link => link.operationSha256),
     [hash('inbox_unavailable')]);
-  const { incident } = unpackHealth(await health());
+  const incidentHealth = unpackHealth(await health());
+  const { incident } = incidentHealth;
   assert.ok(incident.open);
 
+  const transitionQuery = { workflow, purpose: 'webhook-signature', lane: 'live', policy,
+    selections: { legacy: ['ed448'], successor: ['ed25519'], hybrid: [] }, includeReceipts: true };
+  async function measureTransition(from, to) {
+    const input = { ...transitionQuery, from, to };
+    const response = stage ? await requestStage('reviewer', '/trust-settings/' + targetId + '/transitions', input) :
+      transitionReport(trust, targetId, input, clock);
+    return response.evidence;
+  }
+  const initialAttempts = await measureTransition(incidentHealth.since, incidentHealth.at);
+  const transitionAt = advance();
+  const window = { from: new Date(transitionAt).toISOString(), to: new Date(transitionAt + 8_000).toISOString() };
+  const transitionApproval = approveTransitionCriteria({ schemaVersion: 1, evidenceClass: stage ? 'owned-staging' : 'fixture',
+    workflow, version, policy, monitoringSince: incidentHealth.since, ...window, selections: transitionQuery.selections,
+    criteria: { schemaVersion: 3, purpose: transitionQuery.purpose, acceptedSelections: ['ed25519'], minimumAdoptionPercent: 100,
+      minimumAttemptsPerCohort: 1, requireLatestAcceptedSelection: true, requireApplicationOutcome: true },
+  }, scope, stage ? read('webhook-transition-approver.key') : operator.privateKey, transitionAt);
+  if (stage) await delay(2);
   const finalOperation = await submit('recovered', 202);
   await submit('recovered', 403, { id: 'msg_retire_expired', keys: [predecessor], route: '/retirement', skew: -121 });
   const unverifiedRetirement = await health();
@@ -262,7 +289,12 @@ try {
   algorithmLookups.pending = await algorithmLookup();
   cbomCheckpoints.pending = await workflowCbom();
   signerLookups.pendingRetired = await lookup(retiredCredentialSha256);
+  if (stage) await delay(Math.max(0, Date.parse(window.to) - Date.now() + 1));
+  else clock = Math.max(clock, Date.parse(window.to) + 1);
+  const signatureTransition = { initialAttempts, approval: transitionApproval,
+    report: await measureTransition(window.from, window.to), pending: await health() };
   await acknowledge(finalOperation, true);
+  signatureTransition.recovered = await health();
   const recovery = stage ? await stageAction('reviewer', 'incident-export?id=' + incident.id) :
     trust.exportIncident(targetId, workflow, incident.id, clock);
   assert.equal(verifyTrustExport(recovery, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
@@ -333,6 +365,7 @@ try {
     const sourceRevision = process.env.GITHUB_SHA ?? 'd'.repeat(40);
     const checkpoints = { schemaVersion: 1, workflow, policy, version, path: path.id, telemetrySource,
       baseline, degraded, unverifiedRetirement, pending, recovery, recovered, signerLookups, algorithmLookups, cbomCheckpoints,
+      signatureTransition,
       ...(advisoryDispatch && { advisoryDispatch }) };
     let packet;
     if (stage) {
