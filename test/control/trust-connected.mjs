@@ -2480,6 +2480,14 @@ try {
   const completedResponse = openSignedEnvelope(automatedBundle.evidence.recovery, 'trust-incident', [verifying.coordinator]).payload;
   const handoffAcceptance = completedResponse.deliveries.find(item => item.kind === 'trust-incident-reassigned');
   assert.ok(earlierResponse.deliveries.find(item => item.id === handoffAcceptance.id)?.acceptedDestinations.length);
+  const missingEarlierAcceptance = structuredClone(earlierResponse);
+  const earlierHandoff = missingEarlierAcceptance.deliveries.find(item => item.id === handoffAcceptance.id);
+  assert.ok(earlierHandoff.acceptedDestinations.every(receipt => receipt.acceptedAt < earlierResponse.at));
+  delete earlierHandoff.acceptedDestinations;
+  const incompletePendingResponse = seal(missingEarlierAcceptance, coordinator.privateKey);
+  assert.equal(verifyTrustExport(incompletePendingResponse, 'trust-incident', verifying).status, 'open');
+  assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
+    pendingIncident: incompletePendingResponse } }, verifying), /Recovery added a destination acceptance dated before the signed pending response/);
   delete handoffAcceptance.acceptedDestinations;
   const discardedAcceptance = seal(completedResponse, coordinator.privateKey);
   assert.equal(verifyTrustExport(discardedAcceptance, 'trust-incident', verifying).recoveryVerified, true);
