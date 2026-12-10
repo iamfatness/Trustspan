@@ -235,7 +235,7 @@ The current verifier also matches the installed coordinator's signed incident wi
 
 ## Verify packaged SSH, LDAPS and CA evidence
 
-Newer candidates bundle `ssh-workflow.json`, `ssh-host-ca.json`, `ldaps-workflow.json`, and `target-ca-coverage.json` in `trustspan-release-evidence.zip`. After checking the package digests, use the extracted CLI to verify the fixture labels, source revision, and signed reports. The candidate workflow runs the same verifier with networking disabled during build and after extraction.
+Newer candidates bundle `ssh-workflow.json`, `ssh-host-ca.json`, `ldaps-workflow.json`, and `target-ca-coverage.json` in `trustspan-release-evidence.zip`. After checking the package digests, use the extracted CLI to verify the fixture labels, source revision, and signed reports. The candidate workflow runs the same verifier with networking disabled during build and after extraction. The HTTPS server key fixture includes fingerprint-only searches with two matching workflows, zero matches with an Unknown observer, and zero matches with current enrolled observations.
 
 ~~~sh
 node test/control/verify-trust-impact-fixtures.mjs ../evidence "$(cat SOURCE_COMMIT)"

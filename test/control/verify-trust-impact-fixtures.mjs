@@ -172,7 +172,27 @@ function verifyTlsServerKey({ data, verify }, required) {
   const different = target('different');
   assert.equal(different.affectedWorkflows, 1);
   assert.deepEqual(different.coverageWorkflows, []);
-  return { matchingWorkflows: matching.affectedWorkflows, unknownObservers: [east.vantage, west.vantage] };
+  if (required) assert.ok(packets.exactLookup, 'Missing signed fingerprint-only HTTPS server key fixtures');
+  const exact = packets.exactLookup;
+  if (exact) {
+    const known = verify(exact.matching, 'trust-target-graph-impact');
+    assert.equal(known.affectedWorkflows, 2);
+    assert.equal(known.coverageProtocol, 'tls-server-key');
+    assert.match(known.subject.ref, /^[a-f0-9]{64}$/);
+    assert.deepEqual(known.coverageWorkflows[0].gaps, [east]);
+    const unknown = verify(exact.unknown, 'trust-target-graph-impact');
+    const absent = verify(exact.absent, 'trust-target-graph-impact');
+    assert.equal(unknown.matched, 0);
+    assert.equal(absent.matched, 0);
+    assert.equal(absent.subject.ref, unknown.subject.ref);
+    assert.notEqual(absent.subject.ref, known.subject.ref);
+    assert.equal(absent.scanned, known.scanned);
+    assert.equal(absent.truncated, false);
+    assert.deepEqual(unknown.coverageWorkflows[0].gaps, [east]);
+    assert.deepEqual(absent.coverageWorkflows, []);
+  }
+  return { matchingWorkflows: matching.affectedWorkflows, unknownObservers: [east.vantage, west.vantage],
+    ...(exact && { fingerprintOnlyLookupVerified: true }) };
 }
 
 try {
