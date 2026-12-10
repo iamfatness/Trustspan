@@ -11,7 +11,8 @@ import { verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
 import { currentDiscoveryCoverage, discoveryHealthKind } from './trust-discovery-health.mjs';
 import { verifyRetainedIncidentResponse } from './trust-incident-metrics.mjs';
 import { incidentWindowKind } from './trust-incident-window.mjs';
-import { assertPilotDiscoveryContinuity, createPilotReviewBundle, pilotBaselineWindowRange, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
+import { assertPilotDiscoveryContinuity, assertPilotRecoveryCertificate, createPilotReviewBundle, pilotBaselineWindowRange,
+  pilotDestinationReceipts, pilotPathCheck, pilotRecoveryCertificate, pilotWorkflowRoute,
   verifyPilotBaselineGraph, verifyPilotBaselineIncidentWindow, verifyPilotCheckpointOwnership, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
   verifyPilotGraphEndpoints, verifyPilotOrderReceipts, verifyPilotPendingGraph, verifyPilotPendingIncident, verifyPilotWebhookBaseline,
   verifyPilotWebhookCheckpoint } from './trust-pilot-review.mjs';
@@ -175,7 +176,8 @@ function captureChecks(reviewed, scope) {
       verifyRetainedIncidentResponse(pending, incident);
     }
     const result = { incident: incident.id, recoveryVerifiedAt: closure.at, operationSha256: partner.operationSha256,
-      closureSha256: hash({ closure, check }), application };
+      closureSha256: hash({ closure, check }), application,
+      ...(reviewed.requireRecoveryCertificateContinuity && { recoveryCertificate: pilotRecoveryCertificate(partner) }) };
     if (reviewed.webhookRuntimeSource) {
       assert.ok(pendingWebhook && recoveredWebhookRuntime, 'Recovery requires the signed pending and recovered webhook runtime');
       assert.ok(pendingWebhook.at <= application.receivedAt && pendingWebhook.at < closure.at,
@@ -561,6 +563,10 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     'Capture the completed pilot when the internal observer coverage gap is visible');
   const partner = coverage.pairs.find(pair => pair.path === enrollment.paths.partner.path && pair.observer === enrollment.paths.partner.observer);
   assert.match(partner?.certificateSha256, sha256, 'Post-recovery CBOM is missing the certificate on the approved partner path and observer');
+  if (reviewed.requireRecoveryCertificateContinuity) {
+    const recovered = pilotPathCheck(incident.checks.at(-1), enrollment.paths.partner);
+    assertPilotRecoveryCertificate(pilotRecoveryCertificate(recovered), partner.certificateSha256);
+  }
   const { document: graph } = await captureGraph('dependencies', view => view.root);
   const { document: consumerImpact } = await captureGraph('consumers', view =>
     view.nodes.find(node => node.kind === 'certificate' && node.ref === partner.certificateSha256)?.id);
