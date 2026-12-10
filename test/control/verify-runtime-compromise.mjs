@@ -8,8 +8,8 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 assert.ok(file && flags.every(flag => ['--require-window-replay', '--require-operation-correlation', '--require-heartbeat-replay',
   '--require-window-boundaries', '--require-operation-receipt-timing', '--require-runtime-routing', '--require-collector-coverage',
-  '--require-collector-oauth', '--require-runtime-batch-receipt-timing'].includes(flag)),
-  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries] [--require-operation-receipt-timing] [--require-runtime-routing] [--require-collector-coverage] [--require-collector-oauth] [--require-runtime-batch-receipt-timing]');
+  '--require-collector-oauth', '--require-runtime-batch-receipt-timing', '--require-operation-session'].includes(flag)),
+  'Usage: node test/control/verify-runtime-compromise.mjs evidence.json source-commit [--require-window-replay] [--require-operation-correlation] [--require-heartbeat-replay] [--require-window-boundaries] [--require-operation-receipt-timing] [--require-runtime-routing] [--require-collector-coverage] [--require-collector-oauth] [--require-runtime-batch-receipt-timing] [--require-operation-session]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -33,6 +33,7 @@ const requireOperationCorrelation = flags.includes('--require-operation-correlat
 const requireHeartbeatReplay = flags.includes('--require-heartbeat-replay');
 const requireWindowBoundaries = flags.includes('--require-window-boundaries');
 const requireOperationReceiptTiming = flags.includes('--require-operation-receipt-timing');
+const requireOperationSession = flags.includes('--require-operation-session');
 const requireRuntimeRouting = flags.includes('--require-runtime-routing');
 const requireCollectorCoverage = flags.includes('--require-collector-coverage');
 const requireCollectorOAuth = flags.includes('--require-collector-oauth');
@@ -158,7 +159,7 @@ if (requireOperationReceiptTiming) {
   const { beforeProbe, afterProbe, afterVerifier, afterOutcome, unknownProbe } = payload.operationCutoffs;
   const stages = [beforeProbe, afterProbe, afterVerifier, afterOutcome, unknownProbe].map(runtime);
   for (const { report } of stages) {
-    assert.equal(report.correlationEvidence.schemaVersion, 2);
+    assert.ok(report.correlationEvidence.schemaVersion >= 2);
     for (const field of ['workflow', 'version', 'policy', 'since']) assert.equal(report[field], before[field]);
   }
   const [early, probed, verified, completed, unknown] = stages;
@@ -181,6 +182,28 @@ if (requireOperationReceiptTiming) {
   for (const field of ['source', 'path', 'observer', 'eventSha256', 'probeReceiptSha256']) {
     assert.equal(gap[field], finalLink[field]);
   }
+}
+if (requireOperationSession) {
+  assert.ok(payload.operationSession, 'Missing the signed runtime monitoring session fixture');
+  const { report: document, operations } = payload.operationSession;
+  const { result, report } = runtime(document);
+  assert.equal(report.correlationEvidence.schemaVersion, 3);
+  for (const field of ['workflow', 'version', 'policy']) assert.equal(report[field], before[field]);
+  assert.ok(report.since > before.since);
+  const source = 'webhook-east';
+  assert.equal(result.windowCoverage.find(row => row.source === source).status, 'receipt-verified');
+  const events = report.sources.find(row => row.rule.source === source).recent;
+  const link = role => result.operationLinks.find(row => row.operationSha256 === operations[role] && row.source === source);
+  assert.deepEqual(events.map(row => row.event.operationSha256).sort(), Object.values(operations).sort());
+  assert.equal(new Set(Object.values(operations)).size, 4);
+  assert.equal(link('probe'), undefined);
+  assert.equal(link('verifier').verifierResult, null);
+  assert.equal(link('verifier').outcomeResult, 'passed');
+  assert.equal(link('outcome').verifierResult, 'accepted');
+  assert.equal(link('outcome').outcomeResult, 'missing');
+  const current = link('current');
+  assert.deepEqual(current.receivedAt, { probe: report.since, verifier: report.since, outcome: report.since });
+  assert.deepEqual([current.probeResult, current.verifierResult, current.outcomeResult], ['passed', 'accepted', 'passed']);
 }
 if (requireRuntimeRouting) {
   assert.ok(payload.notificationRouting, 'Missing signed runtime notification routing fixtures');
@@ -261,6 +284,7 @@ console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevisio
   ...(requireHeartbeatReplay && { sourceOutageAndResumptionVerified: true }),
   ...(requireWindowBoundaries && { carryInOutageVerified: true, futureObservationCutoffVerified: true }),
   ...(requireOperationReceiptTiming && { operationReceiptCutoffsVerified: true }),
+  ...(requireOperationSession && { operationSessionVerified: true }),
   ...(requireRuntimeBatchTiming && { runtimeBatchReceiptCutoffVerified: true }),
   ...(requireRuntimeRouting && { runtimeOwnershipChangeVerified: true }),
   ...(requireCollectorCoverage && { collectorCoverageReasonsVerified: true }),
