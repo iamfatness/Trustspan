@@ -27,11 +27,48 @@ class IncompleteGrailResult extends Error {
   }
 }
 
+class ConnectorTransportError extends Error {
+  constructor(cause) {
+    super('Connector request was unavailable', { cause });
+  }
+}
+
 class ConnectorHttpError extends Error {
   constructor(status) {
     super('Connector returned HTTP ' + status);
     this.status = status;
   }
+}
+
+function discoveryReason(error) {
+  if (error instanceof ConnectorHttpError) {
+    if ([401, 403].includes(error.status)) return 'access-denied';
+    if (error.status === 429) return 'rate-limited';
+    return error.status === 408 || error.status >= 500 ? 'unavailable' : 'request-rejected';
+  }
+  if (error instanceof ConnectorTransportError) return 'unavailable';
+  if (error instanceof IncompleteGrailResult) return 'incomplete-result';
+  if (error?.code === 'ERR_ASSERTION' || error instanceof SyntaxError || error instanceof TypeError) return 'invalid-data';
+  return 'unclassified';
+}
+
+class DiscoveryStepError extends Error {
+  constructor(failures) {
+    super(failures[0].error?.message ?? 'Discovery failed', { cause: failures[0].error });
+    this.issues = failures.map(({ stage, error }) => ({ stage, reason: discoveryReason(error) }));
+  }
+}
+
+export function discoveryFailureIssues(error) {
+  return error instanceof DiscoveryStepError ? error.issues : [{ stage: 'workflow-refresh', reason: discoveryReason(error) }];
+}
+
+async function discoverySteps(steps) {
+  const results = await Promise.allSettled(steps.map(([, run]) => Promise.resolve().then(run)));
+  const failures = results.flatMap((result, index) => result.status === 'rejected'
+    ? [{ stage: steps[index][0], error: result.reason }] : []);
+  if (failures.length) throw new DiscoveryStepError(failures);
+  return results.map(result => result.value);
 }
 
 export function grailCollectionIssue(error) {
@@ -43,7 +80,7 @@ export function grailCollectionIssue(error) {
 function traceQueryFailure(error) {
   if (error instanceof IncompleteGrailResult) return error.reason;
   if (error instanceof ConnectorHttpError && error.status === 403) return 'access-denied';
-  if (error?.name === 'TimeoutError' || (error instanceof ConnectorHttpError &&
+  if (error instanceof ConnectorTransportError || (error instanceof ConnectorHttpError &&
     (error.status === 408 || error.status === 429 || error.status >= 500))) return 'unavailable';
   throw error;
 }
@@ -71,14 +108,25 @@ function secret(name, env) {
 }
 
 async function request(fetcher, url, options = {}) {
-  const response = await fetcher(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(15000) });
+  let response;
+  try {
+    response = await fetcher(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(15000) });
+  } catch (error) {
+    throw new ConnectorTransportError(error);
+  }
   if (!response.ok) throw new ConnectorHttpError(response.status);
   let size = 0;
   const chunks = [];
-  for await (const chunk of response.body) {
-    size += chunk.length;
-    assert.ok(size <= 8 * 1024 * 1024, 'Connector response exceeded its size limit');
-    chunks.push(chunk);
+  if (!response.body) assert.fail('Connector returned no response body');
+  try {
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      assert.ok(size <= 8 * 1024 * 1024, 'Connector response exceeded its size limit');
+      chunks.push(chunk);
+    }
+  } catch (error) {
+    if (error?.code === 'ERR_ASSERTION') throw error;
+    throw new ConnectorTransportError(error);
   }
   try {
     return { data: JSON.parse(Buffer.concat(chunks)), headers: response.headers };
@@ -400,17 +448,25 @@ export function verifyPilotConnectorEntry(review, ingress, evidenceClass) {
 
 export async function fetchDiscovery(config, { fetcher = fetch, env = process.env } = {}) {
   const { dynatrace, serviceNow } = config;
-  const [dynatraceCredential, serviceNowCredential] = await Promise.all([
-    connectorToken(dynatrace, fetcher, env, discoveryScopes(dynatrace)), connectorToken(serviceNow, fetcher, env),
+  const [dynatraceCredential, serviceNowCredential] = await discoverySteps([
+    ['dynatrace-authentication', () => connectorToken(dynatrace, fetcher, env, discoveryScopes(dynatrace))],
+    ['servicenow-authentication', () => connectorToken(serviceNow, fetcher, env)],
   ]);
-  const cmdbResult = fetchCmdb(serviceNow, fetcher, serviceNowCredential);
+  const readCmdb = () => fetchCmdb(serviceNow, fetcher, serviceNowCredential);
+  let scopedCmdb;
   let resolvedEntry;
   let { topologyQuery, traceQuery } = dynatrace;
   if (config.consoleSetup) {
     const [entry] = config.entries;
-    const entity = entry.entity || (await cmdbResult).cmdb.find(ci => ci.id === serviceNow.ciIds[0])?.externalId;
-    assert.ok(/^SERVICE-[A-Za-z0-9-]{1,100}$/.test(entity ?? ''),
-      'Set the Dynatrace service ID because the first ServiceNow CI has no compatible correlation ID');
+    let entity = entry.entity;
+    if (!entity) {
+      [scopedCmdb] = await discoverySteps([['servicenow-cmdb', readCmdb]]);
+      entity = scopedCmdb.cmdb.find(ci => ci.id === serviceNow.ciIds[0])?.externalId;
+    }
+    if (!/^SERVICE-[A-Za-z0-9-]{1,100}$/.test(entity ?? '')) {
+      const error = new assert.AssertionError({ message: 'Set the Dynatrace service ID because the first ServiceNow CI has no compatible correlation ID' });
+      throw new DiscoveryStepError([{ stage: 'workflow-entry', error }]);
+    }
     resolvedEntry = { ...entry, entity };
     topologyQuery ||= 'smartscapeEdges "*" | filter type == "calls" and source_type == "SERVICE" and target_type == "SERVICE"' +
       ' | fields from = toString(source_id), to = toString(target_id)';
@@ -426,17 +482,14 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
       ' | fields id = toString(source_id), entity = toString(target_id), name = getNodeName(source_id),' +
       ' enabled = getNodeField(source_id, "enabled") | dedup id | sort id asc | limit 251'
     : '');
-  const results = await Promise.allSettled([
-    queryGrail(dynatrace, topologyQuery, dynatraceCredential, fetcher),
-    queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher).then(spans => ({
+  const [topology, traces, cmdb, syntheticRows] = await discoverySteps([
+    ['dynatrace-topology', () => queryGrail(dynatrace, topologyQuery, dynatraceCredential, fetcher)],
+    ['dynatrace-traces', () => queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher).then(spans => ({
       spans, ...(!spans.length && { traceCoverage: { status: 'unknown', reason: 'empty' } }),
-    }), error => ({ spans: [], traceCoverage: { status: 'unknown', reason: traceQueryFailure(error) } })),
-    cmdbResult,
-    syntheticQuery ? queryGrail(dynatrace, syntheticQuery, dynatraceCredential, fetcher) : Promise.resolve([]),
+    }), error => ({ spans: [], traceCoverage: { status: 'unknown', reason: traceQueryFailure(error) } }))],
+    ['servicenow-cmdb', () => scopedCmdb ?? readCmdb()],
+    ['dynatrace-synthetics', () => syntheticQuery ? queryGrail(dynatrace, syntheticQuery, dynatraceCredential, fetcher) : []],
   ]);
-  const problem = results.find(item => item.status === 'rejected');
-  if (problem) throw problem.reason;
-  const [topology, traces, cmdb, syntheticRows] = results.map(item => item.value);
   const automatic = Boolean(syntheticQuery && !dynatrace.syntheticQuery);
   const synthetics = automatic ? syntheticRows.filter(row => row.enabled === true &&
     /^HTTP_MONITOR-[A-Fa-f0-9]{16}$/.test(row.id ?? '') && row.entity === resolvedEntry.entity)

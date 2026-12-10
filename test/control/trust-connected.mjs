@@ -113,6 +113,7 @@ let sampledPartnerTraces = false;
 let unavailablePartnerTraces = false;
 let extraPartnerPath = false;
 let unavailableCmdb = false;
+let deniedTopology = false;
 let dynatraceAccess = 'dt-access';
 const delegatedAttempts = new Map();
 const checkoutGrant = { schemaVersion: 1, kind: 'fixture-grant', action: 'settle-order', actorSha256: hash('checkout-agent'),
@@ -269,6 +270,7 @@ try {
           { trace: 'partner-order', span: 'receipt-archive', parent: 'control-partner', entity: 'SERVICE-receipt-archive', at });
         assert.ok(Object.hasOwn(tables, query));
         const partnerTrace = query === 'traces' && supplied.includes(partnerIngress);
+        if (deniedTopology && query === 'topology') return res.writeHead(403).end('Fixture scoped topology denied');
         if (unavailablePartnerTraces && partnerTrace) return res.writeHead(503).end('Fixture trace endpoint unavailable');
         const sampled = sampledPartnerTraces && partnerTrace;
         return send({ state: 'SUCCEEDED', result: { records: tables[query],
@@ -3598,7 +3600,10 @@ try {
   unavailableCmdb = true;
   const failedDiscovery = await captureDiscovery('failed', 'stale', 'refresh-failed');
   assert.deepEqual(failedDiscovery.success, beforeFailure.success);
+  assert.deepEqual(failedDiscovery.failure.issues, [{ stage: 'servicenow-cmdb', reason: 'unavailable' }]);
   discoveryReports['stale-impact'] = await captureDiscoveryImpact('unknown');
+  assert.deepEqual(verifyTrustExport(discoveryReports['stale-impact'], 'trust-graph-impact', verifying).discoveryFailureIssues,
+    failedDiscovery.failure.issues);
   const overstatedImpact = editGraphImpact(discoveryReports['stale-impact'], graph => {
     graph.edges.flatMap(edge => edge.sources).find(source => source.name === 'trace').status = 'observed';
   });
@@ -3614,10 +3619,23 @@ try {
   const restarted = verifyTrustExport(discoveryReports.restarted, discoveryKind, verifying);
   assert.deepEqual(restarted, { ...failedDiscovery, at: restarted.at }, 'The coordinator must retain discovery health after restart');
   unavailableCmdb = false;
+  deniedTopology = true;
+  const topologyDenied = await captureDiscovery('topology-denied', 'stale', 'refresh-failed');
+  assert.deepEqual(topologyDenied.failure.issues, [{ stage: 'dynatrace-topology', reason: 'access-denied' }]);
+  assert.deepEqual(topologyDenied.success, beforeFailure.success);
+  discoveryReports['topology-denied-impact'] = await captureDiscoveryImpact('unknown');
+  assert.deepEqual(verifyTrustExport(discoveryReports['topology-denied-impact'], 'trust-graph-impact', verifying).discoveryFailureIssues,
+    topologyDenied.failure.issues);
+  const { payload: invalidDiagnosis } = openSignedEnvelope(discoveryReports['topology-denied'], discoveryKind, [verifying.coordinator]);
+  invalidDiagnosis.failure.issues[0].reason = 'Fixture scoped topology denied';
+  assert.throws(() => verifyTrustExport(seal(invalidDiagnosis, coordinator.privateKey), discoveryKind, verifying),
+    /Unknown discovery issue stage or reason/);
+  deniedTopology = false;
   const restoredDiscovery = await captureDiscovery('restored', 'current', null);
   discoveryReports['restored-impact'] = await captureDiscoveryImpact('observed');
   discoveryReports['synthetic-impact'] = syntheticImpact;
-  assert.equal(restoredDiscovery.failure.at, failedDiscovery.failure.at);
+  assert.deepEqual(restoredDiscovery.failure, topologyDenied.failure);
+  assert.equal(verifyTrustExport(discoveryReports['restored-impact'], 'trust-graph-impact', verifying).discoveryFailureIssues, undefined);
   assert.notEqual(restoredDiscovery.success.snapshotSha256, baselineDiscovery.success.snapshotSha256);
   const canary = 'storage-key-checkout';
   const topologyBeforeCanary = await (await setup('topology', 'operator')).json();

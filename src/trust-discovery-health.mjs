@@ -6,6 +6,21 @@ export const discoveryHealthKind = 'trust-discovery-health';
 export const discoveryFailure = 'Discovery failed. Check connector access, query results, and configured scope.';
 export const discoveryCredentialError = 'Stored integration credentials are unavailable. Restore the integration storage key.';
 const traceGaps = ['empty', 'access-denied', 'sampled', 'partial', 'unavailable'];
+const issueStages = ['dynatrace-authentication', 'dynatrace-topology', 'dynatrace-traces', 'dynatrace-synthetics',
+  'servicenow-authentication', 'servicenow-cmdb', 'workflow-entry', 'workflow-refresh'];
+const issueReasons = ['access-denied', 'rate-limited', 'unavailable', 'request-rejected', 'incomplete-result', 'invalid-data', 'unclassified'];
+
+export function validateDiscoveryIssues(issues) {
+  assert.ok(Array.isArray(issues) && issues.length > 0 && issues.length <= issueStages.length,
+    'Discovery failure requires a bounded list of connector issues');
+  const seen = new Set();
+  for (const issue of issues) {
+    requireShape(issue, ['stage', 'reason']);
+    assert.ok(issueStages.includes(issue.stage) && issueReasons.includes(issue.reason), 'Unknown discovery issue stage or reason');
+    assert.ok(!seen.has(issue.stage), 'Duplicate discovery issue stage');
+    seen.add(issue.stage);
+  }
+}
 const validTime = (value, at) => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
   new Date(value).toISOString() === value && value <= at;
 
@@ -56,7 +71,11 @@ export function verifyDiscoveryHealth(payload, scope) {
     assert.match(success.snapshotSha256, sha256);
     assert.ok(success.traceGap === null || traceGaps.includes(success.traceGap));
   }
-  if (failure !== null) requireShape(failure, ['at', 'currentConfiguration']);
+  if (failure !== null) {
+    const hasIssues = Object.hasOwn(failure, 'issues');
+    requireShape(failure, ['at', 'currentConfiguration', ...(hasIssues ? ['issues'] : [])]);
+    if (hasIssues) validateDiscoveryIssues(failure.issues);
+  }
   for (const checkpoint of [success, failure]) {
     if (checkpoint === null) continue;
     assert.ok(validTime(checkpoint.at, at) && typeof checkpoint.currentConfiguration === 'boolean',

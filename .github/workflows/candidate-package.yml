@@ -82,6 +82,7 @@ jobs:
             test/control/enterprise-trial.mjs test/control/estate-search.mjs test/control/estate-http-load.mjs test/control/estate-restore.mjs test/control/verify-estate-failover.mjs \
             test/control/trust-connected.mjs test/control/verify-partner-outage.mjs test/control/verify-rsa-matrix.mjs test/control/verify-delegated-action.mjs test/control/artifact-admission.mjs \
             test/control/emergency-rotation.mjs test/control/verify-recovery-scenarios.mjs test/control/verify-monitoring-archive.mjs \
+            test/control/verify-discovery-issues.mjs \
             test/control/issuer-actions.mjs test/control/verify-staging-vault-renewal.mjs test/control/adcs-actions.mjs test/control/windows-fleet.mjs test/control/nginx-deployment.mjs \
             test/control/bigip-deployment.mjs test/control/azure-gateway-deployment.mjs \
             test/control/cloudflare-edge-deployment.mjs \
@@ -528,16 +529,17 @@ jobs:
               node src/trust-graph-source-review.mjs --verify-lifecycle /proof/graph-source-lifecycle/verification.json /proof/graph-source-lifecycle/lifecycle.json
               for source in discovery-health installed-discovery-health; do
                 folder="/proof/$source"
-                for milestone in baseline partial before-failure failed restarted restored storage-key-unavailable storage-key-restored credential-rotation; do
+                for milestone in baseline partial before-failure failed restarted topology-denied restored storage-key-unavailable storage-key-restored credential-rotation; do
                   node src/trust-verify.mjs trust-discovery-health "$folder/$milestone.json" "$folder/verification.json"
                 done
-                for milestone in current stale restored synthetic storage-key; do
+                for milestone in current stale topology-denied restored synthetic storage-key; do
                   node src/trust-verify.mjs trust-graph-impact "$folder/$milestone-impact.json" "$folder/verification.json"
                 done
                 for milestone in queued delivered; do
                   node src/trust-verify.mjs trust-incident "$folder/storage-key-$milestone-incident.json" "$folder/verification.json"
                 done
                 node src/trust-verify.mjs trust-integration-history "$folder/integration-history.json" "$folder/verification.json"
+                node test/control/verify-discovery-issues.mjs "$folder"
               done
               node test/control/verify-recovery-scenarios.mjs /proof "$1" --require-signed-cbom --require-short-renewal --require-renewal-routing --require-renewal-probe-receipts --require-artifact-impact --require-artifact-incident-context --require-artifact-runtime --require-artifact-signer-lookup --require-artifact-runtime-signer-lookup --require-artifact-runtime-retirement --require-artifact-retirement-impact --require-artifact-runtime-cbom --require-artifact-signature-transition --require-artifact-algorithm-lookup --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change --require-ca-retirement-controls --require-latest-transition-rollout --require-recorded-dispatch-holds --require-rollout-probe-receipts --require-consumer-receipt-chronology --require-retirement-receipt-timing --require-recorded-completion-holds --require-rollout-first-use
               node test/control/verify-recovery-scenarios.mjs /proof/installed-recovery-scenarios "$1" --require-signed-cbom --require-short-renewal --require-renewal-routing --require-renewal-probe-receipts --require-artifact-impact --require-artifact-incident-context --require-artifact-runtime --require-artifact-signer-lookup --require-artifact-runtime-signer-lookup --require-artifact-runtime-retirement --require-artifact-retirement-impact --require-artifact-runtime-cbom --require-artifact-signature-transition --require-artifact-algorithm-lookup --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change --require-ca-retirement-controls --require-latest-transition-rollout --require-recorded-dispatch-holds --require-rollout-probe-receipts --require-consumer-receipt-chronology --require-retirement-receipt-timing --require-recorded-completion-holds --require-rollout-first-use
