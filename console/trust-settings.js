@@ -610,7 +610,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const row = node(list, 'li', '', 'trust-path');
             node(row, 'strong', [binding.verifier, binding.vantage ?? 'Default observer', binding.owner?.name].filter(Boolean).join(' · '));
             node(row, 'p', ['Accepted use ' + words(binding.accepted), binding.attempt && 'Verifier decision ' + words(binding.attempt.status),
-              binding.applicationOutcome && 'Application outcome ' + words(binding.applicationOutcome.status)].filter(Boolean).join(' · '), 'meta');
+              binding.applicationOutcome && 'Application outcome ' + words(binding.applicationOutcome.status),
+              binding.retirement && 'Retirement check ' + words(binding.retirement)].filter(Boolean).join(' · '), 'meta');
             if (binding.artifactSha256) node(row, 'code', binding.artifactSha256, 'trust-fingerprint');
           }
         }

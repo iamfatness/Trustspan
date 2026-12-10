@@ -576,6 +576,8 @@ function signerUse({ current, operation, check }, signer) {
 }
 
 function artifactRuntimeSignerCoverage(graph, subject, health) {
+  const controls = new Map(credentialRetirementChecks(graph, { direction: 'consumers' }, subject)
+    .map(item => [hash({ path: item.path, vantage: item.vantage }), item]));
   const bindings = signerVerifierObservations(graph, graph.artifactSignerLookup.runtimePaths, health, 'artifact-signature')
     .map(observation => {
       const { retired, check, operation, fresh, received, current, ...row } = observation;
@@ -583,12 +585,41 @@ function artifactRuntimeSignerCoverage(graph, subject, health) {
       const known = event?.credentialSha256 !== unknownArtifactSignerSha256;
       const signer = received && known && event?.credentialSha256 === subject.ref;
       if (current && signer) verifyAcceptedSignerLink(graph, subject, observation, 'artifact-signature');
+      const control = controls.get(hash({ path: row.path, vantage: row.vantage }));
+      const enrolled = graph.artifactSignerLookup.runtimeRetirement && retired === subject.ref;
+      const retirement = enrolled ? retiredSignerEvidence(graph, observation, control) : null;
+      if (enrolled && !graph.truncated) {
+        assert.ok(control, 'Graph omitted an enrolled artifact signer retirement control');
+        const decision = check?.decisions?.find(item => item.purpose === 'retirement');
+        if (fresh && decision?.status === 'policy-violation' && decision.receivedAt) {
+          assert.equal(retirement.retirement, 'still-accepted', 'Graph omitted signed acceptance of the retired publisher');
+          assert.equal(retirement.retirementEvidenceSha256, hash(decision.evidence));
+        }
+      }
       return { ...row, ...signerUse({ ...observation, current: current && known }, signer),
-        artifactSha256: signer ? event.artifactSha256 : null };
+        artifactSha256: signer ? event.artifactSha256 : null, ...retirement };
     });
-  const gaps = bindings.filter(row => row.accepted === 'unknown').map(row =>
-    ({ ...row, source: 'Artifact runtime verifier', reason: 'No current accepted runtime artifact signing decision' }));
+  const gaps = bindings.flatMap(row => [
+    ...(row.accepted === 'unknown' ? [{ ...row, source: 'Artifact runtime verifier',
+      reason: 'No current accepted runtime artifact signing decision' }] : []),
+    ...(row.retirement === 'unknown' ? [{ ...row, source: 'Artifact retirement verifier',
+      reason: 'No current verified artifact signer retirement check' }] : []),
+  ]);
   return { bindings, gaps: [...artifactSigningGaps(graph), ...gaps] };
+}
+
+function retiredSignerEvidence(graph, { check, fresh }, control) {
+  const retirementRecord = check?.decisions?.find(item => item.purpose === 'retirement');
+  if (fresh && retirementRecord?.status === 'rejected' && typeof retirementRecord.receivedAt === 'string' &&
+      control?.status !== 'still-accepted' && !graph.truncated) {
+    assert.equal(control?.status, 'rejected', 'Graph omitted the signed retirement rejection');
+    assert.equal(control.evidenceSha256, hash(retirementRecord.evidence), 'Retirement decision differs from workflow health');
+    assert.equal(graph.workflowEvidenceReceiptTimes[control.evidenceSha256], retirementRecord.receivedAt,
+      'Retirement receipt differs at the cutoff');
+  }
+  const reference = control?.evidenceSha256 ?? null;
+  return { retirement: reference && typeof graph.workflowEvidenceReceiptTimes?.[reference] === 'string' ? control.status : 'unknown',
+    retirementEvidenceSha256: reference };
 }
 
 function webhookSignerCoverage(graph, subject, scope, build) {
@@ -624,18 +655,9 @@ function webhookSignerCoverage(graph, subject, scope, build) {
       assert.ok(graph.edges.some(edge => webhookSignerSources(edge, graph, subject).some(source =>
         source.kind === 'credential-retirement-enrollment' && source.path === path)), 'Graph omitted the enrolled webhook retirement control');
     }
-    const retirementRecord = check?.decisions?.find(item => item.purpose === 'retirement');
-    if (declaredRetired && fresh && retirementRecord?.status === 'rejected' && typeof retirementRecord.receivedAt === 'string' &&
-        control?.status !== 'still-accepted' && !graph.truncated) {
-      assert.equal(control?.status, 'rejected', 'Graph omitted the signed webhook retirement rejection');
-      assert.equal(control.evidenceSha256, hash(retirementRecord.evidence), 'Webhook retirement decision differs from workflow health');
-      assert.equal(graph.workflowEvidenceReceiptTimes[control.evidenceSha256], retirementRecord.receivedAt,
-        'Webhook retirement receipt differs at the cutoff');
-    }
-    const retiredStatus = control?.evidenceSha256 && typeof graph.workflowEvidenceReceiptTimes?.[control.evidenceSha256] === 'string'
-      ? control.status : 'unknown';
-    return { ...row, ...signerUse(observation, signer),
-      retirement: declaredRetired ? retiredStatus : null, retirementEvidenceSha256: control?.evidenceSha256 ?? null };
+    const retirement = declaredRetired ? retiredSignerEvidence(graph, observation, control) :
+      { retirement: null, retirementEvidenceSha256: null };
+    return { ...row, ...signerUse(observation, signer), ...retirement };
   });
   const gaps = bindings.flatMap(row => {
     if (row.accepted === 'unknown') return [{ ...row, reason: 'No current accepted webhook signing decision' }];
@@ -701,8 +723,9 @@ function credentialControlStatus(decision, purpose, current) {
 }
 
 function credentialRetirementChecks(graph, input, subject) {
-  if (input.direction !== 'consumers' || subject.kind !== 'credential' || subject.purpose === artifactSignerPurpose || !graph.retirementEnrollments) return [];
-  const profile = subject.purpose === webhookSignerPurpose ? 'signed-webhook' :
+  if (input.direction !== 'consumers' || subject.kind !== 'credential' || !graph.retirementEnrollments ||
+      subject.purpose === artifactSignerPurpose && !graph.artifactSignerLookup?.runtimeRetirement) return [];
+  const profile = subject.purpose === artifactSignerPurpose ? 'artifact-signature' : subject.purpose === webhookSignerPurpose ? 'signed-webhook' :
     subject.purpose === federatedCredentialPurpose ? 'federated-session' : null;
   const services = new Map(graph.nodes.filter(node => node.kind === 'service').map(node => [node.ref, node]));
   const evidence = new Map();
@@ -1088,12 +1111,16 @@ function acceptedVerifierSignerSources(edge, graph, subject, profile) {
     source.status === 'observed' && typeof graph.workflowEvidenceReceiptTimes?.[source.reference] === 'string');
 }
 
-function webhookSignerSources(edge, graph, subject) {
+function retirementVerifierSources(edge, graph, subject, profile) {
   if (edge.to !== subject.id || edge.relation !== 'trusts') return [];
+  return edge.sources.filter(source => (source.kind === 'credential-retirement-enrollment' || source.kind === 'retired-credential-check') &&
+    graph.retirementEnrollments?.[source.path]?.rule.profile === profile &&
+    (source.status !== 'observed' || typeof graph.workflowEvidenceReceiptTimes?.[source.reference] === 'string'));
+}
+
+function webhookSignerSources(edge, graph, subject) {
   return [...acceptedVerifierSignerSources(edge, graph, subject, 'signed-webhook'),
-    ...edge.sources.filter(source => (source.kind === 'credential-retirement-enrollment' || source.kind === 'retired-credential-check') &&
-      graph.retirementEnrollments?.[source.path]?.rule.profile === 'signed-webhook' &&
-      (source.status !== 'observed' || typeof graph.workflowEvidenceReceiptTimes?.[source.reference] === 'string'))];
+    ...retirementVerifierSources(edge, graph, subject, 'signed-webhook')];
 }
 
 function artifactSignerSources(edge, graph, subject) {
@@ -1101,7 +1128,8 @@ function artifactSignerSources(edge, graph, subject) {
     return edge.sources.filter(source => source.kind === 'artifact-deployment');
   }
   return graph.artifactSignerLookup?.runtimePaths && subject.ref !== unknownArtifactSignerSha256 ?
-    acceptedVerifierSignerSources(edge, graph, subject, 'artifact-signature') : [];
+    [...acceptedVerifierSignerSources(edge, graph, subject, 'artifact-signature'),
+      ...(graph.artifactSignerLookup.runtimeRetirement ? retirementVerifierSources(edge, graph, subject, 'artifact-signature') : [])] : [];
 }
 
 function exactTargetMatch(graph, subject) {
@@ -1599,6 +1627,9 @@ export class TrustGraph {
       runtimePaths: signerVerifierPaths(workflow.health, 'artifact-signature'),
     };
     if (artifactSignerLookup) {
+      if (workflow.policy && artifactSignerLookup.runtimePaths.some(row => row.retired === artifactSignerFingerprint)) {
+        artifactSignerLookup.runtimeRetirement = true;
+      }
       const trackedPaths = new Set(artifactReleases.filter(item => item.workflow.id === id).map(item => item.workflow.path));
       for (const path of workflow.paths) {
         if (trackedPaths.has(path.id) || workflow.decisions?.[path.id]?.profile === 'artifact-signature') {
@@ -2157,7 +2188,14 @@ function verifyMtlsCertificateScope(graph, scope) {
 function verifyArtifactSignerScope(graph, scope, coordinatorBuild, readDeployment) {
   const lookup = graph.artifactSignerLookup;
   const hasRuntime = Object.hasOwn(lookup, 'runtimePaths');
-  requireShape(lookup, ['fingerprint', 'healthSha256', 'paths', 'receipts', ...(hasRuntime ? ['runtimePaths'] : [])]);
+  const hasRetirement = Object.hasOwn(lookup, 'runtimeRetirement');
+  requireShape(lookup, ['fingerprint', 'healthSha256', 'paths', 'receipts', ...(hasRuntime ? ['runtimePaths'] : []),
+    ...(hasRetirement ? ['runtimeRetirement'] : [])]);
+  if (hasRetirement) {
+    assert.equal(lookup.runtimeRetirement, true);
+    assert.ok(graph.policy && lookup.runtimePaths?.some(row => row.retired === lookup.fingerprint),
+      'Artifact retirement scope must name the enrolled runtime publisher');
+  }
   assert.match(lookup.fingerprint, sha256);
   assert.ok(Array.isArray(lookup.paths) && Array.isArray(lookup.receipts));
   if (hasRuntime) assert.ok(Array.isArray(lookup.runtimePaths) && new Set(lookup.runtimePaths.map(item => item.path)).size === lookup.runtimePaths.length);
