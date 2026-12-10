@@ -30,13 +30,15 @@ const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
 const keyDigest = peer => digest(peer.publicKey.export({ type: 'spki', format: 'der' }));
 
 function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuilds, requireCurrentReview, requireFirstUse, publicKeyPin,
-  requireKeyImpact, requireKeyInventory, requireCbomImport }) {
+  requireKeyImpact, requireKeyInventory, requireCbomImport, requireTargetLookups }) {
   const names = ['waiting', 'earlyProbe', 'differentLeaf', ...(publicKeyPin ? ['unknownPublicKey'] : []), 'recovered'];
   const peerDigest = check => publicKeyPin ? check.transport?.publicKeySha256 : check.identitySha256;
   requireShape(packet, ['verification', 'session', 'plan', 'before', 'beforeImpact', ...names,
     ...(Object.hasOwn(packet, 'currentReviews') ? ['currentReviews'] : []), ...(Object.hasOwn(packet, 'keyImpacts') ? ['keyImpacts'] : []),
-    ...(Object.hasOwn(packet, 'keyInventories') ? ['keyInventories'] : []), ...(Object.hasOwn(packet, 'cbomImport') ? ['cbomImport'] : [])]);
+    ...(Object.hasOwn(packet, 'keyInventories') ? ['keyInventories'] : []), ...(Object.hasOwn(packet, 'cbomImport') ? ['cbomImport'] : []),
+    ...(Object.hasOwn(packet, 'targetLookups') ? ['targetLookups'] : [])]);
   if (requireCurrentReview) assert.ok(packet.currentReviews, 'Current consumer and workflow checkpoints are required');
+  if (requireTargetLookups) assert.ok(packet.targetLookups, 'Signed target-wide certificate and key lookups are required');
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const session = verifyTrustExport(packet.session, accessSessionKind, scope);
@@ -54,7 +56,7 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
     assert.equal(row.refresh, 'manual');
     assert.equal(row.store, publicKeyPin ? 'public-key-pin' : 'certificate-pin');
     assert.equal(row.supportGroup, 'checkout-support');
-    return { review, row, check: pathChecks(health.paths[0])[0] };
+    return { review, row, health, check: pathChecks(health.paths[0])[0] };
   });
   const checkpointBuilds = cases.flatMap(({ review }) => Object.values(review.coordinatorBuilds));
   for (const build of checkpointBuilds.filter(Boolean)) assert.deepEqual(build, session.coordinatorBuild,
@@ -192,6 +194,7 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
       ...packet.currentReviews.waiting, workflowHealth: packet.currentReviews.recovered.workflowHealth,
     }, scope), /Consumer and workflow evidence differ at at/);
   }
+  const targetLookups = packet.targetLookups && verifyTargetLookups(packet.targetLookups, names, cases, scope, publicKeyPin);
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow: workflowId, consumer: recovered.row.id,
     supportGroup: recovered.row.supportGroup, timing: recovered.row.after.replacementTiming,
     heldBeforeManualLoad: true, rejectedEarlyProbe: true, readiness: recovered.review.consumerReadiness,
@@ -202,7 +205,81 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
     ...(probeReceiptVerified && { probeReceiptVerified }),
     ...(checkpointBuildsVerified && { checkpointBuildsVerified }),
     ...(packet.currentReviews && { currentConsumerReviewsVerified: true }),
-    ...(firstUseReceiptVerified && { firstUseReceiptVerified }) };
+    ...(firstUseReceiptVerified && { firstUseReceiptVerified }), ...(targetLookups && { targetLookups }) };
+}
+
+function verifyTargetLookups(lookups, names, cases, scope, publicKeyPin) {
+  requireShape(lookups, names);
+  function verifyQuery(envelope, checkpoint, field, fingerprint, { relation, zeroMatches, unknownReason } = {}) {
+    const { payload } = openSignedEnvelope(envelope, 'trust-target-graph-impact', [scope.coordinator]);
+    const result = verifyTrustExport(envelope, 'trust-target-graph-impact', scope);
+    const { health, check, row } = cases[checkpoint];
+    assert.deepEqual(payload.input, { scope: 'target', direction: 'consumers', action: 'revoke', [field]: fingerprint });
+    assert.equal(result.subject.ref, fingerprint);
+    assert.equal(result.scanned, 1);
+    assert.equal(result.truncated, false);
+    assert.deepEqual(result.coordinatorBuild, health.coordinatorBuild);
+    assert.ok(result.at >= health.at && (!cases[checkpoint + 1] || result.at <= cases[checkpoint + 1].health.at),
+      'Target lookup is outside the signed workflow checkpoint');
+    const [{ graph }] = [...payload.records, ...payload.coverageRecords];
+    assert.equal(graph.workflow, workflowId);
+    assert.equal(graph.version, health.version);
+    assert.equal(graph.policy, health.policy);
+    assert.equal(graph.monitoringSince, health.since);
+    const reference = check.evidence ? hash(check.evidence) : null;
+    const tlsGaps = result.coverageWorkflows.flatMap(item => item.gaps.filter(gap => !gap.consumer));
+    if (unknownReason) {
+      const [gap] = tlsGaps;
+      assert.equal(tlsGaps.length, 1);
+      assert.equal(gap.reason, unknownReason);
+      assert.equal(gap.owner.id, row.supportGroup);
+      assert.equal(gap.path, row.path);
+      assert.equal(gap.vantage, check.vantage);
+      assert.equal(gap.evidenceSha256, reference);
+    } else {
+      assert.deepEqual(tlsGaps, []);
+    }
+    if (reference) {
+      const observed = source => source.kind === 'probe' && source.reference === reference &&
+        source.path === row.path && source.vantage === check.vantage && source.status === 'observed';
+      assert.ok(graph.edges.some(edge => edge.relation === 'calls' && edge.sources.some(observed)));
+      assert.equal(graph.workflowEvidenceReceiptTimes[reference], check.probeReceivedAt);
+      if (relation) {
+        const dependency = graph.edges.find(edge => edge.to === result.subject.id && edge.relation === relation && edge.sources.some(observed));
+        assert.ok(dependency && result.workflowDependencies.some(item =>
+          item.confidence === 'confirmed' && item.route.includes(dependency.id)));
+      }
+    }
+    if (zeroMatches) assert.equal(result.matched, 0);
+  }
+
+  requireShape(lookups.waiting, ['absentKey']);
+  const absentKey = openSignedEnvelope(lookups.waiting.absentKey, 'trust-target-graph-impact', [scope.coordinator]).payload.input.tlsServerKeySha256;
+  assert.match(absentKey, sha256);
+  verifyQuery(lookups.waiting.absentKey, 0, 'tlsServerKeySha256', absentKey,
+    { zeroMatches: true, unknownReason: 'No current accepted TLS observation' });
+  for (const [index, name] of names.entries()) {
+    if (name === 'waiting') continue;
+    const isRecovered = name === 'recovered';
+    requireShape(lookups[name], ['certificate', 'key', ...(isRecovered ? ['ca', 'absentKey', ...(publicKeyPin ? ['formerLeaf'] : [])] : [])]);
+    const { check } = cases[index];
+    verifyQuery(lookups[name].certificate, index, 'certificateSha256', check.identitySha256, { relation: 'authenticates-with' });
+    if (name === 'unknownPublicKey') {
+      const replacementKey = cases.at(-1).check.transport.publicKeySha256;
+      verifyQuery(lookups[name].key, index, 'tlsServerKeySha256', replacementKey,
+        { unknownReason: 'The signed probe did not identify the TLS server public key' });
+    } else {
+      verifyQuery(lookups[name].key, index, 'tlsServerKeySha256', check.transport.publicKeySha256, { relation: 'authenticates-with' });
+    }
+    if (isRecovered) {
+      verifyQuery(lookups[name].ca, index, 'certificateSha256', check.transport.trustAnchorSha256, { relation: 'trusts' });
+      verifyQuery(lookups[name].absentKey, index, 'tlsServerKeySha256', absentKey, { zeroMatches: true });
+      if (publicKeyPin) {
+        verifyQuery(lookups[name].formerLeaf, index, 'certificateSha256', cases[1].check.identitySha256, { zeroMatches: true });
+      }
+    }
+  }
+  return { certificate: true, ca: true, serverKey: true, zeroMatch: true, ...(publicKeyPin && { sameKeyAcrossReissue: true }) };
 }
 
 async function capture(state, publicKeyPin) {
@@ -220,8 +297,9 @@ async function capture(state, publicKeyPin) {
   const material = (prefix, keyPrefix = prefix) => {
     const cert = read(prefix + '.pem');
     const x509 = new X509Certificate(cert);
-    return { context: { cert, key: read(keyPrefix + '.key') }, digest: pinDigest(x509), issuedAt: x509.validFromDate.toISOString(),
-      validUntil: x509.validToDate.toISOString() };
+    return { context: { cert, key: read(keyPrefix + '.key') }, digest: pinDigest(x509),
+      certificateSha256: digest(x509.raw), publicKeySha256: keyDigest(x509),
+      issuedAt: x509.validFromDate.toISOString(), validUntil: x509.validToDate.toISOString() };
   };
   const previous = material('previous-pin');
   const replacement = material('replacement-pin');
@@ -236,6 +314,9 @@ async function capture(state, publicKeyPin) {
   await once(service, 'listening');
   const endpoint = new URL('https://localhost:' + service.address().port + '/checkout');
   const ca = read('ca.pem');
+  const trustAnchorSha256 = digest(new X509Certificate(ca).raw);
+  const absentKey = hash('Unused public key for the installed pin drill');
+  const reissued = publicKeyPin ? material('replacement-pin-reissued', 'replacement-pin') : replacement;
   const base = '/trust-workflows/' + target + '/' + workflow;
   const vantage = 'checkout-client';
   let socket;
@@ -320,7 +401,8 @@ async function capture(state, publicKeyPin) {
     }
     const observe = async (operationSha256, { omitPeerKey = false } = {}) => {
       let document = await runTrustProbe({ ...probeBinding, operationSha256, url: endpoint.href, caFile: join(state, 'ca.pem'),
-        bindEndpoint: true, expectedStatus: 200, expectedBodySha256: digest(responseBody), disallowedIdentities: [], signingKeyFile: observerFile });
+        trustAnchorSha256, bindEndpoint: true, expectedStatus: 200, expectedBodySha256: digest(responseBody),
+        disallowedIdentities: [], signingKeyFile: observerFile });
       if (omitPeerKey) {
         const key = read('observer-signing.key');
         const { payload } = openSignedEnvelope(document, 'workflow-check', [createPublicKey(key)]);
@@ -341,6 +423,15 @@ async function capture(state, publicKeyPin) {
     })).evidence;
     const keyImpacts = {};
     const keyInventories = {};
+    const targetLookups = {};
+    const lookup = async (field, fingerprint) => (await api('reviewer', '/trust-settings/' + target + '/graph-impact',
+      { [field]: fingerprint, scope: 'target', direction: 'consumers', action: 'revoke' })).evidence;
+    const observeLookups = async (name, selected) => {
+      targetLookups[name] = {
+        certificate: await lookup('certificateSha256', selected.certificateSha256),
+        key: await lookup('tlsServerKeySha256', selected.publicKeySha256),
+      };
+    };
     const keySnapshot = async (name, fingerprint) => {
       if (!publicKeyPin) return;
       const settings = '/trust-settings/' + target;
@@ -377,6 +468,7 @@ async function capture(state, publicKeyPin) {
     await assert.rejects(pinnedOrder(order()), /client rejected the different pin/);
     await submitState();
     const waiting = await snapshot('waiting');
+    targetLookups.waiting = { absentKey: await lookup('tlsServerKeySha256', absentKey) };
     await api('collector', base + '/consumer-review', undefined, 403);
 
     const early = order();
@@ -387,6 +479,7 @@ async function capture(state, publicKeyPin) {
     await acknowledge(early);
     const earlyProbe = await snapshot('earlyProbe');
     await keySnapshot('earlyProbe', replacement.digest);
+    await observeLookups('earlyProbe', replacement);
 
     const different = order();
     service.setSecureContext(previous.context);
@@ -396,6 +489,7 @@ async function capture(state, publicKeyPin) {
     await acknowledge(different);
     const differentLeaf = await snapshot('differentLeaf');
     await keySnapshot('differentLeaf', previous.digest);
+    await observeLookups('differentLeaf', previous);
     let unknownPublicKey;
     if (publicKeyPin) {
       const legacy = order();
@@ -403,7 +497,8 @@ async function capture(state, publicKeyPin) {
       await observe(legacy, { omitPeerKey: true });
       await acknowledge(legacy);
       unknownPublicKey = await snapshot('unknownPublicKey');
-      service.setSecureContext(material('replacement-pin-reissued', 'replacement-pin').context);
+      await observeLookups('unknownPublicKey', replacement);
+      service.setSecureContext(reissued.context);
     }
 
     const final = order();
@@ -412,10 +507,14 @@ async function capture(state, publicKeyPin) {
     await acknowledge(final);
     const recovered = await snapshot('recovered');
     await keySnapshot('recovered', replacement.digest);
+    await observeLookups('recovered', reissued);
+    targetLookups.recovered.ca = await lookup('certificateSha256', trustAnchorSha256);
+    targetLookups.recovered.absentKey = await lookup('tlsServerKeySha256', absentKey);
+    if (publicKeyPin) targetLookups.recovered.formerLeaf = await lookup('certificateSha256', replacement.certificateSha256);
     const plan = { schemaVersion: 2, workflow, version: enrollment.version, policy, consumer,
       previousDigest: previous.digest, replacementDigest: replacement.digest, requireCohortOutcomes: true };
     return { verification, session, plan, before, beforeImpact, waiting, earlyProbe, differentLeaf,
-      ...(publicKeyPin && { unknownPublicKey, keyImpacts, keyInventories, cbomImport }), recovered, currentReviews };
+      ...(publicKeyPin && { unknownPublicKey, keyImpacts, keyInventories, cbomImport }), recovered, currentReviews, targetLookups };
   } finally {
     service.closeAllConnections();
     await Promise.all([service, socket].filter(Boolean).map(server => new Promise(resolve => server.close(resolve))));
@@ -425,9 +524,9 @@ async function capture(state, publicKeyPin) {
 const [mode, value, revision, ...flags] = process.argv.slice(2);
 const allowedFlags = ['--public-key-pin', ...(mode === 'verify' ?
   ['--require-reload-receipts', '--require-checkpoint-builds', '--require-current-review', '--require-first-use', '--require-key-impact',
-    '--require-key-inventory', '--require-cbom-import'] : [])];
+    '--require-key-inventory', '--require-cbom-import', '--require-target-lookups'] : [])];
 assert.ok(['capture', 'verify'].includes(mode) && value && flags.every(flag => allowedFlags.includes(flag)),
-  'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--public-key-pin] [--require-reload-receipts] [--require-checkpoint-builds] [--require-current-review] [--require-first-use] [--require-key-impact] [--require-key-inventory] [--require-cbom-import]');
+  'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--public-key-pin] [--require-reload-receipts] [--require-checkpoint-builds] [--require-current-review] [--require-first-use] [--require-key-impact] [--require-key-inventory] [--require-cbom-import] [--require-target-lookups]');
 assert.match(revision, gitCommit);
 const publicKeyPin = flags.includes('--public-key-pin');
 console.log(JSON.stringify(mode === 'capture' ? await capture(value, publicKeyPin) : verify(readJSON(value), revision, {
@@ -439,4 +538,5 @@ console.log(JSON.stringify(mode === 'capture' ? await capture(value, publicKeyPi
   requireKeyImpact: flags.includes('--require-key-impact'),
   requireKeyInventory: flags.includes('--require-key-inventory'),
   requireCbomImport: flags.includes('--require-cbom-import'),
+  requireTargetLookups: flags.includes('--require-target-lookups'),
 })));
