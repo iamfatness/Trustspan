@@ -15,7 +15,7 @@ const scope = verificationScope(packet.verification);
 const { payload } = openSignedEnvelope(packet.evidence, 'pinned-consumer-cohort-reload', [scope.coordinator]);
 requireShape(payload, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'plan', 'awaitingReload', 'failed',
   'pending', 'completed', 'differentOrder', 'expiredHealth',
-  ...['unknownConsumer', 'unknownOnlyImpact', 'graphImpact', 'unknownReceipt', 'receiptRecovery', 'lateUse']
+  ...['unknownConsumer', 'unknownOnlyImpact', 'impactWithoutUnknownCoverage', 'graphImpact', 'unknownReceipt', 'receiptRecovery', 'lateUse']
     .filter(field => Object.hasOwn(payload, field))]);
 assert.equal(payload.sourceRevision, revision);
 assert.equal(payload.evidenceClass, 'fixture');
@@ -97,6 +97,13 @@ const { payload: { at: expiredAt } } = openSignedEnvelope(expiredHealth, 'workfl
 const expired = verifyReloadReview(plan, { ...pending, workflowHealth: expiredHealth }, scope, Math.max(Date.now(), Date.parse(expiredAt)));
 assert.equal(expired.consumerReadiness, 'held');
 assert.ok(expired.consumerProgress.every(row => row.after.applicationOutcome.status === 'unverified'));
+if (payload.impactWithoutUnknownCoverage) {
+  assert.equal(verifyTrustExport(payload.impactWithoutUnknownCoverage, 'trust-impact', scope).unknownConsumerCoverage, undefined);
+  assert.throws(() => verifyReloadReview(plan, { ...pending, afterImpact: payload.impactWithoutUnknownCoverage }, scope),
+    /Impact omitted Unknown coverage for the signed consumer external-pin/);
+  const gap = results[1].remainingGaps.find(item => item.consumer?.id === unknownConsumer);
+  assert.ok(gap && gap.path === gap.consumer.path && gap.observer === gap.consumer.observer && gap.supportGroup === 'external');
+}
 if (payload.unknownOnlyImpact) {
   const coverage = verifyTrustExport(payload.unknownOnlyImpact, 'trust-impact', scope);
   assert.equal(coverage.workflows, 0);
@@ -121,5 +128,6 @@ console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevisio
   ...(payload.lateUse && { delayedFirstUseVerified: true }),
   ...(unknownConsumer && { heldForUnknownConsumer: unknownConsumer }),
   ...(payload.unknownOnlyImpact && { unknownImpactCoverageVerified: true }),
+  ...(payload.impactWithoutUnknownCoverage && { reloadImpactCoverageReconciled: true }),
   ...(payload.graphImpact && { unmatchedWorkflowCoverageVerified: true }),
   ...(targetGraphBuild && { targetGraphBuild }) }));
