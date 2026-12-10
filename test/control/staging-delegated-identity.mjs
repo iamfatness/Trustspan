@@ -23,7 +23,7 @@ const readJson = file => JSON.parse(readFileSync(file, 'utf8'));
 
 function verify(packet, revision) {
   requireShape(packet, ['verification', 'session', 'baseline', 'mismatch', 'pending', 'recoveredHealth', 'incident', 'lookups']);
-  requireShape(packet.lookups, ['mismatch', 'control', 'pending', 'recovered']);
+  requireShape(packet.lookups, ['mismatch', 'control', 'pending', 'recovered', 'actor', 'recoveredActor']);
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const signed = (document, kind) => openSignedEnvelope(document, kind, [scope.coordinator]).payload;
@@ -90,17 +90,20 @@ function verify(packet, revision) {
   assert.equal(recovery.operationSha256, final.operationSha256);
   assert.deepEqual(recovery.outcome.evidence, final.outcome.evidence);
 
-  for (const [name, fingerprint, checkpoint, cutoff, paths] of [
-    ['mismatch', principalSha256, mismatch, pending.at, [affected]],
-    ['control', controlPrincipal, mismatch, pending.at, [affected, control]],
-    ['pending', principalSha256, pending, recovered.at, [affected]],
-    ['recovered', principalSha256, recovered, null, [affected]],
+  for (const [name, field, fingerprint, checkpoint, cutoff, paths] of [
+    ['mismatch', 'principalSha256', principalSha256, mismatch, pending.at, [affected]],
+    ['control', 'principalSha256', controlPrincipal, mismatch, pending.at, [affected, control]],
+    ['pending', 'principalSha256', principalSha256, pending, recovered.at, [affected]],
+    ['recovered', 'principalSha256', principalSha256, recovered, null, [affected]],
+    ['actor', 'actorSha256', actorSha256, mismatch, pending.at, [affected, control]],
+    ['recoveredActor', 'actorSha256', actorSha256, recovered, null, [affected, control]],
   ]) {
     const envelope = packet.lookups[name];
     const payload = signed(envelope, 'trust-target-graph-impact');
     const result = verifyTrustExport(envelope, 'trust-target-graph-impact', scope);
-    assert.deepEqual(payload.input, { principalSha256: fingerprint, direction: 'consumers', scope: 'target', action: 'revoke' });
+    assert.deepEqual(payload.input, { [field]: fingerprint, direction: 'consumers', scope: 'target', action: 'revoke' });
     assert.equal(result.subject.ref, fingerprint);
+    assert.equal(result.subject.kind, field === 'actorSha256' ? 'workload' : 'service-account');
     assert.equal(result.coverageProtocol, 'delegated-identity');
     assert.equal(result.scanned, 1);
     assert.equal(result.matched, 1);
@@ -128,7 +131,7 @@ function verify(packet, revision) {
       assert.equal(row.enrolledActorSha256, rule.actorSha256);
       assert.equal(row.enrolledPrincipalSha256, rule.principalSha256);
       assert.equal(row.actorSha256, verified ? rule.actorSha256 : null);
-      assert.equal(row.principalSha256, verified ? fingerprint : null);
+      assert.equal(row.principalSha256, verified ? rule.principalSha256 : null);
       assert.equal(row.operationSha256, verified ? current.operationSha256 : null);
       assert.equal(row.evidenceSha256, hash(observed.evidence));
       assert.equal(row.probeSha256, hash(current.evidence));
@@ -204,8 +207,8 @@ async function capture(state) {
     await request('operator', base + '/monitor', { version: enrollment.version, policy });
     const observe = (action, document) => request('operator', base + '/' + action, document);
     const health = () => request('reviewer', base + '/health-export');
-    const lookup = async principalSha256 => (await request('reviewer', '/trust-settings/' + target + '/graph-impact',
-      { principalSha256, direction: 'consumers', scope: 'target', action: 'revoke' })).evidence;
+    const lookup = async (field, fingerprint) => (await request('reviewer', '/trust-settings/' + target + '/graph-impact',
+      { [field]: fingerprint, direction: 'consumers', scope: 'target', action: 'revoke' })).evidence;
     const probe = async side => {
       const binding = { targetSha256: scope.selected.targetSha256, workflow, version: enrollment.version,
         path: paths[side], policy, lane: 'live', vantage: locations[side], operationSha256: hash(randomUUID()) };
@@ -232,15 +235,17 @@ async function capture(state) {
     principals.affected = controlPrincipal;
     await acknowledge(await probe('affected'));
     const mismatch = await health();
-    const lookups = { mismatch: await lookup(principalSha256), control: await lookup(controlPrincipal) };
+    const lookups = { mismatch: await lookup('principalSha256', principalSha256), control: await lookup('principalSha256', controlPrincipal),
+      actor: await lookup('actorSha256', actorSha256) };
     const incidentId = signedIncidentId(mismatch, scope);
     principals.affected = principalSha256;
     const binding = await probe('affected');
     const pending = await health();
-    lookups.pending = await lookup(principalSha256);
+    lookups.pending = await lookup('principalSha256', principalSha256);
     await acknowledge(binding);
     const recoveredHealth = await health();
-    lookups.recovered = await lookup(principalSha256);
+    lookups.recovered = await lookup('principalSha256', principalSha256);
+    lookups.recoveredActor = await lookup('actorSha256', actorSha256);
     const incident = await request('reviewer', base + '/incident-export?id=' + incidentId);
     return { verification, session, baseline, mismatch, pending, recoveredHealth, incident, lookups };
   } finally {
