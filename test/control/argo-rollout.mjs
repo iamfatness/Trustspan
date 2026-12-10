@@ -46,7 +46,7 @@ function ledgerRequest(port, ca, order, method) {
 export function verifyOwnedArgoRollout(packet, source) {
   assert.match(source, gitCommit);
   requireShape(packet, ['schemaVersion', 'evidenceClass', 'sourceRevision', 'verification', 'observations', 'manualHold', 'dispatchHold', 'completed']);
-  assert.equal(packet.schemaVersion, 1);
+  assert.ok([1, 2].includes(packet.schemaVersion), 'Unsupported owned rollout evidence version');
   assert.equal(packet.evidenceClass, 'owned-staging');
   assert.equal(packet.sourceRevision, source);
   requireShape(packet.observations, ['baseline', 'manualHold', 'dispatchHold', 'applied']);
@@ -75,6 +75,15 @@ export function verifyOwnedArgoRollout(packet, source) {
   assert.equal(completed.result.status, 'verified');
   assert.equal(completed.result.waveTargetsVerified, 2);
   assert.equal(completed.result.waveDispatchesVerified, 2);
+  if (packet.schemaVersion === 2) {
+    assert.equal(manual.result.promotionHoldHistory?.length, 1, 'Record the owned staging promotion attempt');
+    const [entry] = manual.result.promotionHoldHistory;
+    assert.equal(entry.actor, 'staging-rollout-operator');
+    assert.equal(entry.criterion, 'preceding-live');
+    assert.equal(entry.target, appTarget[1]);
+    assert.equal(entry.affectedTarget, appTarget[0]);
+    assert.deepEqual(completed.result.promotionHoldHistory, manual.result.promotionHoldHistory);
+  }
   assert.deepEqual(completed.result.dispatchHoldHistory, blocked.result.dispatchHoldHistory);
   assert.equal(blocked.result.dispatchHoldHistory.length, 1);
 
@@ -132,6 +141,7 @@ export function verifyOwnedArgoRollout(packet, source) {
     return { target: wave.target, operationId: acquired.operationId, revision: acquired.observedGit, applicationSync: applied.sync };
   });
   return { evidenceClass: packet.evidenceClass, sourceRevision: source, manualHoldVerified: true,
+    ...(packet.schemaVersion === 2 && { promotionHoldVerified: true }),
     dispatchHoldVerified: true, applicationRecoveryVerified: true, deployed: finished };
 }
 
@@ -157,6 +167,7 @@ export async function runOwnedArgoRollout({ location, source, observeGateway, ba
   const rollouts = new TrustRollouts(store, trust);
   store.checkWorkflowPromotion = (...args) => rollouts.assertPromotion(...args);
   store.recordWorkflowDispatchHold = (...args) => rollouts.recordDispatchHold(...args);
+  store.recordWorkflowPromotionHold = (...args) => rollouts.recordPromotionHold(...args);
   const append = (ctx, action, data, actor = operator.id) => store.append({ id: ctx.release, target: ctx.id, actor, action, data,
     idempotency: hash(nonce()) });
   async function readWithCoordinatorCredentials(action) {
@@ -299,7 +310,7 @@ export async function runOwnedArgoRollout({ location, source, observeGateway, ba
     observations.applied.push(await snapshot(west, 'applied'));
     assert.equal(rollouts.complete(plan.id, operator).status, 'complete');
     const completed = rollouts.export(plan.id, operator);
-    const packet = { schemaVersion: 1, evidenceClass: 'owned-staging', sourceRevision: source,
+    const packet = { schemaVersion: 2, evidenceClass: 'owned-staging', sourceRevision: source,
       verification: contexts.map(ctx => ctx.verification), observations, manualHold, dispatchHold, completed };
     verifyOwnedArgoRollout(packet, source);
     const swapped = { ...packet, observations: { ...observations, applied: [observations.baseline[0], observations.applied[1]] } };

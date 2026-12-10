@@ -1898,7 +1898,7 @@ function paintRolloutHold(parent, hold, targets, workflowId) {
   put(details, 'summary', label(hold.gate) + ' · ' + hold.destination + ' · ' + new Date(hold.at).toLocaleString());
   put(details, 'p', 'Evidence target · ' + hold.target + ' · ' + label(hold.lane) + ' · ' + label(hold.criterion), 'meta');
   put(details, 'p', hold.reason);
-  if (hold.actor) put(details, 'p', 'Completion requested by · ' + hold.actor, 'meta');
+  if (hold.actor) put(details, 'p', (hold.gate === 'promotion' ? 'Promotion' : 'Completion') + ' requested by · ' + hold.actor, 'meta');
   const workflow = targets.find(row => row.target === hold.target)?.workflows.find(row => row.id === workflowId);
   const paths = new Map((workflow?.paths ?? []).map(path => [path.id, path.from.name + ' → ' + path.to.name]));
   const list = put(details, 'ul', '', 'trust-paths');
@@ -1950,10 +1950,12 @@ function paintRolloutEvidence(output, review, targets, consumerTiming = []) {
     put(output, 'h4', 'Recorded completion holds');
     for (const entry of review.completionHoldHistory) paintRolloutHold(output, entry, targets, review.workflow);
   }
-  if (review.dispatchHoldHistory?.length) {
-    put(output, 'h4', 'Recorded dispatch holds');
-    for (const entry of review.dispatchHoldHistory) {
-      paintRolloutHold(output, { ...entry, gate: 'dispatch', destination: entry.target, target: entry.affectedTarget }, targets, review.workflow);
+  for (const gate of ['promotion', 'dispatch']) {
+    const history = review[gate + 'HoldHistory'];
+    if (!history?.length) continue;
+    put(output, 'h4', 'Recorded ' + gate + ' holds');
+    for (const entry of history) {
+      paintRolloutHold(output, { ...entry, gate, destination: entry.target, target: entry.affectedTarget }, targets, review.workflow);
     }
   }
 }

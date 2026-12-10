@@ -3470,6 +3470,7 @@ try {
     ] }];
     return route.fulfill({ json: { evidence: signedRollout, consumerTiming, review: { status: 'held', workflow: 'checkout', at: rolloutCheckpointAt,
       hold: { ...proof, gate: 'promotion', destination: westTarget, target: selected.targetId },
+      promotionHoldHistory: [{ ...proof, target: westTarget, affectedTarget: selected.targetId, actor: 'promotion-operator' }],
       dispatchHoldHistory: [{ ...proof, target: westTarget, affectedTarget: selected.targetId }],
       completionHoldHistory: [{ ...proof, gate: 'completion', destination: westTarget, target: westTarget, actor: 'operator-console' }],
     } } });
@@ -3604,6 +3605,7 @@ try {
   await rolloutCard.getByText('Evidence target · ' + selected.targetId + ' · live · consumer outcome', { exact: true }).filter({ visible: true }).waitFor();
   await rolloutCard.getByText('checkout-bundle · east-client · application outcome unverified', { exact: true }).filter({ visible: true }).waitFor();
   await rolloutCard.getByText('Probe receipt · Unknown', { exact: true }).filter({ visible: true }).waitFor();
+  await rolloutCard.getByText('Recorded promotion holds', { exact: true }).waitFor();
   await rolloutCard.getByText('Recorded dispatch holds', { exact: true }).waitFor();
   await rolloutCard.getByText('Recorded completion holds', { exact: true }).waitFor();
   const eastTiming = rolloutCard.locator('summary').filter({ hasText: selected.targetId + ' · 2 consumers' });
@@ -3622,6 +3624,8 @@ try {
   }
   await rolloutCard.locator('summary').filter({ hasText: /^completion · / }).first().click();
   await rolloutCard.getByText('Completion requested by · operator-console', { exact: true }).waitFor();
+  await rolloutCard.locator('summary').filter({ hasText: /^promotion · / }).last().click();
+  await rolloutCard.getByText('Promotion requested by · promotion-operator', { exact: true }).waitFor();
   const heldEvidenceDownload = page.waitForEvent('download');
   await rolloutCard.getByRole('button', { name: 'Download rollout evidence' }).click();
   const holdFile = await heldEvidenceDownload;
