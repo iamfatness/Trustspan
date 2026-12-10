@@ -484,9 +484,11 @@ try {
   const settlementSnapshot = trust.discover(targetId, { ...snapshot, workflows: [...snapshot.workflows, settlement] });
   const sourceId = 'checkout-artifact-runtime';
   const settlementOutcome = { source: 'settlement-ledger', assertion: 'settlement-recorded', provenance: 'application' };
+  const retirementRule = { ...artifactDecision, retiredCredentialSha256: evidenceKeyId(retired.publicKey) };
+  const predecessorManifest = JSON.parse(readFileSync(retiredManifest, 'utf8'));
   let clock = Date.now();
   const enrolled = trust.confirm(targetId, settlement.id, principal.id, { snapshot: hash(settlementSnapshot), requiredPaths: [settlementPath.id],
-    maxAgeSeconds: 60, successCriterion: 'Record the settlement', decisions: { [settlementPath.id]: artifactDecision },
+    maxAgeSeconds: 60, successCriterion: 'Record the settlement', decisions: { [settlementPath.id]: retirementRule },
     outcomes: { [settlementPath.id]: { ...settlementOutcome, signer: evidenceKeyId(settlementLedger.publicKey) } },
     telemetry: [{ source: sourceId, path: settlementPath.id, vantage: null, profile: 'artifact', signer: evidenceKeyId(artifactTelemetryKey.publicKey),
       heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 0, allowedAlgorithms: ['ed25519'], maxLifetimeSeconds: null }],
@@ -497,8 +499,16 @@ try {
   const options = { decisionKey: workflowVerifier.privateKey, telemetrySource: sourceId, telemetryKey: artifactTelemetryKey.privateKey, now: () => clock };
   assert.throws(() => createArtifactWorkflowVerifier(scope, artifactBinding, { ...options, telemetryKey: workflowVerifier.privateKey }), /separate enrolled/);
   const verifyArtifact = createArtifactWorkflowVerifier(scope, artifactBinding, options);
+  const stalePolicy = { ...scope.artifactPolicy, allowed: [...scope.artifactPolicy.allowed, ...scope.artifactPolicy.retired], retired: [] };
+  const verifyWithStalePolicy = createArtifactWorkflowVerifier({ ...scope, artifactPolicy: stalePolicy }, artifactBinding, options);
   trust.observeTelemetry(targetId, settlement.id, verifyArtifact.telemetryHeartbeat(), clock);
   const settlements = new Set();
+  async function checkRetirement(operationSha256, filename, verify = verifyArtifact) {
+    const control = await verify({ filename, manifest: predecessorManifest, commit: deniedGit, operationSha256, purpose: 'retirement' });
+    assert.equal(control.authorized, false);
+    assert.equal(control.telemetry, undefined);
+    trust.observeDecision(targetId, settlement.id, control.evidence, ++clock);
+  }
   async function settle(operation, product, approvedManifest, commit, capturePending) {
     const operationSha256 = hash(operation);
     const route = '/settlement/' + operationSha256;
@@ -507,6 +517,8 @@ try {
       const result = await verifyArtifact({ filename: product, manifest: approvedManifest, commit, operationSha256 });
       trust.observeDecision(targetId, settlement.id, result.evidence, clock);
       trust.observeTelemetry(targetId, settlement.id, result.telemetry, clock);
+      if (!capturePending) await checkRetirement(operationSha256, retiredFile,
+        operation === 'settlement-policy-stale' ? verifyWithStalePolicy : verifyArtifact);
       if (result.authorized) settlements.add(operationSha256);
       return result.authorized;
     });
@@ -533,11 +545,21 @@ try {
   const failed = trust.healthReport(targetId, settlement.id, clock);
   const rejectedRuntime = runtimeReport();
   const rejectedSignerImpact = lookupSigner(successorPublisher, clock);
+  ++clock;
+  assert.equal(await settle('settlement-policy-stale', candidateFile, candidateManifest, candidateGit), true);
+  const stillAccepted = trust.healthReport(targetId, settlement.id, clock);
   let pendingSignerImpact;
   ++clock;
   assert.equal(await settle('settlement-recovered', candidateFile, candidateManifest, candidateGit, () => {
     pendingSignerImpact = lookupSigner(successorPublisher, clock);
   }), true);
+  const missing = trust.healthReport(targetId, settlement.id, clock);
+  const operation = hash('settlement-recovered');
+  await checkRetirement(operation, baselineFile);
+  const mismatched = trust.healthReport(targetId, settlement.id, clock);
+  await checkRetirement(operation, retiredFile);
+  const rejected = trust.healthReport(targetId, settlement.id, clock);
+  const artifactRuntimeRetirement = { stillAccepted, missing, mismatched, rejected };
   const { incident: settlementIncident } = openSignedEnvelope(failed, 'workflow-health', [scope.coordinator]).payload;
   const settlementRecovery = trust.exportIncident(targetId, settlement.id, settlementIncident.id);
   assert.equal(verifyTrustExport(settlementRecovery, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
@@ -571,7 +593,7 @@ try {
       candidateDeploymentIncident, recoveredDeploymentIncident,
       monitoringPolicyChange: { switchedHealth, switchedPolicy, resumedMonitoring },
       inventory: inventoryProof, health: inventoryHealth, rollbackInventory, rollbackHealth,
-      rollbackImpact, replacementImpact, algorithmImpact, expiredImpact, artifactRuntime,
+      rollbackImpact, replacementImpact, algorithmImpact, expiredImpact, artifactRuntime, artifactRuntimeRetirement,
       artifactSignerLookups: { mismatch: mismatchSignerImpact, rollback: rollbackSignerImpact, current: currentSignerImpact,
         replaced: replacedSignerImpact, expired: expiredSignerImpact, scoped: scopedSignerImpact,
         runtime: { rejected: rejectedSignerImpact, pending: pendingSignerImpact } } }, null, 2) + '\n');

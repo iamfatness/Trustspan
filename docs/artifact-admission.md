@@ -27,6 +27,12 @@ Open **Directed trust graph** and use **Find an artifact signing key**. Enter th
 
 Download the signed report for offline replay using the enrolled target verification file. The [candidate recovery rehearsal](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery) checks altered bytes, rollback, replacement, expiry, and zero matches for the superseded publisher. See the [workflow impact acceptance criteria](must-have-features.md#p0--first-partner-order-pilot) and the [owned staging drill](candidate-package.md#verify-installed-artifact-signer-impact).
 
+## Verify a retired publisher at runtime
+
+For each required runtime verifier, set `retiredCredentialSha256` on its workflow decision rule to the retired publisher's key fingerprint. Keep its public key in the target's retired artifact policy so the verifier can authenticate a controlled challenge. Submit a signed operation decision for the approved replacement, then call the same artifact verifier with `purpose: 'retirement'`, the same operation reference, and the approved retired artifact, manifest, and producer commit. Submit the signed control to the workflow verifier endpoint. The control uses the runtime policy and never authorizes workload execution.
+
+A verified retired manifest with matching bytes and commit can prove rejection. A manifest or bytes mismatch leaves the control unverified. If a stale policy accepts the retired publisher, the incident remains open and a new test operation is required. The fixture replays those cases and verifies that a signed acknowledgment alone leaves the incident open until the same recovery operation has a valid rejection. [Offline replay](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery)
+
 ## Verify deployment or rollback
 
 Once the deployment worker records an applied receipt, the deployment observer reads the actual installed artifact and signs its digest for the exact release and operation. Supply the intent's `releaseId`, `operationId`, and `git` plus the signed release observation's `requestId` in `operation.json`.
