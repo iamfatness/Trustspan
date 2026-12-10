@@ -326,6 +326,14 @@ node test/control/verify-cohort-reload.mjs unknown-predecessor-reload.json "$(ca
 
 The second fixture also enrolls an external consumer without a declared predecessor or current runtime receipts. Both peers verify replacement and signed application recovery. The review keeps the external support group visible and holds on its Unknown exposure and replacement. The signed reverse-impact report also retains the consumer’s coverage gap when its application probe passes and when the queried certificate has zero confirmed consumers. The target-wide graph also keeps the separately enrolled Returns workflow in Unknown trust coverage when its trust-store evidence is missing and the selected certificate is absent from that workflow’s graph. [Consumer reload acceptance](must-have-features.md#p1--planned-cryptographic-change)
 
+### Verify delegated identity on the installed coordinator
+
+The `trustspan-staging-delegated-identity` artifact records a synthetic checkout through the installed coordinator in Trustspan-owned Kubernetes staging. The affected gateway accepts an operation for a principal enrolled on the control path and the application records the order. Trustspan still opens an incident and marks that verifier binding Unknown on the affected path. The signed lookup confirms the principal on the control path. After the affected gateway returns to its enrolled principal, the same order's signed acknowledgment closes the incident. The replay binds the lookup to the exact workflow, observer, receipt time, and downstream verifier decision at each checkpoint.
+
+```sh
+node test/control/staging-delegated-identity.mjs verify staging-delegated-identity.json "$(cat SOURCE_COMMIT)"
+```
+
 ### Verify manual pin refresh on the installed coordinator
 
 The `staging-manual-pin.json` packet comes from an **owned staging** Helm install with a disposable HTTPS checkout and a manually reloaded client. The client rejects the replacement leaf until it loads the new pin. A private runtime socket reports what it actually loaded and exercised. The signed review holds when the workflow probe predates that load or saw a different leaf for the same operation. It verifies recovery when the client and workflow probe see the same replacement leaf and the application acknowledges that operation. The current packet verifies both recorded receipt times and checks that each signed consumer, impact, and workflow health checkpoint identifies the same coordinator package version and source commit as the staging session.
