@@ -65,6 +65,10 @@ export function mountCbomImport(form, paths, workflow, put) {
   status.setAttribute('role', 'status');
 
   const staged = new Map();
+  for (const { check } of kept) check.addEventListener('change', () => {
+    status.textContent = staged.size || kept.some(({ check }) => !check.checked && !check.disabled) ?
+      'Declaration changes pending. Confirm required paths to save.' : '';
+  });
   let inventory;
   let checkboxes = [];
   function showSelectedPath() {
