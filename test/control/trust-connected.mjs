@@ -2140,6 +2140,9 @@ try {
   const cbomEvidenceAction = 'cbom?' + new URLSearchParams({ format: 'evidence', workflow: partnerWorkflowId });
   const inventoryPacket = await read(reviewerAccess, cbomRoute + cbomEvidenceAction);
   const { inventory: signedCbom, health: missingObserver } = inventoryPacket;
+  // Collect the comparison exports while they can still use the observations in this signed health checkpoint.
+  const unboundCbom = await read(reviewerAccess, cbomRoute + scopedCbomAction);
+  const targetCbom = await read(reviewerAccess, cbomRoute + 'cbom?format=signed');
   const automatedBundle = await runCapture('complete', recoveryCheckpointFile, '--output', completedCaptureFile);
   const automatedReview = verifyPilotReviewBundle(automatedBundle, verifying);
   const webhookBundle = await runWebhookCapture('complete', webhookRecoveryFile, '--output', join(dir, 'webhook-pilot-bundle.json'));
@@ -2804,7 +2807,6 @@ try {
   mismatchedCaptureTime.at = mismatchedCaptureTime.bom.metadata.timestamp = new Date(Date.parse(coverage.at) + 1).toISOString();
   assert.throws(() => verifyWorkflowCbomEvidence({ ...inventoryPacket, inventory: seal(mismatchedCaptureTime, coordinator.privateKey) }, verifying),
     /Bound CBOM and workflow health have different capture times/);
-  const unboundCbom = await read(reviewerAccess, cbomRoute + scopedCbomAction);
   assert.throws(() => verifyWorkflowCbomEvidence({ ...inventoryPacket, inventory: unboundCbom }, verifying),
     /Workflow CBOM evidence requires a signed health commitment/);
   assert.equal(verifyPilotReview(liveEnrollment, { ...liveReviewInputs,
@@ -2812,7 +2814,6 @@ try {
   }, verifying).cbomCoverage.workflowScoped, true);
   assert.equal(verifiedCbom.required, coverage.requiredPairs);
   assert.equal(coverage.unknownPairs, 1);
-  const targetCbom = await read(reviewerAccess, cbomRoute + 'cbom?format=signed');
   const { payload: targetInventory } = openSignedEnvelope(targetCbom, 'trust-cbom', [verifying.coordinator]);
   assert.ok(targetInventory.bom.services.length > verifiedCbom.required);
   assert.deepEqual(verifyCbomCoverage(targetCbom, missingObserver, verifying).pairs, coverage.pairs);
