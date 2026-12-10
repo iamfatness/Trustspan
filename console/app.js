@@ -2108,6 +2108,17 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     }, false);
   }
   const paths = put(article, 'ul', '', 'trust-paths');
+  const coveragePairs = new Map((workflow.coverage?.pairs ?? []).map(pair => [pair.path + ':' + (pair.observer ?? ''), pair]));
+  const expiredReceipts = (path, observer) => (coveragePairs.get(path + ':' + (observer ?? ''))?.receipts ?? [])
+    .filter(receipt => receipt.freshness === 'stale');
+  const paintExpiredReceipts = (parent, receipts) => {
+    for (const receipt of receipts) {
+      const name = receipt.kind === 'probe' ? 'Probe' : receipt.kind === 'application-outcome' ? 'Application outcome' :
+        receipt.purpose === 'retirement' ? 'Retirement decision' : 'Verifier decision';
+      const line = put(parent, 'p', name + ' expired · ', 'meta');
+      put(line, 'time', new Date(receipt.expiresAt).toLocaleString()).dateTime = receipt.expiresAt;
+    }
+  };
   const paintReceiptTiming = (parent, source, observedAt, receivedAt) => {
     if (observedAt && receivedAt !== undefined && receivedAt !== observedAt) put(parent, 'p',
       receivedAt ? source + ' received · ' + new Date(receivedAt).toLocaleString() : source + ' receipt time · Unknown', 'meta');
@@ -2121,6 +2132,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     put(item, 'p', owner.name + (ownerSource === 'workflow-fallback' ? ' (workflow support)' : '') +
       (observedAt ? ' · ' + new Date(observedAt).toLocaleString() : ' · No current check'), 'meta');
     if (!locations) paintReceiptTiming(item, 'Probe', observedAt, probeReceivedAt);
+    if (!locations) paintExpiredReceipts(item, expiredReceipts(path.id));
     if (detail && !['application', 'verifier'].includes(detailSource)) put(item, 'p', detail, 'meta');
     for (const consumer of workflow.consumerState ?? []) if (consumer.rule.path === path.id) paintConsumer(item, consumer);
     const paintOutcome = (parent, outcome) => {
@@ -2164,9 +2176,12 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       const list = put(item, 'ul', '', 'trust-paths');
       for (const check of locations) {
         const freshness = check.observedAt ? 'Last check ' + new Date(check.observedAt).toLocaleString() : 'Awaiting first check';
-        const expiry = check.expiresAt ? 'Freshness deadline ' + new Date(check.expiresAt).toLocaleString() : null;
+        const expired = expiredReceipts(path.id, check.vantage);
+        const expiry = check.expiresAt && !expired.some(receipt => receipt.kind === 'probe') ?
+          'Freshness deadline ' + new Date(check.expiresAt).toLocaleString() : null;
         const location = put(list, 'li', [check.vantage, healthLabels[check.status], freshness, expiry].filter(Boolean).join(' · '), 'meta');
         paintReceiptTiming(location, 'Probe', check.observedAt, check.probeReceivedAt);
+        paintExpiredReceipts(location, expired);
         paintOutcome(location, check.outcome);
         paintDecisions(location, check.decisions);
         paintEffectiveCaa(location, check.dns?.effectiveCaa);

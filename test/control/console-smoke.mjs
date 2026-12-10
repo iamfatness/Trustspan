@@ -24,6 +24,7 @@ import { inspectTrustBundle } from '../../src/trust-bundles.mjs';
 import { signTelemetry } from '../../src/trust-telemetry.mjs';
 import { signGraphSnapshot } from '../../src/trust-graph.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { verifyWorkflowCoverage } from '../../src/trust-workflow-coverage.mjs';
 import { verifyCurrentConsumerReview } from '../../src/trust-reload-review.mjs';
 import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { signWindowsFleet } from '../../src/trust-windows-fleet.mjs';
@@ -4322,6 +4323,62 @@ try {
     writeFileSync(join(process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
   }
   console.log('Chrome verified direct algorithm lookup, signed zero matches with attributed Unknown coverage, and a known hybrid match.');
+  const coverageWorkflow = 'observer-freshness-checkout';
+  const coverageEntry = { id: 'coverage-checkout-gateway', name: 'Coverage checkout gateway',
+    ci: { id: 'coverage-checkout', owner, support: { id: 'coverage-support', name: 'Coverage support' } } };
+  const coverageFrom = { id: 'entry:' + coverageWorkflow, name: 'Checkout automation' };
+  const expiryCheckoutPath = { id: hash({ from: coverageFrom.id, to: coverageEntry.id }), from: coverageFrom, to: coverageEntry,
+    sources: ['configured-entry'] };
+  const seededAt = Date.now();
+  const startedAt = seededAt - 120_000;
+  const freshnessPolicy = hash('observer freshness policy');
+  const coverageDb = new DatabaseSync(join(dir, 'test.sqlite'));
+  try {
+    coverageDb.exec('PRAGMA busy_timeout=5000');
+    const workflows = new TrustOperations(coverageDb, new Map([[selected.targetId, { ...scope, privateKey: coordinator.privateKey }]]));
+    const existing = workflows.snapshot(selected.targetId);
+    workflows.discover(selected.targetId, { ...existing, workflows: [...existing.workflows,
+      { id: coverageWorkflow, name: 'Checkout observer freshness', entry: coverageEntry, edges: [expiryCheckoutPath] }],
+      services: [...existing.services, coverageEntry] }, startedAt);
+    const currentSnapshot = workflows.snapshot(selected.targetId);
+    const enrollment = workflows.confirm(selected.targetId, coverageWorkflow, 'operator-console', {
+      snapshot: hash(currentSnapshot), requiredPaths: [expiryCheckoutPath.id], successCriterion: 'Observe checkout',
+      maxAgeSeconds: 60, vantages: { [expiryCheckoutPath.id]: [{ id: 'expired-observer', signer: evidenceKeyId(observer.publicKey) },
+        { id: 'current-observer', signer: evidenceKeyId(partnerObserver.publicKey) }] },
+    }, startedAt);
+    workflows.monitor(selected.targetId, coverageWorkflow, 'operator-console', { version: enrollment.version, policy: freshnessPolicy }, startedAt);
+    const { payload: firstProbe } = openSignedEnvelope(workflowCheck, 'workflow-check', scope.trust.evidenceKeys);
+    for (const [vantage, key, time] of [['expired-observer', observer, seededAt - 61_000], ['current-observer', partnerObserver, seededAt]]) {
+      const probe = seal({ ...firstProbe, workflow: coverageWorkflow, path: expiryCheckoutPath.id, version: enrollment.version,
+        policy: freshnessPolicy, vantage, observedAt: new Date(time).toISOString() }, key.privateKey);
+      workflows.observe(selected.targetId, coverageWorkflow, probe, time);
+    }
+  } finally {
+    coverageDb.close();
+  }
+  await openView(page, 'Trust health');
+  const freshnessCard = page.getByRole('article').filter({ has: page.getByRole('heading', { name: 'Checkout observer freshness', exact: true }) });
+  const expiredObserver = freshnessCard.getByRole('listitem').filter({ hasText: /^expired-observer/ });
+  const currentObserver = freshnessCard.getByRole('listitem').filter({ hasText: /^current-observer/ });
+  await expiredObserver.getByText(/Probe expired/).waitFor();
+  assert.match(await expiredObserver.innerText(), /Unverified/);
+  assert.match(await currentObserver.innerText(), /Healthy/);
+  assert.equal(await currentObserver.locator('time').count(), 0);
+  await freshnessCard.getByText(/^Coverage support ·/).waitFor();
+  const freshnessDownload = page.waitForEvent('download');
+  await freshnessCard.getByRole('button', { name: 'Download live workflow evidence' }).click();
+  const offlineHealth = JSON.parse(readFileSync(await (await freshnessDownload).path(), 'utf8'));
+  const offlineCoverage = verifyWorkflowCoverage(offlineHealth, scope);
+  const expired = offlineCoverage.pairs.find(pair => pair.observer === 'expired-observer');
+  assert.equal(expired.status, 'unverified');
+  assert.equal(expired.supportGroup.id, 'coverage-support');
+  assert.equal(offlineCoverage.staleEvidencePairs, 1);
+  assert.equal(await expiredObserver.locator('time').getAttribute('datetime'), expired.staleAt);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await freshnessCard.evaluate(element => element.scrollWidth <= element.clientWidth));
+  }
+  console.log('Chrome verified the expired observer, support group, and probe cutoff against downloaded signed health.');
   console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();

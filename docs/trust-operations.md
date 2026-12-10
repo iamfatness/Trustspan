@@ -1517,6 +1517,8 @@ The report contains up to 50 linked changes through the active revision. It iden
 
 ### Measure workflow coverage offline
 
+Open **Trust health** to see an expired probe, application outcome, or verifier decision with its freshness deadline beside the affected path and observer. The console uses the same coverage calculation as offline review of the signed workflow health export.
+
 Download the signed workflow-health export and the trusted verification configuration for its target. Use the same command before a pilot fault and after its recovery.
 
 ```sh

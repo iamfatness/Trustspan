@@ -26,6 +26,7 @@ import { incidentCoverageDeadline, incidentFindingCutoff, incidentPairKey } from
 import { riskDeliveryHold } from './trust-risk.mjs';
 import { reviewedWorkflowPaths } from './trust-topology.mjs';
 import { renewalNotificationKinds } from './trust-certificate-renewals.mjs';
+import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
 
 const independentNotices = ['trust-risk-recommendation', 'trust-runtime-compromise-reported', ...renewalNotificationKinds]
   .map(kind => "'" + kind + "'").join(',');
@@ -1177,6 +1178,7 @@ export class TrustOperations {
       const since = workflow.monitoringSince ?? '';
       const health = this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
       const context = { at: date(now), since, maxAgeSeconds: workflow.maxAgeSeconds };
+      const coverage = workflow.policy && measureWorkflowCoverage({ ...health, version: workflow.version, maxAgeSeconds: context.maxAgeSeconds }, context.at);
       const consumerState = workflow.consumers &&
         this.consumers.assess(workflow, scope, workflow.policy, 'live', now, since, {}, Boolean(workflow.policy),
           { includeFirstUse: Boolean(workflow.policy) }).map(({ firstUse, ...row }) => {
@@ -1189,6 +1191,7 @@ export class TrustOperations {
       return { ...workflow, unreviewedPaths: this.#unreviewedPaths(workflow, draft, graphPathReview).length,
         ...(graphPathReview && { graphPathReview }),
         health,
+        ...(coverage && { coverage }),
         ...(workflow.telemetry && { runtimeStatus: this.telemetry.summary(workflow, scope, workflow.policy, 'live', now, workflow.monitoringSince) }),
         ...(consumerState && { consumerState }),
         incident: parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?')
