@@ -62,6 +62,7 @@ const signer = key();
 const receiver = key();
 const receiptSigner = evidenceKeyId(receiver.publicKey);
 const adapter = key();
+const adapterReviewer = process.env.TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE ? key() : null;
 const transitionObserver = process.env.TRUSTSPAN_TRANSITION_EVIDENCE ? key() : null;
 const federationVerifier = process.env.TRUSTSPAN_FEDERATION_EVIDENCE ? key() : null;
 const federationTelemetry = federationVerifier && key();
@@ -78,6 +79,7 @@ write('application-signing.key', application.privateKey);
 write('receiver-signing.key', receiver.privateKey);
 write('receiver-verification.pem', receiver.publicKey);
 write('graph-adapter-signing.key', adapter.privateKey);
+if (adapterReviewer) write('graph-adapter-reviewer.key', adapterReviewer.privateKey);
 if (webhookVerifier) {
   write('webhook-verifier.key', webhookVerifier.privateKey);
   write('webhook-telemetry.key', webhookTelemetry.privateKey);
@@ -113,7 +115,7 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
         ...(transitionObserver ? [transitionObserver.publicKey] : []), ...(federationVerifier ? [federationVerifier.publicKey, federationTelemetry.publicKey] : []),
         ...(webhookVerifier ? [webhookVerifier.publicKey, webhookTelemetry.publicKey] : []),
         ...manualPinKeys.map(pair => pair.publicKey), receiver.publicKey],
-      approvalKeys: [signer.publicKey] }, mode: 'report', coordinatorKey: coordinator.publicKey,
+      approvalKeys: [signer.publicKey, ...(adapterReviewer ? [adapterReviewer.publicKey] : [])] }, mode: 'report', coordinatorKey: coordinator.publicKey,
     deploymentBinding: null } }] };
 write('baseline-config.json', JSON.stringify(config));
 write('config.json', JSON.stringify({ ...config, oidc: { ...config.oidc, jwksCacheSeconds: 5 } }));

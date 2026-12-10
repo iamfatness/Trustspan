@@ -60,12 +60,12 @@ function sign(observedAt, evidence = snapshot) {
 function submit(envelope, role = 'collector') {
   const file = join(state, 'graph-adapter-envelope.json');
   writeFileSync(file, envelope);
-  const { receipt } = JSON.parse(execFileSync('python3', [adapter, 'submit', file,
+  const response = JSON.parse(execFileSync('python3', [adapter, 'submit', file,
     '--origin', new URL(origin).origin, '--target', target, '--token-env', 'TRUSTSPAN_GRAPH_ADAPTER_TOKEN',
     '--ca', join(state, 'ca.pem')], {
     encoding: 'utf8', env: { ...process.env, TRUSTSPAN_GRAPH_ADAPTER_TOKEN: tokens[role] },
   }));
-  return { submission: JSON.parse(envelope), receipt };
+  return response;
 }
 
 async function capture() {
@@ -95,8 +95,16 @@ const older = submit(original);
 const impact = await capture();
 drill('recover');
 const incident = JSON.parse(read('workflow-recovered.json'));
-const lifecycle = { schemaVersion: 2, kind: 'graph-source-lifecycle', baseline, expired, incident,
-  qualification: { schemaVersion: 1, kind: 'graph-source-qualification', evidenceClass: 'owned-staging', applied, duplicate, older, impact } };
+const captures = { baseline, expired, restored: impact, 'applied-submission': JSON.parse(refresh), 'applied-response': applied,
+  'duplicate-response': duplicate, 'older-submission': JSON.parse(original), 'older-response': older, incident };
+const captureFile = (name, document) => {
+  const file = join(state, 'adapter-' + name + '.json');
+  writeFileSync(file, JSON.stringify(document) + '\n');
+  return file;
+};
+const lifecycle = JSON.parse(execFileSync(process.execPath, ['src/trust-graph-source-review.mjs', '--assemble-lifecycle',
+  captureFile('verification', verification), 'owned-staging', ...Object.entries(captures).map(([name, document]) => captureFile(name, document))],
+{ encoding: 'utf8' }));
 const review = verifyGraphSourceLifecycle(lifecycle, scope);
 assert.equal(review.qualification.coordinatorBuild?.sourceRevision, process.env.GITHUB_SHA);
 assert.equal(review.qualification.query.subject.ref, queue.ref);
@@ -160,4 +168,14 @@ for (const [name, document] of Object.entries({ verification, lifecycle, 'after-
   writeFileSync(file, JSON.stringify(document) + '\n');
   chmodSync(file, 0o644);
 }
-console.log('Verified the Python adapter, signed source expiry, scope removal, and checkout recovery on the installed coordinator.');
+const implementationFile = join(output, 'graph-source-adapter.py');
+const findingsFile = join(output, 'findings.txt');
+const reviewFile = join(output, 'adapter-review.json');
+writeFileSync(implementationFile, readFileSync(adapter));
+writeFileSync(findingsFile, 'The signed checkout stayed open across graph source expiry and refresh. A signed checkout outcome verified the same operation after refresh.\n');
+const endorsement = execFileSync(process.execPath, ['src/trust-graph-source-review.mjs', '--approve-adapter-review',
+  join(output, 'verification.json'), join(output, 'lifecycle.json'), 'owned-staging-reviewers',
+  implementationFile, findingsFile, join(state, 'graph-adapter-reviewer.key')], { encoding: 'utf8' });
+writeFileSync(reviewFile, endorsement);
+for (const file of [implementationFile, findingsFile, reviewFile]) chmodSync(file, 0o644);
+console.log('Verified the Python adapter, signed source expiry, scope removal, checkout recovery, and separate reviewer signature on the installed coordinator.');

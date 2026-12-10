@@ -687,8 +687,9 @@ const adapterOrder = trust.confirm(target, adapterWorkflow, 'operator', { snapsh
   requiredPaths: [adapterPath.id], successCriterion: 'Record the checkout order', maxAgeSeconds: 180,
   outcomes: { [adapterPath.id]: { ...assertion, signer: evidenceKeyId(inventory.publicKey) } } }, adapterStart);
 trust.monitor(target, adapterWorkflow, 'operator', { version: adapterOrder.version, policy }, adapterStart);
-const adapterSource = graph.configure(target, adapterWorkflow, 'operator', { version: adapterOrder.version, revision: null,
-  sources: [rules[0]], declared: [] }, adapterStart).sources[0];
+const adapterConfig = graph.configure(target, adapterWorkflow, 'operator', { version: adapterOrder.version, revision: null,
+  sources: [rules[0]], declared: [] }, adapterStart);
+const [adapterSource] = adapterConfig.sources;
 const bypassQueue = endpoint('queue', 'unrelated-orders', 'Unrelated order queue');
 const adapterSnapshot = offset => signGraphSnapshot({
   ...sourceEvent('mesh-east', [edge(gateway, queue, 'publishes-to'), edge(adapterOrigin, bypassQueue, 'publishes-to')], 1),
@@ -724,6 +725,11 @@ const currentIncident = verifyTrustExport(trust.healthReport(target, adapterWork
 assert.ok(currentIncident.open);
 const incidentExpired = adapterQuery(60_002);
 const detachedExpired = adapterQuery(60_002, bypassQueue.ref);
+const declaredShortcut = graph.configure(target, adapterWorkflow, 'operator', { version: adapterOrder.version,
+  revision: adapterConfig.revision, sources: [rules[0]], declared: [edge(adapterOrigin, queue, 'publishes-to')] }, adapterStart + 60_002);
+const shortcutExpired = adapterQuery(60_002);
+graph.configure(target, adapterWorkflow, 'operator', { version: adapterOrder.version,
+  revision: declaredShortcut.revision, sources: [rules[0]], declared: [] }, adapterStart + 60_002);
 const refreshedAdapter = adapterSnapshot(60_003);
 const appliedAdapter = graph.observe(target, adapterWorkflow, refreshedAdapter, adapterStart + 60_003);
 const duplicateAdapter = graph.observe(target, adapterWorkflow, refreshedAdapter, adapterStart + 60_004);
@@ -740,6 +746,34 @@ const adapterIncidentLifecycle = { schemaVersion: 2, kind: 'graph-source-lifecyc
     duplicate: { receipt: duplicateAdapter.receipt, submission: refreshedAdapter },
     older: { receipt: olderAdapter.receipt, submission: originalAdapter }, impact: incidentRestored } };
 const reviewedIncidentLifecycle = verifyGraphSourceLifecycle(adapterIncidentLifecycle, scope);
+assert.throws(() => verifyGraphSourceLifecycle({ schemaVersion: 1, kind: 'graph-source-lifecycle', baseline: incidentBaseline,
+  expired: shortcutExpired, qualification: adapterIncidentLifecycle.qualification }, scope),
+  /Follow the qualified source relationship through expiry and restoration/);
+const handoffDirectory = mkdtempSync(join(tmpdir(), 'trustspan-adapter-handoff-'));
+try {
+  const inputs = { verification, baseline: incidentBaseline, expired: incidentExpired, restored: incidentRestored,
+    'applied-submission': refreshedAdapter, 'applied-response': appliedAdapter, 'duplicate-response': duplicateAdapter,
+    'older-submission': originalAdapter, 'older-response': olderAdapter, incident };
+  for (const [name, value] of Object.entries(inputs)) {
+    writeFileSync(join(handoffDirectory, name + '.json'), JSON.stringify(value));
+  }
+  const reviewCli = fileURLToPath(new URL('../src/trust-graph-source-review.mjs', import.meta.url));
+  const capture = () => execFileSync(process.execPath, [reviewCli, '--assemble-lifecycle', 'verification.json', 'fixture',
+    ...Object.keys(inputs).slice(1).map(name => name + '.json')], { cwd: handoffDirectory, encoding: 'utf8', stdio: 'pipe' });
+  assert.deepEqual(JSON.parse(capture()), adapterIncidentLifecycle);
+  for (const [name, value, expected] of [
+    ['incident', pendingIncident, /complete signed incident with verified opening and recovery/],
+    ['duplicate-response', olderAdapter, /differs from its signed ingestion receipt/],
+    ['expired', shortcutExpired, /Follow the qualified source relationship through expiry and restoration/],
+  ]) {
+    const pathname = join(handoffDirectory, name + '.json');
+    writeFileSync(pathname, JSON.stringify(value));
+    assert.throws(capture, error => error.status === 2 && error.stdout === '' && expected.test(error.stderr));
+    writeFileSync(pathname, JSON.stringify(inputs[name]));
+  }
+} finally {
+  rmSync(handoffDirectory, { recursive: true, force: true });
+}
 assert.deepEqual(reviewedIncidentLifecycle.recovery.query.matches[0].checkpoints.map(checkpoint => checkpoint.confidence),
   ['confirmed', 'unknown', 'potential']);
 const adapterRecovered = verifyTrustExport(adapterQuery(60_011), 'trust-graph-impact', scope);
