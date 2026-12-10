@@ -3524,6 +3524,8 @@ try {
   assert.equal(recoveredDespiteDrift.recoveryCertificate.certificateSha256, alternateProbe.identitySha256);
   assert.throws(() => verifyPilotReviewBundle(driftBundle, verifying), /CBOM certificate differs from the signed recovery probe/);
   const certificateReceiptRequirements = { requireRecoveryCertificateContinuity: true, sourceCommit: expectedRevision ?? null };
+  assert.throws(() => verifyPilotReview(impactEnrollment, { ...driftCheckpoint, authorization, preflights: pilotPreflights },
+    verifying, Date.now(), certificateReceiptRequirements), /needs scoped CBOM and reverse impact evidence/);
   const legacyDriftBundle = { ...driftBundle, enrollment: bundle.enrollment };
   assert.equal(verifyPilotReviewBundle(bundle, verifying).certificateImpact.recoveryCertificateVerified, undefined);
   assert.equal(verifyPilotReviewBundle(legacyDriftBundle, verifying).certificateImpact.recoveryCertificateVerified, undefined);

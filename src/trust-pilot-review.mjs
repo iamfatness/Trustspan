@@ -932,6 +932,8 @@ export function verifyPilotReview(plan, {
   cbomEvidence, cbomImports, consumerImpact, incidentWindow, baselineIncidentWindow, baselineRouting, baselineWebhookRuntime,
   pendingWebhookRuntime, recoveredWebhookRuntime,
 }, scope, now = Date.now(), { requireRecoveryCertificateContinuity: reviewerRequiresRecoveryCertificate = false } = {}) {
+  if (reviewerRequiresRecoveryCertificate) assert.ok(cbomEvidence && consumerImpact,
+    'An independent recovery certificate requirement needs scoped CBOM and reverse impact evidence');
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
   if (!approval) validateEnrollment(enrollment, scope);
