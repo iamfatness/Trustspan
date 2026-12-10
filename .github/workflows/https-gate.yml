@@ -28,6 +28,9 @@ jobs:
           go test -race -v ./...
           bash cloudflare-staging-test.sh
   cloudflare-staging:
+    concurrency:
+      group: trustspan-https-quick-tunnel
+      queue: max
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     defaults:
