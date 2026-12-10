@@ -1005,7 +1005,7 @@ The collector config contains `binding`, `signingKeyFile`, and absolute `socketP
 node src/trust-consumer-collector.mjs process-consumer.json
 ~~~
 
-For an offline reload review, capture signed consumer state after delivery while the previous digest is still loaded. Export workflow impact for that digest at the same checkpoint. After the replacement is loaded and successfully exercised, capture the consumer state and impact again. Use **Certificate** for a certificate pin and **Consumer digest** for other stores.
+For an offline reload review, capture signed consumer state after delivery while the previous digest is still loaded. Export workflow impact for that digest at the same checkpoint. After the replacement is loaded and successfully exercised, capture the consumer state and impact again. Offline review compares each impact export with the signed consumer checkpoint at its cutoff. An unresolved consumer must appear in `remainingGaps` with its path, observer, and recorded support group. When workflow health and impact share a cutoff, the verifier checks the recorded group against the signed path owner. Use **Certificate** for a certificate pin and **Consumer digest** for other stores.
 
 Create `reload-plan.json` with the pinned workflow revision, policy, consumer ID and the two digests.
 

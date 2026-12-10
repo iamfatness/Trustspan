@@ -6,6 +6,7 @@ import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import {
   consumerAssociation, consumerOutcome, consumerStageIntervals, currentConsumerStage, hasComparableConsumerRuntime, reviewCurrentConsumer,
+  unknownConsumerImpact,
 } from './trust-consumers.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
@@ -119,14 +120,25 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
     }
     const context = { ...checkpoint, at: impact.at };
     const matches = row?.matches ?? [];
+    const gaps = impact.gaps.filter(gap => gap.workflow === plan.workflow);
+    const consumerGaps = new Map(gaps.filter(gap => gap.consumer).map(gap => [gap.consumer.id, gap]));
     for (const state of checkpoint.consumers) {
       const expected = consumerAssociation(state, plan.previousDigest, context, kind);
       const { rule } = state;
       const match = matches.find(value => value.path.id === rule.path && (value.vantage ?? null) === rule.vantage);
       const association = match?.consumerAssociations?.find(value => value.id === rule.id);
       assert.deepEqual(association ?? null, expected, 'Impact associations disagree with the signed consumer checkpoint');
+      const expectedGap = unknownConsumerImpact(state, context, impact.subject);
+      const gap = consumerGaps.get(rule.id);
+      if (expectedGap) {
+        assert.ok(gap, 'Impact omitted Unknown coverage for the signed consumer ' + rule.id);
+        assert.equal(gap.version, plan.version, 'Unknown consumer coverage belongs to another workflow revision');
+        assert.equal(gap.path.id, rule.path, 'Unknown consumer coverage belongs to another path');
+        assert.equal(gap.vantage ?? null, rule.vantage, 'Unknown consumer coverage belongs to another observer');
+        consumerGaps.delete(rule.id);
+      }
     }
-    const gaps = impact.gaps.filter(gap => gap.workflow === plan.workflow);
+    assert.equal(consumerGaps.size, 0, 'Impact reports Unknown coverage outside the signed consumer checkpoint');
     return { at: impact.at, revision: impact.revision, coordinatorBuild: impact.coordinatorBuild, gaps, matches };
   }
   const oldImpact = verifyImpact(evidence.beforeImpact, before);
@@ -165,9 +177,17 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
   }
   const afterById = new Map(after.consumers.map(row => [row.rule.id, row]));
   const location = (path, observer) => JSON.stringify([path, observer ?? null]);
-  const supportGroups = new Map([...oldImpact.matches, ...newImpact.matches].map(match =>
-    [location(match.path.id, match.vantage), match.owner?.id ?? null]));
+  const supportGroups = new Map([oldImpact, newImpact].flatMap(({ matches, gaps }) => [
+    ...matches.map(match => [location(match.path.id, match.vantage), match.owner?.id ?? null]),
+    ...gaps.filter(gap => gap.consumer).map(gap => [location(gap.path.id, gap.vantage), gap.supportGroup]),
+  ]));
   const healthOwners = new Map(health?.paths.map(({ path, owner }) => [path.id, owner?.id ?? null]) ?? []);
+  if (health?.at === newImpact.at) {
+    for (const { consumer, path, supportGroup } of newImpact.gaps) {
+      const healthOwner = healthOwners.get(path.id);
+      if (consumer && healthOwner) assert.equal(supportGroup, healthOwner, 'Unknown consumer coverage has a different support group from signed workflow health');
+    }
+  }
   const consumerProgress = before.consumers.flatMap(row => {
     const { id, path, vantage, store, refresh } = row.rule;
     const currentRow = afterById.get(id);
@@ -210,7 +230,9 @@ export function verifyReloadReview(plan, evidence, scope, now = Date.now()) {
       path: path.id, observer: vantage ?? null, supportGroup: owner?.id ?? null, confidence,
       consumers: consumerAssociations.map(({ id, load, use }) => ({ id, load, use })),
     })),
-    remainingGaps: newImpact.gaps.map(({ path, vantage, reason }) => ({ path: path.id, observer: vantage ?? null, reason })),
+    remainingGaps: newImpact.gaps.map(({ path, vantage, reason, consumer, supportGroup }) => ({
+      path: path.id, observer: vantage ?? null, reason, ...(consumer && { consumer, supportGroup }),
+    })),
     evidenceSha256: Object.fromEntries(Object.entries(evidence).map(([name, document]) => [name, hash(document)])) };
 }
 

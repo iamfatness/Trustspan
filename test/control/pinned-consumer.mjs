@@ -297,6 +297,7 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   assert.equal(verifyReloadReview(plan, { ...pending, workflowHealth: unknownReceipt }, scope).consumerReadiness, 'held');
 
   let unknownOnlyImpact;
+  let impactWithoutUnknownCoverage;
   let graphImpact;
   if (unknownPredecessor) {
     const unresolved = states[2].consumerProgress.find(row => row.id === 'external-pin');
@@ -314,6 +315,21 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
     assert.throws(() => verifyTrustExport(seal(mislabeled, scope.privateKey), 'trust-impact', scope), /disagrees with signed stage receipts/);
     const omitted = { ...impact, gaps: impact.gaps.filter(gap => !gap.consumer) };
     assert.throws(() => verifyTrustExport(seal(omitted, scope.privateKey), 'trust-impact', scope), /Missing unknown consumer scope/);
+    delete omitted.consumerCoverage;
+    impactWithoutUnknownCoverage = seal(omitted, scope.privateKey);
+    assert.equal(verifyTrustExport(impactWithoutUnknownCoverage, 'trust-impact', scope).unknownConsumerCoverage, undefined);
+    assert.throws(() => verifyReloadReview(plan, { ...pending, afterImpact: impactWithoutUnknownCoverage }, scope),
+      /Impact omitted Unknown coverage for the signed consumer external-pin/);
+    assert.deepEqual(states[1].remainingGaps.find(gap => gap.consumer?.id === 'external-pin'),
+      { path: externalPath, observer: null, reason: external[0].reason, consumer: external[0].consumer, supportGroup: 'external' });
+    const wrongOwnerImpact = structuredClone(impact);
+    const wrongOwnerGap = wrongOwnerImpact.gaps.find(gap => gap.consumer?.id === 'external-pin');
+    wrongOwnerGap.supportGroup = 'different-team';
+    wrongOwnerGap.reason = 'Consumer external-pin has unknown trust material · Support group different-team';
+    const wrongOwnerEvidence = seal(wrongOwnerImpact, scope.privateKey);
+    assert.equal(verifyTrustExport(wrongOwnerEvidence, 'trust-impact', scope).unknownConsumerCoverage, 1);
+    assert.throws(() => verifyReloadReview(plan, { ...pending, afterImpact: wrongOwnerEvidence }, scope),
+      /Unknown consumer coverage has a different support group from signed workflow health/);
     const inventoryCertificate = hash('certificate without an enrolled consumer');
     const inventory = { map: () => ({ ...topology.map(), certificates: [{ sha256: inventoryCertificate }] }) };
     unknownOnlyImpact = impactReport(trust, inventory, target, { ...subject, id: inventoryCertificate }, clock).evidence;
@@ -377,7 +393,7 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   }
   savePacket('pinned-consumer-cohort-reload', { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth,
     unknownReceipt, receiptRecovery, lateUse,
-    ...(unknownPredecessor && { unknownConsumer: 'external-pin', unknownOnlyImpact, graphImpact }) });
+    ...(unknownPredecessor && { unknownConsumer: 'external-pin', unknownOnlyImpact, impactWithoutUnknownCoverage, graphImpact }) });
   console.log(unknownPredecessor ? 'Held with Unknown exposure for an enrolled consumer after its peers verified replacement.' :
     'Verified signed checkout outcomes for both replacement consumers and held on another order.');
 }
