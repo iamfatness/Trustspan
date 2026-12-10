@@ -26,13 +26,16 @@ function verify(packet, revision, flags) {
   const hasLookups = Object.hasOwn(packet, 'federationLookups');
   const hasAlgorithms = Object.hasOwn(packet, 'tokenAlgorithmLookups');
   const hasCoordinatorCache = Object.hasOwn(packet, 'coordinatorCacheReports');
+  const hasCredentialLookup = Object.hasOwn(packet, 'federatedCredentialLookup');
+  if (flags.includes('--require-federated-credential-lookup')) assert.ok(hasCredentialLookup, 'Missing installed federated signing key lookups');
   if (flags.includes('--require-coordinator-cache')) assert.ok(hasCoordinatorCache, 'Missing installed coordinator cache reports');
   if (flags.includes('--require-gateway-telemetry')) assert.ok(hasTelemetry, 'Missing owned-staging gateway telemetry');
   if (flags.includes('--require-federation-lookup')) assert.ok(hasLookups, 'Missing owned-staging federation lookups');
   if (flags.includes('--require-token-algorithm-lookup')) assert.ok(hasAlgorithms, 'Missing owned-staging token algorithm lookups');
   requireShape(packet, ['verification', 'session', 'baseline', 'stale', 'pending', 'acknowledged', 'recovered', 'staleCache', 'refreshedCache',
     ...(hasTelemetry ? ['runtimeTelemetry'] : []), ...(hasLookups ? ['federationLookups'] : []),
-    ...(hasAlgorithms ? ['tokenAlgorithmLookups'] : []), ...(hasCoordinatorCache ? ['coordinatorCacheReports'] : [])]);
+    ...(hasAlgorithms ? ['tokenAlgorithmLookups'] : []), ...(hasCoordinatorCache ? ['coordinatorCacheReports'] : []),
+    ...(hasCredentialLookup ? ['federatedCredentialLookup'] : [])]);
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const signed = (document, kind) => openSignedEnvelope(document, kind, [scope.coordinator]).payload;
@@ -104,6 +107,24 @@ function verify(packet, revision, flags) {
   assert.ok(incident.events.every(event => event.findings.every(item => item.path !== control)));
   const cachedBefore = verifyFederatedCache(packet.staleCache, packet.stale, scope);
   const cachedAfter = verifyFederatedCache(packet.refreshedCache, packet.pending, scope);
+  if (hasCredentialLookup) {
+    const lookup = name => verifyTrustExport(packet.federatedCredentialLookup[name], 'trust-target-graph-impact', scope);
+    const bound = report => report.federatedCredentials.find(item => item.workflow === workflowId).bindings
+      .find(item => item.path === affected);
+    const before = lookup('cachedPredecessor');
+    const cleared = lookup('removedPredecessor');
+    assert.equal(before.subject.ref, path(baseline, affected).decisions[0].decision.credentialSha256);
+    assert.equal(before.affectedWorkflows, 1);
+    assert.deepEqual([bound(before).cache, bound(before).accepted, bound(before).declaredRetired], ['present', 'unknown', false]);
+    assert.equal(cleared.subject.ref, before.subject.ref);
+    assert.equal(cleared.matched, 0);
+    assert.deepEqual(cleared.coverageWorkflows, []);
+    assert.deepEqual([bound(cleared).cache, bound(cleared).accepted], ['absent', 'different-key']);
+    const pendingKey = bound(lookup('awaitingAcknowledgment'));
+    assert.deepEqual([pendingKey.cache, pendingKey.accepted, pendingKey.businessOutcome], ['present', 'matched', 'missing']);
+    const retiredKey = bound(lookup('rejectedRetirement'));
+    assert.deepEqual([retiredKey.cache, retiredKey.retirement, retiredKey.businessOutcome], ['present', 'rejected', 'passed']);
+  }
   if (hasCoordinatorCache) {
     const reports = ['stale', 'pending', 'recovered'].map(name => {
       const report = verifyTrustExport(packet.coordinatorCacheReports[name], 'trust-federated-cache-report', scope);
@@ -274,7 +295,8 @@ function verify(packet, revision, flags) {
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow: workflowId, incident: incident.id,
     staleVerifierVerified: true, pendingOutcomeVerified: true, retiredCredentialRejected: true, recoveryVerified: true,
     ...(hasTelemetry && { gatewayTelemetryVerified: true }), ...(hasLookups && { federationLookupVerified: true }),
-    ...(hasAlgorithms && { tokenAlgorithmLookupVerified: true }), ...(hasCoordinatorCache && { coordinatorCacheReportsVerified: 3 }) };
+    ...(hasAlgorithms && { tokenAlgorithmLookupVerified: true }), ...(hasCoordinatorCache && { coordinatorCacheReportsVerified: 3 }),
+    ...(hasCredentialLookup && { federatedCredentialLookupVerified: true }) };
 }
 
 async function capture(state) {
@@ -431,6 +453,7 @@ async function capture(state) {
     assert.equal(jwksReads, 1, 'The stale gateway cache must have served the failed decision');
     const stale = await health();
     const staleCoordinatorCache = await cacheReport();
+    const cachedPredecessor = await lookup('federatedCredentialSha256', active.id);
     const staleRuntime = await runtimeReport();
     const staleLookups = await federationLookups();
     const staleAlgorithms = await tokenAlgorithmLookups();
@@ -446,6 +469,8 @@ async function capture(state) {
     const replacement = await attempt('affected', successor, 202, { lifetime: 20 });
     const pending = await health();
     const pendingCoordinatorCache = await cacheReport();
+    const removedPredecessor = await lookup('federatedCredentialSha256', active.id);
+    const awaitingAcknowledgment = await lookup('federatedCredentialSha256', successor.id);
     const pendingLookups = await federationLookups();
     const pendingAlgorithms = await tokenAlgorithmLookups();
     await acknowledge('affected', replacement, true);
@@ -457,6 +482,8 @@ async function capture(state) {
     return { verification, session, baseline, stale, pending, acknowledged, recovered, staleCache, refreshedCache,
       runtimeTelemetry: { baseline: baselineRuntime, stale: staleRuntime, recovered: recoveredRuntime },
       coordinatorCacheReports: { stale: staleCoordinatorCache, pending: pendingCoordinatorCache, recovered: await cacheReport() },
+      federatedCredentialLookup: { cachedPredecessor, removedPredecessor, awaitingAcknowledgment,
+        rejectedRetirement: await lookup('federatedCredentialSha256', retired.id) },
       federationLookups: { stale: staleLookups, pending: pendingLookups, recovered: await federationLookups(), absentIssuer },
       tokenAlgorithmLookups: { stale: staleAlgorithms, pending: pendingAlgorithms, recovered: await tokenAlgorithmLookups() } };
   } finally {
@@ -467,6 +494,6 @@ async function capture(state) {
 
 const [mode, input, revision, ...flags] = process.argv.slice(2);
 assert.ok(input && (mode === 'capture' && !flags.length || mode === 'verify' &&
-  flags.every(flag => ['--require-gateway-telemetry', '--require-federation-lookup', '--require-token-algorithm-lookup', '--require-coordinator-cache'].includes(flag))));
+  flags.every(flag => ['--require-gateway-telemetry', '--require-federation-lookup', '--require-token-algorithm-lookup', '--require-coordinator-cache', '--require-federated-credential-lookup'].includes(flag))));
 assert.match(revision, gitCommit);
 console.log(JSON.stringify(mode === 'capture' ? await capture(input) : verify(readJSON(input), revision, flags)));

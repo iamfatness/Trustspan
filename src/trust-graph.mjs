@@ -13,6 +13,7 @@ import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation, validateSshObservation } from './trust-ssh.mjs';
 import { validateTelemetryRules, verifyPeerAssociation } from './trust-telemetry.mjs';
 import { verifyWorkflowCoverage } from './trust-workflow-coverage.mjs';
+import { federatedCacheReportKind, verifyFederatedCacheReport } from './trust-federated-cache.mjs';
 import { currentDiscoveryCoverage, discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
 import { reviewedWorkflowPaths } from './trust-topology.mjs';
 import { validateCurrentOwnership } from './trust-discovery.mjs';
@@ -366,8 +367,10 @@ const serverKeyPurpose = 'tls-server-key';
 const tokenSignaturePurpose = 'token-signature';
 const issuerPurpose = 'federated-issuer';
 const audiencePurpose = 'federated-audience';
+const federatedCredentialPurpose = 'federated-credential';
 const coverageProtocols = { [sshKeyExchangePurpose]: 'ssh', [tokenSignaturePurpose]: tokenSignaturePurpose,
   [issuerPurpose]: issuerPurpose, [audiencePurpose]: audiencePurpose, [serverKeyPurpose]: serverKeyPurpose,
+  [federatedCredentialPurpose]: federatedCredentialPurpose,
   'delegated-actor': 'delegated-identity', 'delegated-principal': 'delegated-identity' };
 const delegatedRoles = {
   'delegated-actor': { field: 'actorSha256', relation: 'authenticates-with' },
@@ -427,6 +430,71 @@ function federatedCoverageGaps(graph, subject, scope) {
     return [{ ...row, reason: source?.status === 'observed' ? 'The signed verifier decision did not identify the ' + material :
       'No current accepted ' + observation + ' observation' }];
   });
+}
+
+function graphFederatedCache(graph, scope, coordinatorBuild) {
+  const lookup = graph.federatedCredentialLookup;
+  requireShape(lookup, ['fingerprint', 'reportSha256']);
+  assert.match(lookup.fingerprint, sha256);
+  const enrollments = graph.federatedEnrollments ?? {};
+  if (!graph.policy || !Object.keys(enrollments).length) {
+    assert.equal(lookup.reportSha256, null, 'Cache evidence requires an active federated workflow');
+    return null;
+  }
+  const evidence = graph.documents?.[lookup.reportSha256];
+  assert.ok(evidence && hash(evidence) === lookup.reportSha256, 'The signed verifier cache report is missing or mismatched');
+  const { payload } = openSignedEnvelope(evidence, federatedCacheReportKind, [scope.coordinator]);
+  const report = verifyFederatedCacheReport(payload, scope, Date.parse(graph.at));
+  assert.deepEqual([report.targetSha256, report.workflow, report.version, report.policy, report.at, report.monitoringSince],
+    [graph.targetSha256, graph.workflow, graph.version, graph.policy, graph.at, graph.monitoringSince],
+    'Verifier cache report differs from the graph checkpoint');
+  if (coordinatorBuild) assert.deepEqual(report.coordinatorBuild, coordinatorBuild, 'Verifier cache report belongs to another build');
+  const { payload: health } = openSignedEnvelope(payload.health, 'workflow-health', [scope.coordinator]);
+  const rules = Object.fromEntries(Object.entries(health.requiredDecisions).filter(([, rule]) => rule.profile === 'federated-session'));
+  assert.deepEqual(rules, Object.fromEntries(Object.entries(enrollments).map(([path, enrollment]) => [path, enrollment.rule])),
+    'Verifier cache report differs from the graph enrollment');
+  const ids = rows => rows.map(({ path, observer }) => hash({ path, observer })).sort();
+  assert.deepEqual(ids(report.sources), ids(Object.entries(enrollments).flatMap(([path, enrollment]) =>
+    (enrollment.locations?.map(location => location.id) ?? [null]).map(observer => ({ path, observer })))),
+    'Verifier cache report differs from the enrolled graph observers');
+  const decisions = new Map(health.paths.filter(item => Object.hasOwn(enrollments, item.path.id))
+    .flatMap(item => pathChecks(item).map(check => [hash({ path: item.path.id, vantage: check.vantage ?? null }),
+      check.decisions?.find(record => record.purpose === 'operation')?.evidence ?? null])));
+  for (const { path, vantage, source } of federatedObservations(graph, scope, enrollments)) {
+    const evidence = decisions.get(hash({ path, vantage }));
+    if (source || !graph.truncated) assert.equal(source?.reference ?? null, evidence ? hash(evidence) : null,
+      'Graph verifier decision differs from the signed cache report checkpoint');
+  }
+  return report;
+}
+
+function federatedCacheSource(row, reference) {
+  return { name: row.source, kind: 'federated-cache', status: 'observed', at: row.observedAt, path: row.path,
+    vantage: row.observer, receivedAt: row.receivedAt, reference };
+}
+
+function federatedCredentialCoverage(graph, subject, scope, suppliedCache) {
+  const report = suppliedCache === undefined ? graphFederatedCache(graph, scope) : suppliedCache;
+  const watchers = new Map((report?.sources ?? []).map(row => [hash({ path: row.path, vantage: row.observer }), row]));
+  const retirement = new Map(credentialRetirementChecks(graph, { direction: 'consumers' }, subject)
+    .map(row => [hash({ path: row.path, vantage: row.vantage }), row]));
+  const bindings = federatedObservations(graph, scope, graph.federatedEnrollments).map(({ rule, source, receipt, ...row }) => {
+    const key = hash({ path: row.path, vantage: row.vantage });
+    const observed = watchers.get(key);
+    const cache = observed?.credentials == null ? 'unknown' : observed.credentials.includes(subject.ref) ? 'present' : 'absent';
+    const currentDecision = source?.status === 'observed' && receipt?.result === 'accepted';
+    const accepted = !currentDecision ? 'unknown' : receipt.credentialSha256 === subject.ref ? 'matched' : 'different-key';
+    return { ...row, cache, cacheEvidenceSha256: observed?.evidenceSha256 ?? null, cacheObservedAt: observed?.observedAt ?? null,
+      cacheReceivedAt: observed?.receivedAt ?? null, accepted, decisionOperationSha256: currentDecision ? receipt.operationSha256 : null,
+      retirement: retirement.get(key)?.status ?? null, businessOutcome: observed?.businessOutcome ?? null,
+      declaredRetired: rule.retiredCredentialSha256 === subject.ref };
+  });
+  const gaps = bindings.flatMap(row => {
+    if (row.cache !== 'unknown' && row.accepted !== 'unknown') return [];
+    const reason = row.cache === 'unknown' ? 'No current signed verifier cache observation' : 'No current accepted verifier decision';
+    return [{ ...row, reason }];
+  });
+  return { bindings, gaps };
 }
 
 function federationBindings(graph, input, subject, scope) {
@@ -687,6 +755,7 @@ function targetCoverageGaps(graph, subject, scope) {
   if (!subject) return [];
   if (subject.kind === 'policy') return policyLookupEvidence(graph, scope).gaps;
   if (subject.kind === 'consumer-digest') return consumerMaterialGaps(graph, graphConsumerReport(graph, scope));
+  if (subject.purpose === federatedCredentialPurpose) return federatedCredentialCoverage(graph, subject, scope).gaps;
   if (Object.hasOwn(delegatedRoles, subject.purpose)) return delegatedCoverageGaps(graph, subject, scope);
   if (federationScopes[subject.purpose] || subject.purpose === tokenSignaturePurpose) return federatedCoverageGaps(graph, subject, scope);
   const consumerGaps = subject.consumer ? graphConsumerGaps(graph, subject.consumer, graphConsumerReport(graph, scope)) : [];
@@ -759,6 +828,7 @@ const fingerprintSubjects = {
   consumerDigestSha256: { kind: 'consumer-digest', name: 'Consumer trust material', purpose: 'consumer-material' },
   issuerSha256: { kind: 'issuer', name: 'Federated issuer', purpose: issuerPurpose },
   audienceSha256: { kind: 'audience', name: 'Token audience', purpose: audiencePurpose },
+  federatedCredentialSha256: { kind: 'credential', name: 'Federated signing key', purpose: federatedCredentialPurpose },
   actorSha256: { kind: 'workload', name: 'Delegated agent', purpose: 'delegated-actor' },
   principalSha256: { kind: 'service-account', name: 'Represented principal', purpose: 'delegated-principal' },
 };
@@ -832,7 +902,20 @@ function matchingConsumerMaterials(graph, digest) {
   return graph.edges.filter(edge => consumerMaterialEdge(edge, nodes, digest)).map(edge => edge.to);
 }
 
+function federatedCredentialSources(edge, graph, subject) {
+  if (edge.to !== subject.id) return [];
+  return edge.sources.filter(source => {
+    if (source.kind === 'federated-cache') return true;
+    if (source.kind === 'verifier') return source.rule?.profile === 'federated-session' && source.status === 'observed';
+    if (source.kind === 'credential-retirement-enrollment' || source.kind === 'retired-credential-check') {
+      return graph.retirementEnrollments?.[source.path]?.rule.profile === 'federated-session';
+    }
+    return false;
+  });
+}
+
 function exactTargetMatch(graph, subject) {
+  if (subject.purpose === federatedCredentialPurpose) return graph.edges.some(edge => federatedCredentialSources(edge, graph, subject).length);
   if (subject.kind === 'consumer-digest') return matchingConsumerMaterials(graph, subject.ref).length > 0;
   if (subject.kind === 'policy') return graph.policy === subject.ref;
   if (Object.hasOwn(delegatedRoles, subject.purpose)) return graph.edges.some(edge => delegatedIdentityEdge(edge, subject));
@@ -856,7 +939,8 @@ function targetWorkflowInput(input, graph, exactSubject) {
   if (!exactSubject) return { ...input, revision: graph.revision };
   return { scope: input.scope, direction: input.direction, action: input.action, revision: graph.revision,
     ...(exactSubject.kind === 'algorithm' ? { algorithmRef: exactSubject.ref } :
-      exactSubject.kind === 'consumer-digest' ? { consumerDigestSha256: exactSubject.ref } : { subject: exactSubject.id }),
+      exactSubject.kind === 'consumer-digest' ? { consumerDigestSha256: exactSubject.ref } :
+      exactSubject.purpose === federatedCredentialPurpose ? { federatedCredentialSha256: exactSubject.ref } : { subject: exactSubject.id }),
     ...(Object.hasOwn(delegatedRoles, exactSubject.purpose) && { identityRole: exactSubject.purpose }) };
 }
 
@@ -1036,7 +1120,7 @@ export class TrustGraph {
   }
 
   view(target, id, now = Date.now(), includeEvidence = false, state = this.#targetState(target, now),
-    { certificateFingerprint, policyFingerprint, consumerMaterialSearch = false } = {}) {
+    { certificateFingerprint, policyFingerprint, federatedCredentialFingerprint, consumerMaterialSearch = false } = {}) {
     const scope = this.trust.scope(target);
     const { topology, discoveryHealth } = state;
     const workflow = state.workflows.find(item => item.id === id);
@@ -1365,6 +1449,21 @@ export class TrustGraph {
       }
       return result;
     });
+    const federatedCredentialLookup = federatedCredentialFingerprint !== undefined && {
+      fingerprint: federatedCredentialFingerprint, reportSha256: null,
+    };
+    if (federatedCredentialLookup && workflow.policy && Object.keys(federatedEnrollments).length) {
+      const { evidence, sources: cacheSources } = this.trust.federatedCacheReport(target, id, now);
+      federatedCredentialLookup.reportSha256 = hash(evidence);
+      proof.set(federatedCredentialLookup.reportSha256, evidence);
+      const credential = added('credential', federatedCredentialFingerprint, 'Federated signing key');
+      for (const source of cacheSources) {
+        if (!source.credentials?.includes(federatedCredentialFingerprint)) continue;
+        const verifier = federatedVerifier(source.path, source.source);
+        attach({ from: verifier, to: credential, relation: 'contains' },
+          federatedCacheSource(source, federatedCredentialLookup.reportSha256), [], evidence);
+      }
+    }
     const observedConsumers = new Set([...edges.values()].filter(edge => edge.sources.some(source => source.status === 'observed')).map(edge => edge.from));
     for (const node of nodes.values()) if (node.kind === 'partner' && !observedConsumers.has(node.id)) {
       gaps.push({ node: node.id, source: null, reason: 'External dependencies are unverified' });
@@ -1388,13 +1487,14 @@ export class TrustGraph {
     const hiddenRequired = (topology.corrections ?? []).filter(({ kind, value }) => kind === 'path' && value.workflow === id && value.hidden)
       .map(({ value }) => hash({ from: value.from, to: value.to })).filter(path => required.has(path)).sort();
     const workflowPathReview = { required: [...required].sort(), reviewed: reviewedWorkflowPaths(workflow), hiddenRequired };
-    const retained = new Set([...sources.flatMap(source => [source.receipt, source.completeReceipt]),
+    const retained = new Set([federatedCredentialLookup?.reportSha256, ...sources.flatMap(source => [source.receipt, source.completeReceipt]),
       ...selected.flatMap(edge => edge.sources.flatMap(source => [source.reference, source.probe]))]);
     const receiptTimes = Object.fromEntries([...workflowEvidenceReceiptTimes].filter(([reference]) => retained.has(reference)));
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
       workflowEvidenceReceiptTimes: receiptTimes,
       ...(mtlsCertificateQuery && { mtlsCertificateQuery }),
       ...(policyLookup && { policyLookup }),
+      ...(federatedCredentialLookup && { federatedCredentialLookup }),
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
       ...(Object.keys(httpsLocations).length && { requiredHttpsLocations: httpsLocations, tlsServerKeyEvidence: true }),
       ...(Object.keys(ldapsLocations).length && { requiredLdapsLocations: ldapsLocations }),
@@ -1481,6 +1581,7 @@ export class TrustGraph {
       const candidate = this.view(target, workflow.id, now, true, state, {
         ...(exactSubject?.kind === 'certificate' && { certificateFingerprint: exactSubject.ref }),
         ...(exactSubject?.kind === 'policy' && { policyFingerprint: exactSubject.ref }),
+        ...(exactSubject?.purpose === federatedCredentialPurpose && { federatedCredentialFingerprint: exactSubject.ref }),
         consumerMaterialSearch: exactSubject?.kind === 'consumer-digest',
       });
       truncated ||= candidate.truncated;
@@ -1507,20 +1608,33 @@ export class TrustGraph {
         revision: graph.revision, owner: graph.owner, nodes: graph.nodes, gaps });
     };
     const policyEvaluations = [];
+    const federatedCredentials = [];
+    function credentialScope(graph) {
+      return subject?.purpose === federatedCredentialPurpose ? federatedCredentialCoverage(graph, subject, scope) : null;
+    }
+    function includeCredentialScope(graph, coverage) {
+      if (coverage?.bindings.length) federatedCredentials.push({ workflow: graph.workflow, name: graph.name, bindings: coverage.bindings });
+    }
     for (const { graph } of records) {
       const policy = subject?.kind === 'policy' ? policyLookupEvidence(graph, scope) : null;
       if (policy) policyEvaluations.push(policy.evaluation);
-      addCoverage(graph, policy?.gaps ?? targetCoverageGaps(graph, subject, scope));
+      const credential = credentialScope(graph);
+      includeCredentialScope(graph, credential);
+      addCoverage(graph, policy?.gaps ?? credential?.gaps ?? targetCoverageGaps(graph, subject, scope));
     }
-    const candidates = coverageCandidates.map(graph => ({ graph, gaps: targetCoverageGaps(graph, subject, scope) }));
+    const candidates = coverageCandidates.map(graph => {
+      const credential = credentialScope(graph);
+      return { graph, credential, gaps: credential?.gaps ?? targetCoverageGaps(graph, subject, scope) };
+    });
     if (exactSubject) candidates.sort((a, b) => Number(b.gaps.length > 0) - Number(a.gaps.length > 0));
-    for (const { graph: candidate, gaps } of candidates) {
+    for (const { graph: candidate, gaps, credential } of candidates) {
       if (!exactSubject && !gaps.length) continue;
       if (records.length + coverageRecords.length >= targetLimits.included || edgeCount + candidate.edges.length > targetLimits.edges) {
         truncated = true;
         continue;
       }
       coverageRecords.push(coverageRecord(candidate, input.action));
+      includeCredentialScope(candidate, credential);
       addCoverage(candidate, gaps);
       edgeCount += candidate.edges.length;
     }
@@ -1557,6 +1671,7 @@ export class TrustGraph {
     ...(federation.length && { federation }),
     ...(delegation.length && { delegation }),
     ...(policyEvaluations.length && { policyEvaluations }),
+    ...(federatedCredentials.length && { federatedCredentials }),
     evidence: seal(payload, scope.privateKey) };
   }
 }
@@ -1621,6 +1736,7 @@ export function verifyTargetGraphImpact(payload, scope) {
   const subject = exactSubject ?? withTlsServerKey(verifyTlsCertificateRoles(payload, baseCoverage, payload.records), payload.records);
   const coverageProtocol = graphCoverageProtocol(subject);
   const policyEvaluations = [];
+  const federatedCredentials = [];
   if (Object.hasOwn(payload, 'includeConsumerCoverage')) assert.ok(payload.includeConsumerCoverage === true && subject?.consumer,
     'Consumer coverage requires a supported trust material query');
   if (Object.hasOwn(payload, 'coverageRecords')) assert.ok(subject, 'Coverage-only records require a supported trust query');
@@ -1628,6 +1744,10 @@ export function verifyTargetGraphImpact(payload, scope) {
     assert.ok(Object.hasOwn(payload, 'coverageRecords'), 'The server key query omitted coverage scope');
   }
   function verifyRecord(item) {
+    if (exactSubject?.purpose === federatedCredentialPurpose || Object.hasOwn(item.graph, 'federatedCredentialLookup')) {
+      assert.ok(exactSubject?.purpose === federatedCredentialPurpose && item.graph.federatedCredentialLookup?.fingerprint === exactSubject.ref,
+        'Workflow verifier cache scope differs from the target credential query');
+    }
     if (exactSubject?.kind === 'consumer-digest') assert.ok(Array.isArray(item.graph.consumerStoreEnrollments),
       'Exact consumer material query omitted the trust-store enrollment scope');
     if (exactSubject?.kind === 'policy' || Object.hasOwn(item.graph, 'policyLookup')) {
@@ -1651,9 +1771,10 @@ export function verifyTargetGraphImpact(payload, scope) {
     for (const gap of valid.probeReceiptTimingGaps ?? []) receiptTimingGaps.push({ workflow: valid.workflow, ...gap });
     return valid;
   }
-  function recordCoverage(graph, policy) {
+  function recordCoverage(graph, policy, credential) {
     if (policy?.evaluation) policyEvaluations.push(policy.evaluation);
-    const gaps = policy?.gaps ?? targetCoverageGaps(graph, subject, scope);
+    if (credential?.bindings.length) federatedCredentials.push({ workflow: graph.workflow, name: graph.name, bindings: credential.bindings });
+    const gaps = policy?.gaps ?? credential?.gaps ?? targetCoverageGaps(graph, subject, scope);
     if (gaps.length) coverageWorkflows.push({ workflow: graph.workflow, name: graph.name,
       revision: graph.revision, owner: graph.owner, gaps });
     return gaps.length;
@@ -1671,12 +1792,12 @@ export function verifyTargetGraphImpact(payload, scope) {
     observedAlternatives.push(...valid.observedAlternatives.map(alternative => ({
       workflow: valid.workflow, revision: valid.revision, ...alternative,
     })));
-    recordCoverage(item.graph, valid.policyCoverage);
+    recordCoverage(item.graph, valid.policyCoverage, valid.federatedCredentialCoverage);
   }
   for (const item of coverageRecords) {
     assert.deepEqual(item.input, { revision: item.graph.revision, subject: item.graph.root, direction: 'dependencies', action: payload.input.action });
     const valid = verifyRecord(item);
-    const gaps = recordCoverage(item.graph, valid.policyCoverage);
+    const gaps = recordCoverage(item.graph, valid.policyCoverage, valid.federatedCredentialCoverage);
     if (exactSubject) {
       assert.ok(!exactTargetMatch(item.graph, exactSubject), 'A target dependency was classified as a nonmatch');
     } else {
@@ -1698,6 +1819,7 @@ export function verifyTargetGraphImpact(payload, scope) {
     ...(federation.length && { federation }),
     ...(delegation.length && { delegation }),
     ...(policyEvaluations.length && { policyEvaluations }),
+    ...(federatedCredentials.length && { federatedCredentials }),
     truncated: payload.truncated, at: payload.at, ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }),
     ...(coordinatorBuild && { coordinatorBuild }) };
 }
@@ -1799,6 +1921,8 @@ export function verifyGraphImpact(payload, scope) {
   const verifiedReceiptReferences = new Set();
   const mtlsEnrollments = graph.mtlsCertificateQuery ? verifyMtlsCertificateScope(graph, scope) : null;
   const policyCoverage = Object.hasOwn(graph, 'policyLookup') ? policyLookupEvidence(graph, scope) : null;
+  const cacheLookup = graph.federatedCredentialLookup;
+  const federatedCache = Object.hasOwn(graph, 'federatedCredentialLookup') ? graphFederatedCache(graph, scope, coordinatorBuild) : null;
   const consumerReport = graphConsumerReport(graph, scope, coordinatorBuild);
   const consumerEnrollments = Object.hasOwn(graph, 'consumerStoreEnrollments') ? verifyConsumerStoreScope(graph, scope, consumerReport) : null;
   const httpsLocations = graph.requiredHttpsLocations ?? {};
@@ -2057,6 +2181,9 @@ export function verifyGraphImpact(payload, scope) {
   const cbomLinks = new Set(cbomGraphLinks(graph.cbomImports).map(({ edge, source }) => hash({ id: edgeId(edge), source })));
   const seenRetiredChecks = new Set();
   const observedConsumers = new Map((consumerReport?.consumers ?? []).map(row => [row.rule.id, row]));
+  const cachedCredential = new Map((federatedCache?.sources ?? []).filter(row => row.credentials?.includes(cacheLookup.fingerprint))
+    .map(row => [hash({ path: row.path, vantage: row.observer }), row]));
+  const verifiedCacheEdges = new Set();
   for (const edge of graph.edges) {
     const from = nodes.get(edge.from);
     const to = nodes.get(edge.to);
@@ -2067,7 +2194,14 @@ export function verifyGraphImpact(payload, scope) {
     assert.equal(edge.id, edgeId({ from, to, relation: edge.relation }));
     for (const source of edge.sources) {
       assert.ok(['observed', 'declared', 'unknown'].includes(source.status));
-      if (source.kind === 'monitoring-policy') {
+      if (source.kind === 'federated-cache') {
+        const key = hash({ path: source.path, vantage: source.vantage });
+        const row = cachedCredential.get(key);
+        assert.ok(row && from.id === nodeId(federatedVerifier(row.path, row.source)) && to.kind === 'credential' &&
+          to.ref === cacheLookup.fingerprint && edge.relation === 'contains', 'Credential differs from the signed verifier cache');
+        assert.deepEqual(source, federatedCacheSource(row, cacheLookup.reportSha256), 'Cache relationship differs from signed evidence');
+        verifiedCacheEdges.add(key);
+      } else if (source.kind === 'monitoring-policy') {
         assert.ok(policyCoverage?.evaluation && from.id === graph.root && from.kind === 'service' &&
           from.ref === 'entry:' + graph.workflow && to.kind === 'policy' && edge.relation === policyRelation,
           'Policy relationship is outside the matched monitoring workflow');
@@ -2458,6 +2592,7 @@ export function verifyGraphImpact(payload, scope) {
       }
     }
   }
+  if (!graph.truncated) assert.equal(verifiedCacheEdges.size, cachedCredential.size, 'Graph omitted a signed verifier cache relationship');
   if (graph.tlsServerKeyEvidence) assert.ok(httpsPaths.length, 'Server key evidence requires enrolled HTTPS observers');
   if (!graph.truncated) assert.equal(cbomLinks.size, 0, 'Graph omitted an imported CycloneDX trust relationship');
   assert.deepEqual(graph.gaps.filter(gap => gap.source === 'delegated-identities'), delegatedIdentityGaps(delegatedEnrollments, graph.edges),
@@ -2604,7 +2739,10 @@ export function verifyGraphImpact(payload, scope) {
     ...(retirementChecks.length && { retirementControls: [{ workflow: graph.workflow, name, checks: retirementChecks }] }),
     ...(graph.discoveryHealth && { discoveryCoverage: graph.discoveryHealth.coverage }),
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }),
-    ...(coordinatorBuild && { coordinatorBuild }), ...(policyCoverage && { policyCoverage }) };
+    ...(coordinatorBuild && { coordinatorBuild }), ...(policyCoverage && { policyCoverage }),
+    ...(cacheLookup && { federatedCredentialCoverage: federatedCredentialCoverage(graph, {
+      kind: 'credential', ref: cacheLookup.fingerprint, id: nodeId(added('credential', cacheLookup.fingerprint)),
+    }, scope, federatedCache) }) };
 }
 
 export function traverseGraph(graph, input) {
@@ -2612,7 +2750,12 @@ export function traverseGraph(graph, input) {
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   let subject;
   let starts;
-  if (Object.hasOwn(input, 'consumerDigestSha256')) {
+  if (Object.hasOwn(input, 'federatedCredentialSha256')) {
+    assert.ok(input.direction === 'consumers' && !Object.hasOwn(input, 'subject'), 'Trace consumers from a federated credential fingerprint');
+    subject = exactTargetSubject({ scope: 'target', direction: input.direction, action: input.action,
+      federatedCredentialSha256: input.federatedCredentialSha256 });
+    starts = new Set(nodes.has(subject.id) ? [subject.id] : []);
+  } else if (Object.hasOwn(input, 'consumerDigestSha256')) {
     assert.ok(input.direction === 'consumers' && !Object.hasOwn(input, 'subject'), 'Trace consumers from a trust-store digest');
     subject = exactTargetSubject({ scope: 'target', direction: input.direction, action: input.action,
       consumerDigestSha256: input.consumerDigestSha256 });
@@ -2661,11 +2804,14 @@ export function traverseGraph(graph, input) {
       if (edge.relation === 'alternative') continue;
       if (starts.has(state.id) && ((identity && !delegatedIdentityEdge(edge, identity)) ||
         (subject.kind === 'consumer-digest' && !consumerMaterialEdge(edge, nodes, subject.ref)))) continue;
+      const sources = starts.has(state.id) && subject.purpose === federatedCredentialPurpose ?
+        federatedCredentialSources(edge, graph, subject) : edge.sources;
+      if (!sources.length) continue;
       const id = reverse ? edge.from : edge.to;
       if (seen.has(id)) continue;
       if (state.route.length >= limits.depth) { truncated = true; continue; }
-      const edgeLevel = edge.sources.some(source => source.status === 'observed') ? 0 :
-        edge.sources.some(source => source.status === 'declared') ? 1 : 2;
+      const edgeLevel = sources.some(source => source.status === 'observed') ? 0 :
+        sources.some(source => source.status === 'declared') ? 1 : 2;
       const status = (nodes.get(id).kind === 'partner' || nodes.get(state.id).kind === 'partner') && edgeLevel !== 0 ? 2 : edgeLevel;
       queue.push({ id, level: Math.max(state.level, status), route: [...state.route, edge.id] });
     }

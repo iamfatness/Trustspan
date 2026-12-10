@@ -12,7 +12,7 @@ import { verifyCbomCoverage } from '../src/trust-cbom-coverage.mjs';
 import { signDecision } from '../src/trust-decisions.mjs';
 import { createFederatedAccessVerifier } from '../src/trust-federated-access.mjs';
 import { verifyFederatedCache } from '../src/trust-federated-cache.mjs';
-import { federatedVerifierRef, TrustGraph } from '../src/trust-graph.mjs';
+import { federatedVerifierRef, traverseGraph, TrustGraph } from '../src/trust-graph.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { TrustTopology } from '../src/trust-topology.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
@@ -329,6 +329,24 @@ try {
   assert.deepEqual(affectedCache(staleCoordinatorCache).credentials, [retiredCredentialSha256]);
   assert.equal(affectedCache(staleCoordinatorCache).retiredCredential.cache, 'present');
   assert.equal(affectedCache(staleCoordinatorCache).businessOutcome, 'failed');
+  const credentialLookup = (federatedCredentialSha256, cutoff = clock) => trust.graph.report(target, undefined,
+    { scope: 'target', direction: 'consumers', action: 'revoke', federatedCredentialSha256 }, cutoff).evidence;
+  const reviewCredential = (document, cutoff = clock) => verifyTrustExport(document, 'trust-target-graph-impact', scope, new Map(), cutoff);
+  const affectedCredential = result => result.federatedCredentials.find(workflow => workflow.workflow === target)
+    .bindings.find(row => row.path === path.id);
+  const staleCredentialReport = credentialLookup(retiredCredentialSha256);
+  const staleCredential = reviewCredential(staleCredentialReport);
+  assert.deepEqual(staleCredential.workflowDependencies.map(item => item.workflow).sort(), [target, 'returns']);
+  assert.equal(staleCredential.coverageProtocol, 'federated-credential');
+  const staleRow = affectedCredential(staleCredential);
+  assert.deepEqual([staleRow.cache, staleRow.accepted, staleRow.declaredRetired, staleRow.businessOutcome],
+    ['present', 'unknown', true, 'failed']);
+  assert.equal(staleRow.cacheEvidenceSha256, hash(staleCacheEvidence));
+  const unknownCredentialReport = credentialLookup(hash('unseen federated signing key'));
+  const unknownCredential = reviewCredential(unknownCredentialReport);
+  assert.equal(unknownCredential.matched, 0);
+  assert.ok(unknownCredential.coverageWorkflows.some(row => row.workflow === 'returns'));
+  assert.equal(affectedCredential(unknownCredential).cache, 'absent');
   assert.equal(staleCoordinatorCache.sources.find(item => item.path === controlPath.id).status, 'unobserved');
   assert.deepEqual(trust.observeFederatedCache(target, target, staleCacheEvidence, clock + 1), acceptedCache,
     'Retry keeps the first coordinator receipt time');
@@ -443,6 +461,11 @@ try {
   const pendingCoordinatorCache = checkCacheReport(pendingCacheReport);
   assert.deepEqual(affectedCache(pendingCoordinatorCache).credentials, [retiredCredentialSha256, successorCredentialSha256].sort());
   assert.equal(affectedCache(pendingCoordinatorCache).businessOutcome, 'missing');
+  const pendingCredentialReport = credentialLookup(successorCredentialSha256, clock + 1);
+  const pendingCredential = affectedCredential(reviewCredential(pendingCredentialReport, clock + 1));
+  assert.deepEqual([pendingCredential.cache, pendingCredential.accepted, pendingCredential.businessOutcome],
+    ['present', 'matched', 'missing']);
+  assert.equal(pendingCredential.decisionOperationSha256, hash('restored-payment'));
   const refreshedCache = verifyFederatedCache(refreshedCacheEvidence, awaitingOutcome, scope, clock);
   assert.deepEqual(refreshedCache.credentials, [retiredCredentialSha256, successorCredentialSha256].sort());
   assert.throws(() => verifyFederatedCache(refreshedCacheEvidence, stale, scope, clock), /outside the signed health checkpoint/);
@@ -478,6 +501,19 @@ try {
   const recoveredCacheReport = cacheReport();
   assert.equal(affectedCache(checkCacheReport(recoveredCacheReport)).retirementDecision, 'rejected');
   assert.equal(affectedCache(checkCacheReport(recoveredCacheReport)).retiredCredential.cache, 'present');
+  const recoveredCredentialReport = credentialLookup(retiredCredentialSha256);
+  const recoveredCredential = affectedCredential(reviewCredential(recoveredCredentialReport));
+  assert.deepEqual([recoveredCredential.cache, recoveredCredential.accepted, recoveredCredential.retirement, recoveredCredential.businessOutcome],
+    ['present', 'different-key', 'rejected', 'passed']);
+  const { payload: falsifiedCache } = openSignedEnvelope(recoveredCredentialReport, 'trust-target-graph-impact', [scope.coordinator]);
+  const record = falsifiedCache.records[0];
+  record.graph.edges.find(edge => edge.sources.some(source => source.kind === 'federated-cache')).sources
+    .find(source => source.kind === 'federated-cache').receivedAt = new Date(clock + 1).toISOString();
+  const { revision: previousCacheGraph, at: cacheGraphAt, name: cacheGraphName, configuration: cacheConfiguration,
+    evidenceSources: cacheSourceState, documents: cacheDocuments, ...cacheGraphProjection } = record.graph;
+  record.graph.revision = record.input.revision = hash(cacheGraphProjection);
+  record.result = traverseGraph(record.graph, record.input);
+  assert.throws(() => reviewCredential(seal(falsifiedCache, coordinator.privateKey)), /Cache relationship differs from signed evidence/);
   const recoveredHealth = snapshot();
   const rejectedRetiredCredential = retirementReport();
   const rejectedRetiredReview = verifyTrustExport(rejectedRetiredCredential, 'trust-target-graph-impact', scope, new Map(), clock);
@@ -707,6 +743,8 @@ try {
       refreshedCache: { at: refreshedCache.observedAt, credentials: [retiredCredentialSha256, successorCredentialSha256] },
       staleCacheEvidence, refreshedCacheEvidence,
       coordinatorCacheReports: { stale: staleCacheReport, pending: pendingCacheReport, recovered: recoveredCacheReport },
+      federatedCredentialLookup: { stale: staleCredentialReport, pending: pendingCredentialReport,
+        recovered: recoveredCredentialReport, unknown: unknownCredentialReport },
       runtimeTelemetry: { baseline: baselineTelemetry.evidence, stale: staleTelemetry.evidence, source: telemetrySource },
       baseline, stale, awaitingOutcome, awaitingRetirement, recovered: report, staleSignatureImpact, recoveredSignatureImpact,
       targetSignatureImpact: { stale: staleTargetSignature.evidence, resolved: resolvedTargetSignature.evidence,

@@ -4048,6 +4048,24 @@ try {
   assert.equal(timedCheck.decisions[0].observedAt, observedAt);
   assert.ok(timedCheck.outcome.receivedAt > observedAt && timedCheck.decisions[0].receivedAt > observedAt);
   await openView(page, 'Trust setup');
+  await settingsView.selectOption('graph');
+  const keyFinder = page.getByText('Find a federated signing key', { exact: true });
+  await keyFinder.press('Enter');
+  const keySearch = keyFinder.locator('..');
+  await keySearch.getByLabel('Federated key thumbprint', { exact: true }).fill(previousVerifier.retiredCredentialSha256.toUpperCase());
+  await keySearch.getByRole('button', { name: 'Trace key consumers', exact: true }).click();
+  const keyEvidence = keySearch.locator('h4:has-text("Federated signing key evidence") + details');
+  await keyEvidence.locator('summary').click();
+  await keyEvidence.getByText(/Cache present · Accepted use unknown/).waitFor();
+  const downloadedKey = page.waitForEvent('download');
+  await keySearch.getByRole('button', { name: 'Download signed graph report' }).click();
+  const verifiedKey = verifyTrustExport(JSON.parse(readFileSync(await (await downloadedKey).path(), 'utf8')), 'trust-target-graph-impact', scope);
+  const keyEvidenceRow = verifiedKey.federatedCredentials.find(item => item.workflow === 'checkout').bindings
+    .find(item => item.vantage === 'east-client');
+  assert.deepEqual([keyEvidenceRow.cache, keyEvidenceRow.accepted, keyEvidenceRow.cacheEvidenceSha256],
+    ['present', 'unknown', hash(cacheReceipt)]);
+  await keyFinder.press('Enter');
+  console.log('Chrome verified exact federated key lookup and separately attributed cache and accepted-use coverage.');
   await wait(5);
   const missingVerifierProbe = federationCheck({ ...unavailableBinding, operationSha256: hash('console missing verifier') });
   assert.equal((await send('operator', 'check', missingVerifierProbe)).status, 200);
