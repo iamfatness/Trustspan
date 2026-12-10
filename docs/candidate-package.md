@@ -25,6 +25,7 @@ The coordinator uses one writer and a Recreate rollout. Plan for a brief interru
 | [Checked-in evidence JSON](../site/evidence/) outside the owned-staging entries below, and both [public demo JSON reports](../site/demo/) | Fixture | Local or CI-controlled workloads, identity providers, simulated provider APIs, and synthetic business outcomes. Real protocol handshakes inside these runs retain the fixture classification. |
 | `https-pilot-v1.json` | Owned staging | Requests to the project-controlled HTTPS test hostname. The upstream connection behind Cloudflare remains unknown. [HTTPS pilot report](../site/evidence/https-pilot-v1.json) |
 | `staging-manual-pin.json`, `staging-manual-pin-public-key.json` | Owned staging | Synthetic orders and manually reloaded HTTPS certificate and public-key pins in a Trustspan-owned Helm install. [Manual pin refresh](#verify-manual-pin-refresh-on-the-installed-coordinator) |
+| `staging-webhook-runtime-recovery.json` | Owned staging | Helm coordinator with scoped OIDC, a disposable webhook inbox, and signed signer impact and order recovery. [Webhook qualification](#verify-signed-webhook-recovery) |
 | `staging-artifact-signer.json` | Owned staging | Helm-installed coordinator, two Argo CD deployments, signed mounted bytes, and signed checkout acknowledgments. [Artifact signer impact](#verify-installed-artifact-signer-impact) |
 | `staging-vault-renewal.json` | Owned staging | Vault PKI issuance, two TLS observers, synthetic orders, and signed schedule advancement. [Vault renewal](#verify-a-shorter-certificate-lifetime) |
 | `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, Linux process reload, negotiated TLS transition, federated verifier refresh, and graph source refresh reports use fixtures. The packaged SSH, LDAPS, and target-wide CA cases are also fixtures. |
@@ -419,13 +420,13 @@ The packaged partner-order fixture delivers the signed order to the native HTTPS
 The **fixture** packets `webhook-runtime-recovery.json` and `installed-webhook-runtime-recovery.json` exercise a TLS-verified order webhook. The receiver rejects a duplicate after reopening its durable inbox and emits signed runtime evidence for stale timestamps, invalid signatures, and a retired publisher. A temporary inbox outage stays Unknown. Offline verification checks the successor decision and retired-key rejection, then verifies incident recovery against the application acknowledgment for the same order. [Webhook adapter](trust-operations.md#verify-incoming-signed-webhooks) · [TO-16 acceptance](trust-observability-spec.md#functional-requirements)
 
 ```sh
-node test/control/verify-webhook-runtime.mjs /path/to/webhook-runtime-recovery.json "$(cat /path/to/SOURCE_COMMIT)"
+node test/control/verify-webhook-runtime.mjs /path/to/webhook-runtime-recovery.json "$(cat /path/to/SOURCE_COMMIT)" --require-webhook-signer-lookup
 ```
 
-The separate `staging-webhook-runtime-recovery.json` packet uses an **owned staging** Helm coordinator and scoped OIDC credentials. It includes the actual coordinator's signed health, runtime and recovery exports, and the reviewer's signed session. The webhook sender and order inbox are disposable test workloads.
+The separate `staging-webhook-runtime-recovery.json` packet uses an **owned staging** Helm coordinator and scoped OIDC credentials. It includes the actual coordinator's signed health, runtime and recovery exports, and the reviewer's signed session. The webhook sender and order inbox are disposable test workloads. The exact signer lookups verify the owner, accepted use, a signed denial, an inconclusive retirement challenge, and a verified rejection. The active signer result shows the pending order before acknowledgment and the same order after recovery. A fresh observation of a different key resolves the observer for a zero-match query.
 
 ```sh
-node test/control/verify-webhook-runtime.mjs /path/to/staging-webhook-runtime-recovery.json "$(cat /path/to/SOURCE_COMMIT)" --require-owned-staging
+node test/control/verify-webhook-runtime.mjs /path/to/staging-webhook-runtime-recovery.json "$(cat /path/to/SOURCE_COMMIT)" --require-owned-staging --require-webhook-signer-lookup
 ```
 
 ### Verify the installed HTTPS issuer refresh
