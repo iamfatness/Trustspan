@@ -958,6 +958,59 @@ changedRecord.input.revision = changedRecord.graph.revision = hash(queryProjecti
 changedRecord.result = traverseGraph(changedRecord.graph, changedRecord.input);
 assert.throws(() => replaySearch({ evidence: seal(changedLookup, coordinator.privateKey) }), /mTLS receipt is outside the certificate query cutoff/);
 
+const sessionStart = 200_000;
+const sessionCases = ['probe', 'verifier', 'outcome', 'current'].map((role, index) => {
+  const operationSha256 = hash('monitoring session receipt fixture ' + role);
+  const binding = { ...shared, operationSha256 };
+  const observedAt = at(sessionStart + index + 1);
+  const documents = {
+    probe: seal({ ...signedProbe, ...binding, observedAt }, observer.privateKey),
+    verifier: signDecision({ ...binding, profile: 'signed-webhook', action: 'settle-order', source: 'settlement-verifier',
+      eventSha256: hash('session verifier ' + role), observedAt, purpose: 'operation', result: 'accepted', reason: 'authorized',
+      credentialSha256: hash('webhook key'), issuerSha256: null, audienceSha256: null }, verifier.privateKey),
+    outcome: signWorkflowOutcome({ ...binding, source: 'settlement', assertion: 'order-settled', provenance: 'application',
+      eventSha256: hash('session application ' + role), observedAt, result: 'passed' }, business.privateKey),
+  };
+  return { role, operationSha256, documents };
+});
+const receiptMethods = { probe: 'observe', verifier: 'observeDecision', outcome: 'observeOutcome' };
+for (const { role, documents } of sessionCases.filter(entry => entry.role !== 'current')) {
+  trust[receiptMethods[role]](target, workflow.id, documents[role], start + sessionStart - 2);
+}
+trust.monitor(target, workflow.id, 'operator', { version: workflow.version, policy: hash('intervening monitoring policy') }, start + sessionStart - 1);
+trust.monitor(target, workflow.id, 'operator', { version: workflow.version, policy }, start + sessionStart);
+for (const { role, documents } of sessionCases) {
+  for (const [name, method] of Object.entries(receiptMethods)) {
+    if (name !== role) trust[method](target, workflow.id, documents[name], start + sessionStart);
+  }
+}
+ingest('webhook', [], sessionStart);
+ingest('webhook', sessionCases.map(({ role, operationSha256 }) =>
+  item('new-session runtime event ' + role, { operationSha256, at: at(sessionStart + 5) })), sessionStart + 6);
+const sessionRuntime = exportOperation(sessionStart + 6);
+const sessionOperations = Object.fromEntries(sessionCases.map(({ role, operationSha256 }) => [role, operationSha256]));
+const sessionReview = verifyOperation(sessionRuntime);
+const sessionLink = role => sessionReview.operationLinks.find(row => row.operationSha256 === sessionOperations[role]);
+assert.equal(sessionRuntime.since, at(sessionStart));
+assert.equal(sessionLink('probe'), undefined);
+assert.equal(sessionLink('verifier').verifierResult, null);
+assert.equal(sessionLink('verifier').outcomeResult, 'passed');
+assert.equal(sessionLink('outcome').verifierResult, 'accepted');
+assert.equal(sessionLink('outcome').outcomeResult, 'missing');
+assert.equal(sessionLink('current').outcomeResult, 'passed');
+assert.deepEqual(sessionLink('current').receivedAt, { probe: at(sessionStart), verifier: at(sessionStart), outcome: at(sessionStart) });
+for (const role of Object.keys(receiptMethods)) {
+  const { payload } = openSignedEnvelope(sessionRuntime.evidence, 'trust-runtime-report', [coordinator.publicKey]);
+  const current = payload.sources.find(row => row.rule.source === 'webhook-east').recent
+    .find(row => row.event.operationSha256 === sessionOperations.current);
+  const receipts = Object.values(payload.correlationEvidence.receipts).find(row => hash(row.probe) === sessionLink('current').probeReceiptSha256);
+  current.correlated.receivedAt[role] = receipts.receivedAt[role] = at(sessionStart - 1);
+  assert.throws(() => verifyOperation({ evidence: seal(payload, coordinator.privateKey) }), /receipt predates this monitoring session/);
+  payload.correlationEvidence.schemaVersion = 2;
+  assert.equal(verifyOperation({ evidence: seal(payload, coordinator.privateKey) }).operationLinks
+    .find(row => row.operationSha256 === sessionOperations.current).outcomeResult, 'passed');
+}
+
 if (process.env.TRUSTSPAN_MTLS_QUERY_EVIDENCE) {
   const sourceRevision = process.env.GITHUB_SHA;
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
@@ -978,6 +1031,7 @@ if (process.env.TRUSTSPAN_COMPROMISE_EVIDENCE) {
     notificationRouting: { before: routingBefore.evidence, after: routingAfter.evidence },
     operationCutoffs: { beforeProbe: beforeProbeReceipt.evidence, afterProbe: afterProbeReceipt.evidence,
       afterVerifier: afterVerifierReceipt.evidence, afterOutcome: afterOutcomeReceipt.evidence, unknownProbe: unknownProbeReceipt.evidence },
+    operationSession: { report: sessionRuntime.evidence, operations: sessionOperations },
     delayedBatchCutoff: { before: beforeDelayedBatch.evidence, after: afterDelayedBatch.evidence, eventSha256: delayed.id },
     windowBoundaries: { beforeWindowResume: beforeWindowResume.evidence, atWindowResume: atWindowResume.evidence,
       beforeFutureBatch: beforeFutureBatch.evidence, afterFutureBatch: afterFutureBatch.evidence, earlyBatch },

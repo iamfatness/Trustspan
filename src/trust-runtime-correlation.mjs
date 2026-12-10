@@ -19,7 +19,7 @@ export function summarizeRuntimeCorrelation(probe, verifier, outcome, decisionRu
 function verifyRules(report, scope) {
   const { correlationEvidence: enrollment } = report;
   requireShape(enrollment, ['schemaVersion', 'paths', 'locations', 'decisions', 'outcomes', 'maxAgeSeconds', 'reservedProbeKeys', 'receipts', 'truncated']);
-  assert.ok([1, 2].includes(enrollment.schemaVersion), 'Unsupported runtime operation evidence version');
+  assert.ok([1, 2, 3].includes(enrollment.schemaVersion), 'Unsupported runtime operation evidence version');
   assert.ok(Number.isSafeInteger(enrollment.maxAgeSeconds) && enrollment.maxAgeSeconds >= 60 && enrollment.maxAgeSeconds <= 86400);
   assert.ok(typeof enrollment.truncated === 'boolean' && Array.isArray(enrollment.paths) && enrollment.paths.length <= 100);
   assert.ok(enrollment.paths.every(path => typeof path === 'string' && sha256.test(path)) && new Set(enrollment.paths).size === enrollment.paths.length);
@@ -41,7 +41,8 @@ function verifyRules(report, scope) {
 }
 
 function verifyCorrelationReceipts(receipts, item, source, report, scope, rules) {
-  const timingRequired = report.correlationEvidence.schemaVersion === 2;
+  const { schemaVersion } = report.correlationEvidence;
+  const timingRequired = schemaVersion >= 2;
   const roles = ['probe', 'verifier', 'outcome'];
   requireShape(receipts, [...roles, ...(timingRequired ? ['receivedAt'] : [])]);
   const { receivedAt } = receipts;
@@ -70,6 +71,7 @@ function verifyCorrelationReceipts(receipts, item, source, report, scope, rules)
       const received = Date.parse(recorded);
       assert.ok(Number.isFinite(received) && recorded === new Date(received).toISOString() &&
         recorded <= report.at && millis <= received + 5000, 'Runtime ' + role + ' receipt is outside the reporting cutoff');
+      if (schemaVersion >= 3) assert.ok(recorded >= report.since, 'Runtime ' + role + ' receipt predates this monitoring session');
     }
     return { payload, signer };
   }
@@ -142,5 +144,5 @@ export function verifyRuntimeCorrelations(report, scope, windowCoverage) {
   }
   assert.equal(used.size, Object.keys(receipts).length, 'Unused runtime operation receipts');
   return { operationLinks, unavailableOperationLinks, operationReceiptsTruncated: report.correlationEvidence.truncated,
-    ...(report.correlationEvidence.schemaVersion === 2 && { operationReceiptTimingGaps }) };
+    ...(report.correlationEvidence.schemaVersion >= 2 && { operationReceiptTimingGaps }) };
 }

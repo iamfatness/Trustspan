@@ -383,17 +383,19 @@ export class TrustTelemetry {
     const row = this.db.prepare('SELECT c.document,c.received_at FROM trust_operation_checks o JOIN trust_checks c ON c.scope=o.scope AND c.workflow=o.workflow' +
       ' AND c.version=o.version AND c.path=o.path AND c.policy=o.stream AND c.observed_at=o.observed_at' +
       ' WHERE o.scope=? AND o.workflow=? AND o.version=? AND o.path=? AND o.stream=? AND o.operation=? AND o.observed_at BETWEEN ? AND ?' +
-      ' AND (c.received_at IS NULL OR c.received_at<=?)')
-      .get(...keys, since, at, at);
+      ' AND (c.received_at IS NULL OR c.received_at BETWEEN ? AND ?)')
+      .get(...keys, since, at, since, at);
     if (!row) return null;
     const probe = JSON.parse(row.document);
     const { payload: check } = openSignedEnvelope(probe, 'workflow-check', scope.trust.evidenceKeys);
     const verifier = workflow.decisions?.[rule.path];
     const application = workflow.outcomes?.[rule.path];
     const probeTimingKnown = row.received_at !== null;
-    const receipt = probeTimingKnown && verifier ? decisions.operationInWindow(check, verifier, scope.trust.evidenceKeys, since, at) : null;
+    const receiptWindow = { receiptFrom: since };
+    const receipt = probeTimingKnown && verifier ?
+      decisions.operationInWindow(check, verifier, scope.trust.evidenceKeys, since, at, receiptWindow) : null;
     const outcome = probeTimingKnown && application ?
-      outcomes.assess(check, application, scope.trust.evidenceKeys, now, since, workflow.maxAgeSeconds) : null;
+      outcomes.assess(check, application, scope.trust.evidenceKeys, now, since, workflow.maxAgeSeconds, receiptWindow) : null;
     const receivedAt = { probe: row.received_at, verifier: receipt?.receivedAt ?? null, outcome: outcome?.receivedAt ?? null };
     if (exported) {
       const reference = runtimeOperationRef(rule, event);

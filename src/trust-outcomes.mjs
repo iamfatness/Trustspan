@@ -114,7 +114,7 @@ export class TrustOutcomes {
     assert.equal(inserted.changes, 1, 'This operation already has a terminal application outcome');
   }
 
-  assess(check, rule, keys, now, since, maxAgeSeconds, { includeCoverageBasis = false } = {}) {
+  assess(check, rule, keys, now, since, maxAgeSeconds, { includeCoverageBasis = false, receiptFrom = '' } = {}) {
     const at = date(now);
     const expires = timestamp => Number.isFinite(Date.parse(timestamp)) ? date(Date.parse(timestamp) + maxAgeSeconds * 1000) : null;
     const empty = { source: rule.source, assertion: rule.assertion, provenance: rule.provenance, status: 'missing',
@@ -122,8 +122,8 @@ export class TrustOutcomes {
     if (!check?.operationSha256) return includeCoverageBasis ? { ...empty, coverageBasis: null } : empty;
     const binding = operationBinding(check);
     const saved = this.db.prepare('SELECT document,received_at FROM trust_outcomes WHERE scope=? AND workflow=? AND version=? AND path=?' +
-      " AND stream=? AND operation=? AND observed_at BETWEEN ? AND ? AND received_at<=? ORDER BY result='unverified',observed_at DESC,event LIMIT 1")
-      .get(...binding, since, at, at);
+      " AND stream=? AND operation=? AND observed_at BETWEEN ? AND ? AND received_at BETWEEN ? AND ? ORDER BY result='unverified',observed_at DESC,event LIMIT 1")
+      .get(...binding, since, at, receiptFrom, at);
     const previousCoverage = () => previousOperationCoverage(this.db, binding, since, at, expires, { includeEvidence: includeCoverageBasis });
     if (!saved) return { ...empty, ...previousCoverage() };
     const evidence = JSON.parse(saved.document);
