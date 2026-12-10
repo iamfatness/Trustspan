@@ -37,6 +37,21 @@ Keep these environment labels with exported results. The word “live” within 
 
 See the [validation matrix](trust-observability-support.md) for the tested scope of each integration and the remaining customer qualification.
 
+## Run the Interop Lab from the CLI archive
+
+Candidates that include `java/` in the verified CLI archive can run the two-stack Interop Lab directly from the extracted directory. Install Node.js 24, Java 21, Maven, and OpenSSL 3.5 or later. Resolve the locked Node and Java dependencies before disconnecting the runner.
+
+```sh
+npm ci --ignore-scripts
+bash test/control/resolve-java-dependencies.sh
+export TRUSTSPAN_BC_CLASSPATH="$PWD/java/target/dependency/*"
+node src/interop.mjs --output artifacts/interop.json --junit artifacts/interop.xml --summary artifacts/summary.md
+TRUSTSPAN_PKCS11_FIXTURE_EVIDENCE=artifacts/pkcs11-fixture bash test/pkcs11-contract.sh
+node src/pkcs11-fixture-evidence.mjs verify artifacts/pkcs11-fixture "$SOURCE_COMMIT"
+```
+
+Set `SOURCE_COMMIT` to the full source commit from the authenticated release manifest. The independent package job runs the lab, replays the signer fixture, and exercises the reference payment adapter in an isolated network namespace. Look for the `trustspan-installed-interop` artifact. It contains fixture evidence from the exact CLI package. [Lab profiles](profiles.md) · [Software signer replay](pkcs11-signer.md#replay-the-software-fixture) · [Must-have features](must-have-features.md#p1--planned-cryptographic-change)
+
 ## Enterprise operator candidate
 
 The 2.0 release candidate includes the branded incident inbox, a resettable local Dynatrace and ServiceNow demo, role-scoped estate search, and the operator guide. After extracting the CLI archive and installing locked dependencies, run these checks.

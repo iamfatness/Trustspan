@@ -47,6 +47,8 @@ echo 'PKCS #11 command contract, CMS interoperability, and certificate mismatch 
 if [[ -n "${TRUSTSPAN_PKCS11_FIXTURE_EVIDENCE:-}" ]]; then
   cp fixtures/payment.xml "$work/payment.xml"
   revision="${GITHUB_SHA:-}"
-  if [[ -z "$revision" ]]; then revision="$(git rev-parse HEAD)"; fi
+  if [[ -z "$revision" ]]; then
+    if [[ -f SOURCE_COMMIT ]]; then revision="$(cat SOURCE_COMMIT)"; else revision="$(git rev-parse HEAD)"; fi
+  fi
   node src/pkcs11-fixture-evidence.mjs capture "$work" "$revision" "$TRUSTSPAN_PKCS11_FIXTURE_EVIDENCE"
 fi
