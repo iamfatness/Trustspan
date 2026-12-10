@@ -11,6 +11,8 @@ import { digest, evidenceKeyId, openSignedEnvelope, seal } from '../../src/opera
 import { accessSessionKind } from '../../src/release-identity.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { gitCommit, hash, requireShape, sha256 } from '../../src/release-state.mjs';
+import { cbomReference } from '../../src/trust-cbom.mjs';
+import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { collectRuntimeConsumer, processConsumerResponder } from '../../src/trust-consumer-collector.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
@@ -26,11 +28,13 @@ const stamp = () => new Date().toISOString();
 const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
 const keyDigest = peer => digest(peer.publicKey.export({ type: 'spki', format: 'der' }));
 
-function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuilds, requireCurrentReview, requireFirstUse, publicKeyPin, requireKeyImpact }) {
+function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuilds, requireCurrentReview, requireFirstUse, publicKeyPin,
+  requireKeyImpact, requireKeyInventory }) {
   const names = ['waiting', 'earlyProbe', 'differentLeaf', ...(publicKeyPin ? ['unknownPublicKey'] : []), 'recovered'];
   const peerDigest = check => publicKeyPin ? check.transport?.publicKeySha256 : check.identitySha256;
   requireShape(packet, ['verification', 'session', 'plan', 'before', 'beforeImpact', ...names,
-    ...(Object.hasOwn(packet, 'currentReviews') ? ['currentReviews'] : []), ...(Object.hasOwn(packet, 'keyImpacts') ? ['keyImpacts'] : [])]);
+    ...(Object.hasOwn(packet, 'currentReviews') ? ['currentReviews'] : []), ...(Object.hasOwn(packet, 'keyImpacts') ? ['keyImpacts'] : []),
+    ...(Object.hasOwn(packet, 'keyInventories') ? ['keyInventories'] : [])]);
   if (requireCurrentReview) assert.ok(packet.currentReviews, 'Current consumer and workflow checkpoints are required');
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
@@ -74,6 +78,28 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
       const edge = graph.edges.find(edge => edge.to === result.subject.id && edge.relation === 'authenticates-with');
       assert.ok(verified.workflowDependency.route.includes(edge?.id));
       assert.ok(edge.sources.some(source => source.kind === 'probe' && source.reference === hash(check.evidence)));
+    }
+  }
+  if (requireKeyInventory) assert.ok(packet.keyInventories, 'Signed HTTPS server key inventory checkpoints are required');
+  if (packet.keyInventories) {
+    assert.ok(publicKeyPin, 'Use the public-key pin scenario to verify server key inventory');
+    requireShape(packet.keyInventories, names.slice(1));
+    for (const [index, name] of names.entries()) {
+      if (name === 'waiting') continue;
+      const { check } = cases[index];
+      const bundle = packet.keyInventories[name];
+      const inventory = openSignedEnvelope(bundle.inventory, 'trust-cbom', [scope.coordinator]).payload;
+      assert.deepEqual(inventory.coordinatorBuild, session.coordinatorBuild);
+      const verified = verifyWorkflowCbomEvidence(bundle, scope);
+      assert.equal(verified.requiredPairs, 1);
+      const [pair] = verified.pairs;
+      const peer = peerDigest(check);
+      assert.equal(pair.tlsCoverage, 'observed');
+      assert.equal(pair.tlsServerKeyCoverage, peer ? 'observed' : 'unknown');
+      assert.equal(pair.tlsServerKeyRef, peer ? cbomReference(verified.targetSha256, 'tls-server-key', peer) : undefined);
+      assert.equal(pair.certificateSha256, check.identitySha256);
+      assert.equal(pair.probeReceipt.probeSha256, hash(check.evidence));
+      assert.equal(pair.supportGroup, 'checkout-support');
     }
   }
   assert.deepEqual(cases.map(item => item.review.consumerReadiness), names.map(name => name === 'recovered' ? 'verified' : 'held'));
@@ -160,6 +186,7 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
     heldBeforeManualLoad: true, rejectedEarlyProbe: true, readiness: recovered.review.consumerReadiness,
     ...(publicKeyPin ? { rejectedDifferentPublicKey: true, heldWithoutPeerKey: true, acceptedReissuedLeaf: true } : { rejectedDifferentLeaf: true }),
     ...(packet.keyImpacts && { signedKeyImpactCheckpoints: Object.keys(packet.keyImpacts).length }),
+    ...(packet.keyInventories && { signedKeyInventoryCheckpoints: Object.keys(packet.keyInventories).length }),
     ...(probeReceiptVerified && { probeReceiptVerified }),
     ...(checkpointBuildsVerified && { checkpointBuildsVerified }),
     ...(packet.currentReviews && { currentConsumerReviewsVerified: true }),
@@ -288,6 +315,7 @@ async function capture(state, publicKeyPin) {
       kind: publicKeyPin ? 'consumer-digest' : 'certificate', id: previous.digest,
     })).evidence;
     const keyImpacts = {};
+    const keyInventories = {};
     const keySnapshot = async (name, fingerprint) => {
       if (!publicKeyPin) return;
       const settings = '/trust-settings/' + target;
@@ -310,6 +338,10 @@ async function capture(state, publicKeyPin) {
       assert.deepEqual(row.timing, review.timing);
       assert.deepEqual(row.applicationOutcome, review.applicationOutcome);
       currentReviews[name] = current;
+      if (publicKeyPin && name !== 'waiting') {
+        const query = '?' + new URLSearchParams({ workflow, format: 'evidence' });
+        keyInventories[name] = await api('reviewer', '/trust-settings/' + target + '/cbom' + query);
+      }
       return checkpoint;
     };
     const order = () => hash(randomUUID());
@@ -358,7 +390,7 @@ async function capture(state, publicKeyPin) {
     const plan = { schemaVersion: 2, workflow, version: enrollment.version, policy, consumer,
       previousDigest: previous.digest, replacementDigest: replacement.digest, requireCohortOutcomes: true };
     return { verification, session, plan, before, beforeImpact, waiting, earlyProbe, differentLeaf,
-      ...(publicKeyPin && { unknownPublicKey, keyImpacts }), recovered, currentReviews };
+      ...(publicKeyPin && { unknownPublicKey, keyImpacts, keyInventories }), recovered, currentReviews };
   } finally {
     service.closeAllConnections();
     await Promise.all([service, socket].filter(Boolean).map(server => new Promise(resolve => server.close(resolve))));
@@ -367,9 +399,10 @@ async function capture(state, publicKeyPin) {
 
 const [mode, value, revision, ...flags] = process.argv.slice(2);
 const allowedFlags = ['--public-key-pin', ...(mode === 'verify' ?
-  ['--require-reload-receipts', '--require-checkpoint-builds', '--require-current-review', '--require-first-use', '--require-key-impact'] : [])];
+  ['--require-reload-receipts', '--require-checkpoint-builds', '--require-current-review', '--require-first-use', '--require-key-impact',
+    '--require-key-inventory'] : [])];
 assert.ok(['capture', 'verify'].includes(mode) && value && flags.every(flag => allowedFlags.includes(flag)),
-  'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--public-key-pin] [--require-reload-receipts] [--require-checkpoint-builds] [--require-current-review] [--require-first-use] [--require-key-impact]');
+  'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--public-key-pin] [--require-reload-receipts] [--require-checkpoint-builds] [--require-current-review] [--require-first-use] [--require-key-impact] [--require-key-inventory]');
 assert.match(revision, gitCommit);
 const publicKeyPin = flags.includes('--public-key-pin');
 console.log(JSON.stringify(mode === 'capture' ? await capture(value, publicKeyPin) : verify(readJSON(value), revision, {
@@ -379,4 +412,5 @@ console.log(JSON.stringify(mode === 'capture' ? await capture(value, publicKeyPi
   requireCurrentReview: flags.includes('--require-current-review'),
   requireFirstUse: flags.includes('--require-first-use'),
   requireKeyImpact: flags.includes('--require-key-impact'),
+  requireKeyInventory: flags.includes('--require-key-inventory'),
 })));

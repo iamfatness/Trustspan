@@ -4,9 +4,9 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, requireShape } from './release-state.mjs';
-import { cbomDelegatedIdentity, cbomProbeReceipt, cbomReference, cbomSshComponents, cbomTlsComponents, cbomVerifierComponents, cbomWorkflowReference,
+import { cbomDelegatedIdentity, cbomProbeReceipt, cbomReference, cbomSshComponents, cbomTlsComponents, cbomTlsServerKey, cbomVerifierComponents, cbomWorkflowReference,
   cbomWorkflowScope, delegatedIdentityProfile, delegatedIdentityProperty, isSshHostKeyRef, tlsAnchorCoverageProfile,
-  workflowCbomEvidenceKind, workflowProbeReceiptProfile, workflowProbeReceiptProperty } from './trust-cbom.mjs';
+  tlsServerKeyCoverageProfile, tlsServerKeyProperty, workflowCbomEvidenceKind, workflowProbeReceiptProfile, workflowProbeReceiptProperty } from './trust-cbom.mjs';
 import { evaluateDecision } from './trust-decisions.mjs';
 import { sshOperation } from './trust-ssh.mjs';
 import { verifyCbomPeerBatches } from './trust-telemetry.mjs';
@@ -206,6 +206,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
   const tokenSignatures = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === 'token-signature');
   const delegatedIdentities = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === delegatedIdentityProfile);
   const anchorCoverage = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === tlsAnchorCoverageProfile);
+  const serverKeyCoverage = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === tlsServerKeyCoverageProfile);
   const probeReceiptCoverage = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === workflowProbeReceiptProfile);
   if (probeReceiptCoverage) assert.equal(snapshot.probeReceiptCutoff, true, 'CBOM probe receipt coverage requires signed workflow health with receipt timing');
   const pairs = snapshot.paths.flatMap(item => pathChecks(item).map(check => {
@@ -249,6 +250,14 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
       assert.ok(uses.includes(anchorRef) && anchor?.cryptoProperties?.assetType === 'certificate' &&
         anchor.hashes?.some(item => item.alg === 'SHA-256' && item.content === anchorSha256),
       'CBOM path is missing the signed TLS trust anchor');
+    }
+    const serverKey = serverKeyCoverage && cbomTlsServerKey(targetSha256, endpoint, check.trust === 'accepted' ? transport : null);
+    if (serverKey) {
+      assert.equal(property(tlsServerKeyCoverageProfile), serverKey.coverage, 'CBOM TLS server key coverage differs from signed health');
+      assert.equal(observedProperties.get(tlsServerKeyProperty), serverKey.reference, 'CBOM TLS server key differs from signed health');
+      if (serverKey.reference) {
+        assert.deepEqual(components.get(serverKey.reference), serverKey.component, 'CBOM TLS server key asset differs from the signed probe');
+      }
     }
     const rules = (snapshot.requiredTelemetry ?? []).filter(rule =>
       rule.profile === 'tls' && rule.path === binding.path && rule.vantage === (check.vantage ?? null));
@@ -299,6 +308,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     }
     return { path: binding.path, observer: check.vantage ?? null, supportGroup: item.owner?.id ?? null,
       ownerSource: item.ownerSource ?? null, tlsCoverage, tlsTrustAnchorCoverage,
+      ...(serverKey && { tlsServerKeyCoverage: serverKey.coverage, ...(serverKey.reference && { tlsServerKeyRef: serverKey.reference }) }),
       ...(probeReceipt && { probeReceipt }),
       ...(mtls && { mtls }),
       ...(sshCoverage && { ssh: sshCoverage }),
@@ -317,6 +327,8 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     observedPairs: pairs.filter(pair => pair.tlsCoverage === 'observed').length,
     unknownPairs: pairs.filter(pair => pair.tlsCoverage === 'unknown').length,
     ...(probeReceiptCoverage && { unknownProbeReceiptPairs: pairs.filter(pair => pair.probeReceipt.timing === 'unknown').length }),
+    ...(serverKeyCoverage && { observedServerKeyPairs: pairs.filter(pair => pair.tlsServerKeyCoverage === 'observed').length,
+      unknownServerKeyPairs: pairs.filter(pair => pair.tlsServerKeyCoverage === 'unknown').length }),
     observedTrustAnchorPairs: pairs.filter(pair => pair.tlsTrustAnchorCoverage === 'observed').length,
     unknownTrustAnchorPairs: pairs.filter(pair => pair.tlsTrustAnchorCoverage === 'unknown').length, pairs,
     ...(sshPairs.length && { sshRequiredPairs: sshPairs.length, sshHostVerifiedPairs: sshPairs.filter(pair => pair.ssh.hostTrust === 'verified').length,
