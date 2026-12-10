@@ -1761,7 +1761,8 @@ try {
   }, handoff: { group: handoffGroup, destination: {
     route: 'order-operations', type: 'webhook', endpointSha256: incidentDestinationFingerprint(handoffDestination), receiptSigner: handoffReceiptSigner,
   } } };
-  const approvedRoutingPlan = { ...pilotPlan, destinations: routingDestinations, requireRoutingPreflight: true };
+  const approvedRoutingPlan = { ...pilotPlan, destinations: routingDestinations, requireRoutingPreflight: true,
+    requireIncidentWindowCheckpoints: true };
   const routingEnrollment = approvePilotEnrollment(approvedRoutingPlan, approver.privateKey, verifying);
   const routingInput = { origin: base, token: reviewerAccess, enrollment: routingEnrollment, authorization, preflights: pilotPreflights };
   const routingEndpoint = '/' + partnerWorkflowId + '/pilot-routing-preflight';
@@ -1772,6 +1773,7 @@ try {
   const routingBaseline = await capturePilot('baseline', routingInput, verifying);
   assert.equal(countPilotNotices(), noticesBeforeRouting, 'The routing preflight must not send a notification');
   assert.ok(routingBaseline.baselineRouting);
+  assert.ok(routingBaseline.baselineIncidentWindow);
   const { payload: routingPayload } = openSignedEnvelope(routingBaseline.baselineRouting, 'trust-pilot-routing-preflight', [verifying.coordinator]);
   assert.equal(routingPayload.approvalSha256, hash(routingEnrollment));
   assert.ok([partnerDestination, pilotBackupUrl, handoffDestination].every(url => !JSON.stringify(routingPayload).includes(url)));
@@ -1781,10 +1783,11 @@ try {
     routingReviewConfig, files('routing-baseline.json', routingBaseline)], { encoding: 'utf8' }));
   assert.deepEqual(reviewedRoutingBaseline.baseline.routingPreflight.checks.map(check => [check.role, check.status]),
     [['primary', 'matched'], ['backup', 'matched'], ['handoff', 'matched']]);
+  assert.equal(reviewedRoutingBaseline.baseline.incidentWindow.signedCheckpoints, true);
   const routingInspection = await capturePilot('inspect-baseline', routingInput, verifying);
   assert.equal(routingInspection.review.status, 'ready');
   assert.deepEqual(Object.values(routingInspection.review.checks).map(check => check.status),
-    ['ready', 'ready', 'ready', 'ready', 'not-required']);
+    ['ready', 'ready', 'ready', 'ready', 'not-required', 'ready']);
   const inspectionFile = files('routing-inspection.json', routingInspection);
   const offlineInspection = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-capture.mjs', 'verify-inspection',
     routingReviewConfig, inspectionFile], { encoding: 'utf8' }));
@@ -1792,6 +1795,32 @@ try {
   assert.throws(() => verifyPilotBaselineInspection({ ...routingInspection, evidence: { ...routingInspection.evidence, graph: null } },
     routingInput, verifying), /Pilot inspection differs from the signed evidence and approved enrollment/);
   assert.equal(countPilotNotices(), noticesBeforeRouting, 'Inspection must not send a notification');
+  const olderCoordinator = (url, options) => {
+    if (url.pathname.endsWith('/incident-window')) url.searchParams.delete('includeCheckpoints');
+    return fetch(url, options);
+  };
+  const olderWindowInspection = await capturePilot('inspect-baseline', routingInput, verifying, { fetcher: olderCoordinator });
+  assert.equal(olderWindowInspection.review.status, 'hold');
+  assert.equal(olderWindowInspection.review.checks.incidentWindow.status, 'hold');
+  assert.match(olderWindowInspection.review.checks.incidentWindow.reason, /requires signed checkpoints and carry-in/);
+  assert.deepEqual(verifyPilotBaselineInspection(olderWindowInspection, routingInput, verifying), olderWindowInspection.review);
+  await assert.rejects(capturePilot('baseline', routingInput, verifying, { fetcher: olderCoordinator }),
+    /Baseline incident window requires signed checkpoints/);
+  const carriedIncident = async (url, options) => {
+    const response = await fetch(url, options);
+    if (!url.pathname.endsWith('/incident-window')) return response;
+    const { payload } = openSignedEnvelope(await response.json(), 'workflow-incident-window', [verifying.coordinator]);
+    payload.incidents = [{ id: hash('incident open from an earlier monitoring session'),
+      openedAt: new Date(Date.parse(payload.monitoringSince) - 1000).toISOString(), closedAt: null,
+      openingCheckpointSha256: hash('earlier session opening'), closingCheckpointSha256: null }];
+    return Response.json(seal(payload, coordinator.privateKey));
+  };
+  const carryInInspection = await capturePilot('inspect-baseline', routingInput, verifying, { fetcher: carriedIncident });
+  assert.equal(carryInInspection.review.checks.health.status, 'ready');
+  assert.equal(carryInInspection.review.status, 'hold');
+  assert.match(carryInInspection.review.checks.incidentWindow.reason, /incident was still open/);
+  await assert.rejects(capturePilot('baseline', routingInput, verifying, { fetcher: carriedIncident }),
+    /incident was still open/);
   const unavailableInspection = await capturePilot('inspect-baseline', routingInput, verifying, {
     fetcher: (url, options) => url.pathname.endsWith('/health-export') ?
       Response.json({ error: 'Untrusted provider response' }, { status: 503 }) : fetch(url, options),
@@ -1800,6 +1829,7 @@ try {
   assert.equal(unavailableInspection.review.checks.health.status, 'unavailable');
   assert.equal(unavailableInspection.review.checks.discovery.status, 'ready');
   assert.ok(unavailableInspection.evidence.routing, 'An unavailable health snapshot must not prevent collecting the signed routing receipt');
+  assert.equal(unavailableInspection.review.checks.incidentWindow.status, 'unavailable');
   assert.doesNotMatch(JSON.stringify(unavailableInspection), /Untrusted provider response/);
   // Exercise the live approval rules with ephemeral fixture keys. Published artifacts retain their fixture approval.
   const livePlan = { ...pilotPlan, evidenceClass: 'live-customer' };
@@ -1811,6 +1841,7 @@ try {
   assert.equal(liveApproval.requireIncidentWindowCheckpoints, true);
   const liveBaseline = await capturePilot('baseline', { ...routingInput, enrollment: liveEnrollment }, verifying, { requireLive: true });
   assert.ok(liveBaseline.baselineRouting, 'A new live approval must collect the signed route check without any routing flag in the draft');
+  assert.ok(liveBaseline.baselineIncidentWindow, 'A new live approval must collect the baseline incident window');
   const { payload: liveRouteCheck } = openSignedEnvelope(liveBaseline.baselineRouting, 'trust-pilot-routing-preflight', [verifying.coordinator]);
   assert.equal(liveRouteCheck.approvalSha256, hash(liveEnrollment));
   for (const field of ['requireRoutingPreflight', 'requireNoticeSequence', 'requireIncidentWindowCheckpoints']) {
@@ -2322,6 +2353,12 @@ try {
   const completedRoutingReview = verifyPilotReviewBundle(routingBundle, verifying);
   assert.equal(completedRoutingReview.completeBundleVerified, true);
   assert.deepEqual(completedRoutingReview.routingPreflight, reviewedRoutingBaseline.baseline.routingPreflight);
+  assert.deepEqual(completedRoutingReview.baselineIncidentWindow, reviewedRoutingBaseline.baseline.incidentWindow);
+  const { payload: lateBaselineWindow } = openSignedEnvelope(routingBundle.evidence.baselineIncidentWindow,
+    'workflow-incident-window', [verifying.coordinator]);
+  lateBaselineWindow.at = completedRoutingReview.recoveryVerifiedAt;
+  assert.throws(() => verifyPilotReviewBundle({ ...routingBundle, evidence: { ...routingBundle.evidence,
+    baselineIncidentWindow: seal(lateBaselineWindow, coordinator.privateKey) } }, verifying), /before the opening failure/);
   const { payload: openingRoutingIncident } = openSignedEnvelope(routingBundle.evidence.recovery, 'trust-incident', [verifying.coordinator]);
   const lateRouting = seal({ ...routingPayload, at: new Date(Date.parse(openingRoutingIncident.events[0].at) + 1).toISOString() },
     coordinator.privateKey);
