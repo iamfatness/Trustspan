@@ -58,7 +58,14 @@ wait_for_tunnel() {
 }
 
 record_readiness_failure() {
-  local attempt="$1"
+  local attempt="$1" retry_delay="$2" assigned=false
+  if [[ -n "$endpoint" ]]; then assigned=true; fi
+  jq -n --argjson attempt "$attempt" --argjson assigned "$assigned" --argjson retryDelay "$retry_delay" \
+    --arg provisioning "$provisioning_status" --arg readiness "$readiness_status" '
+    def http_status: if . == "" or . == "000" then null else tonumber end;
+    {attempt: $attempt, hostnameAssigned: $assigned, provisioningHttpStatus: ($provisioning | http_status),
+      readinessHttpStatus: ($readiness | http_status), retryDelaySeconds: $retryDelay}
+  ' > "$output_dir/tunnel-attempt-$attempt.json"
   printf 'Quick Tunnel attempt %s did not reach the staging origin (last HTTP status: %s).\n' \
     "$attempt" "${readiness_status:-none}" >&2
   cat "$scratch/cloudflared.log" >&2
@@ -73,18 +80,30 @@ record_readiness_failure() {
 }
 
 ready=false
-for attempt in 1 2; do
+for attempt in 1 2 3; do
   : > "$scratch/readiness.log"
   start_tunnel
   if wait_for_tunnel; then
     ready=true
     break
   fi
-  record_readiness_failure "$attempt"
+  provisioning_status="$(sed -nE 's/.*quick tunnel provisioning failed with status ([1-5][0-9][0-9])([^0-9].*)?$/\1/p' \
+    "$scratch/cloudflared.log" | tail -n 1)"
+  retry_delay=0
+  if (( attempt < 3 )) && [[ "$provisioning_status" == 429 || "$readiness_status" == 429 ]]; then
+    retry_delay=$((15 * attempt + RANDOM % 10))
+  fi
+  record_readiness_failure "$attempt" "$retry_delay"
   stop_tunnel
+  if (( retry_delay )); then
+    printf 'Cloudflare rate limited the tunnel. Retrying in %s seconds.\n' "$retry_delay" >&2
+    sleep "$retry_delay"
+  elif (( attempt >= 2 )); then
+    break
+  fi
 done
 if [[ "$ready" != true ]]; then
-  echo 'Cloudflare did not deliver the staging health request after two Quick Tunnel attempts' >&2
+  printf 'Cloudflare did not deliver the staging health request after %s Quick Tunnel attempts.\n' "$attempt" >&2
   exit 1
 fi
 
