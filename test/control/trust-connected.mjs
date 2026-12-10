@@ -23,7 +23,7 @@ import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { signWorkflowPortfolioReview, verifySignedPortfolioReview } from '../../src/trust-portfolio.mjs';
 import { approveTransitionCriteria, verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
-import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
+import { verifyIncidentMetrics, verifyRetainedIncidentResponse } from '../../src/trust-incident-metrics.mjs';
 import { capturePilot, verifyPilotBaselineInspection, verifyPilotReapproval } from '../../src/trust-pilot-capture.mjs';
 import { approvePilotEnrollment, assertPilotApprovedDestinations, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
 import { signPilotReviewReceipt, verifyPilotReviewReceipt } from '../../src/trust-pilot-review-receipt.mjs';
@@ -837,6 +837,8 @@ try {
   assert.deepEqual(newReceiver.event.recipients, [reassignment.group]);
   assert.ok(!routedReceipts.some(item => item.route === 'payments-on-call' && item.event.id === backupIncident.id &&
     item.event.kind === 'trust-incident-reassigned'));
+  const backupPending = await api('/checkout/incident-export?id=' + backupIncident.id);
+  verifyTrustExport(backupPending, 'trust-incident', evidenceScope);
   rejectPaymentsNotice = false;
   await postProbe(payments.id);
   const backupRouting = await until('backup recovery confirmed and exportable', async () => {
@@ -867,6 +869,18 @@ try {
   assert.equal((await request(access, incidentEndpoint, { ...reassignment, request: randomUUID(), group: ciId(paymentsSupport),
     previousAssignment: reassignment.request })).status, 409);
   const { payload: badHandoff } = openSignedEnvelope(backupRouting, 'trust-incident', [verificationScope(verification).coordinator]);
+  const pendingBackupResponse = openSignedEnvelope(backupPending, 'trust-incident', [evidenceScope.coordinator]).payload;
+  verifyRetainedIncidentResponse(pendingBackupResponse, badHandoff);
+  const hiddenPrimaryRetry = structuredClone(badHandoff);
+  const backupOpeningNotice = hiddenPrimaryRetry.deliveries.find(item => item.kind === 'trust-incident-opened');
+  backupOpeningNotice.routeStates = backupOpeningNotice.routeStates.filter(item => item.deliveryId !== failedPrimary.deliveryId);
+  assert.equal(verifyTrustExport(seal(hiddenPrimaryRetry, coordinator.privateKey), 'trust-incident', evidenceScope).recoveryVerified, true);
+  assert.throws(() => verifyRetainedIncidentResponse(pendingBackupResponse, hiddenPrimaryRetry), /omitted a signed pending route/);
+  const rewrittenRejection = structuredClone(badHandoff);
+  rewrittenRejection.deliveries.find(item => item.kind === 'trust-incident-opened').routeStates
+    .find(item => item.deliveryId === failedPrimary.deliveryId).status = 'route-unavailable';
+  assert.equal(verifyTrustExport(seal(rewrittenRejection, coordinator.privateKey), 'trust-incident', evidenceScope).recoveryVerified, true);
+  assert.throws(() => verifyRetainedIncidentResponse(pendingBackupResponse, rewrittenRejection), /changed the signed pending route status/);
   const wrongTeam = structuredClone(badHandoff);
   wrongTeam.deliveries.find(item => item.kind === 'trust-incident-reassigned').acceptedDestinations
     .find(item => item.route === 'checkout-operations').group = ciId(paymentsSupport);
@@ -2392,6 +2406,14 @@ try {
   assert.equal(verifyTrustExport(discardedAcceptance, 'trust-incident', verifying).recoveryVerified, true);
   assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
     recovery: discardedAcceptance } }, verifying), /Recovery omitted a signed pending destination acceptance/);
+  const changedConfirmation = openSignedEnvelope(automatedBundle.evidence.recovery, 'trust-incident', [verifying.coordinator]).payload;
+  const changedOpening = changedConfirmation.deliveries.find(item => item.kind === 'trust-incident-opened');
+  assert.ok(changedOpening.confirmedAt < changedConfirmation.at);
+  changedOpening.confirmedAt = new Date(Date.parse(changedOpening.confirmedAt) + 1).toISOString();
+  const inconsistentRecovery = seal(changedConfirmation, coordinator.privateKey);
+  assert.equal(verifyTrustExport(inconsistentRecovery, 'trust-incident', verifying).recoveryVerified, true);
+  assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
+    recovery: inconsistentRecovery } }, verifying), /Recovery changed the signed pending notice confirmedAt/);
   assert.equal(automatedReview.cbomCoverage.workflowHealthBound, true);
   const automatedBundleFile = files('captured-pilot-bundle.json', automatedBundle);
   const automatedReviewArgs = ['src/trust-pilot-review.mjs', 'verify-bundle', automatedBundleFile, pilotVerification,
