@@ -852,6 +852,11 @@ try {
     standbyServer = await startCoordinator(configPath, restoredFile, integrations, cert, token);
     const { api } = standbyServer;
     assert.deepEqual(await api('/health'), { status: 'reconcile-only' });
+    const queueHealthPath = '/api/v1/trust-workflows/' + targetId + '/notification-health';
+    const queueHealth = async () => verifyTrustExport(await api(queueHealthPath), 'trust-notification-health', scope);
+    const heldQueue = await queueHealth();
+    assert.equal(heldQueue.routing, 'reconcile-only');
+    assert.deepEqual(heldQueue.backlog, { pending: 1, queued: 1, retrying: 0, unrouted: 0, held: 0, oldestPendingAt: opened.at });
     const heldIncident = await api(reportPath);
     assert.equal(heldIncident.response.reconcileOnly, true);
     assert.equal(heldIncident.response.windowsRollbacks, undefined);
@@ -906,6 +911,10 @@ try {
     assert.equal(waiting.status, 'queued');
     assert.equal(waiting.waitingForEarlierAlert, true);
     assert.equal(waiting.events[0].kind, 'trust-incident-opened');
+    const resumedQueue = await queueHealth();
+    assert.equal(resumedQueue.routing, 'configured');
+    assert.equal(resumedQueue.backlog.pending, 2);
+    assert.equal(resumedQueue.backlog.oldestPendingAt, heldQueue.backlog.oldestPendingAt);
     await until('all opening retries', () => deliveries.length >= 7);
     const openingRetries = deliveries.slice(4);
     assert.deepEqual(openingRetries.map(item => item.destination).sort(),
@@ -930,6 +939,10 @@ try {
       assert.deepEqual([...receipts.values()].filter(item => item.destination === destination).map(item => item.kind),
         ['trust-incident-opened', 'trust-incident-recovered']);
     }
+    const drainedQueue = await queueHealth();
+    assert.equal(drainedQueue.routing, 'configured');
+    assert.equal(drainedQueue.backlog.pending, 0);
+    assert.equal(drainedQueue.backlog.oldestPendingAt, null);
     assert.equal(closed.response.reconcileOnly, false);
     assert.deepEqual(closed.events.slice(0, -1), heldIncident.events);
     assert.equal(closed.events.at(-1).open, false);
