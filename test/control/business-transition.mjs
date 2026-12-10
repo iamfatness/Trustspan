@@ -16,12 +16,12 @@ const selections = { legacy: ['x25519'], successor: ['mlkem768'], hybrid: [hybri
 export const businessCriteria = { schemaVersion: 2, purpose, minimumAdoptionPercent: 100, minimumAttemptsPerCohort: 1,
   acceptedSelections: selections.hybrid, requireApplicationOutcome: true };
 
-function businessTransitionOperations({ binding, observerFiles, endpoint, caFile, application, io }, from) {
+function businessTransitionOperations({ binding, observerFiles, endpoint, caFile, application, io, bindEndpoint = false }, from) {
   async function observe(vantage, order) {
     await delay(2);
     const request = { ...binding, vantage, operationSha256: hash({ order, vantage, version: binding.version, from }) };
     const probe = await runTrustProbe({ ...request, signingKeyFile: observerFiles[vantage], url: endpoint, expectedStatus: 200,
-      expectedBodySha256: digest(transitionResponse), caFile, disallowedIdentities: [] });
+      expectedBodySha256: digest(transitionResponse), caFile, bindEndpoint, disallowedIdentities: [] });
     await io.probe(probe);
     return request;
   }
@@ -47,13 +47,16 @@ export async function captureBusinessTransition(context) {
     await outcome(await observe('settlement', 'failed-order'), 'failed');
     const failedReport = await io.transition({ ...input, to: null });
     const failedHealth = await io.health();
+    await io.captureAlgorithmLookup?.('failed');
     const pending = await observe('settlement', 'pending-order');
     assert.ok(Date.now() < cutoff, 'Collect the settlement probes before the approved cutoff');
     await delay(cutoff - Date.now() + 20);
     const report = await io.transition({ ...input, to });
     const pendingHealth = await io.health();
+    await io.captureAlgorithmLookup?.('pending');
     await outcome(pending, 'passed');
     const recoveredHealth = await io.health();
+    await io.captureAlgorithmLookup?.('recovered');
     await outcome(await observe('settlement', 'later-order'), 'passed');
     const laterHealth = await io.health();
     return { approval, report, pendingHealth, recoveredHealth, laterHealth, failedReport, failedHealth };
@@ -131,6 +134,7 @@ export async function captureLatestTransition(context) {
     const initial = await checkpoint(0);
     await outcome(await negotiate('settlement', 'X25519', 'settlement-regressed'), 'passed');
     const regressed = await checkpoint(1);
+    await io.captureAlgorithmLookup?.('regressed');
     const order = await negotiate('settlement', hybridGroup, 'settlement-restored');
     const pending = await checkpoint(2);
     await outcome(order, 'passed');
