@@ -189,12 +189,26 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
     assert.deepEqual(cohort.ldapsEndpoint, endpoint?.operation === ldapsOperation ? endpoint : undefined,
       'Transition LDAPS endpoint differs from the signed workflow');
     const check = checks.get(key);
-    if (report.probeReceiptCutoff && check?.evidence && Object.hasOwn(check, 'probeReceivedAt')) {
-      const digest = hash(check.evidence);
-      const sample = cohort.samples.find(item => item.observationSha256 === digest);
-      if (sample) assert.equal(sample.probeReceivedAt, check.probeReceivedAt,
+    if (!check?.evidence) continue;
+    const digest = hash(check.evidence);
+    const sample = cohort.samples.find(item => item.observationSha256 === digest);
+    if (!sample) continue;
+    if (report.probeReceiptCutoff && Object.hasOwn(check, 'probeReceivedAt')) {
+      assert.equal(sample.probeReceivedAt, check.probeReceivedAt,
         'Signed transition and workflow health have different receipt times for the same probe');
     }
+    const decision = profile && check.decisions?.find(item => item.purpose === 'operation');
+    if (!decision?.evidence) continue;
+    const reference = hash(decision.evidence);
+    if (sample.verifierSha256 === reference && Object.hasOwn(sample, 'verifierReceivedAt')) {
+      assert.equal(sample.verifierReceivedAt, decision.receivedAt,
+        'Signed transition and workflow health have different receipt times for the same verifier decision');
+    }
+    // Later health can show a decision that could not enter the original reporting window.
+    const inWindow = decision.observedAt >= report.lowerBound && decision.observedAt <= report.to && decision.receivedAt <= report.to;
+    const includedResult = decision.decision.result !== 'unverified' || Object.hasOwn(report, 'verifierOutcomes');
+    if (inWindow && includedResult) assert.equal(sample.verifierSha256, reference,
+      'Transition omitted the verifier decision available for the same probe at the cutoff');
   }
 
   return {

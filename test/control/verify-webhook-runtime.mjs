@@ -8,13 +8,13 @@ import { hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyRiskNotification } from '../../src/trust-risk-evidence.mjs';
 import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
-import { verifyApprovedTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
+import { verifyApprovedTransitionCoverage, verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 
 const [file, revision, ...flags] = process.argv.slice(2);
 assert.ok(file && revision && flags.every(flag => ['--require-owned-staging', '--require-webhook-signer-lookup',
   '--require-webhook-advisory', '--require-webhook-algorithm-lookup', '--require-webhook-signature-cbom',
-  '--require-webhook-signature-transition'].includes(flag)),
-  'Usage: node test/control/verify-webhook-runtime.mjs evidence.json source-commit [--require-owned-staging] [--require-webhook-signer-lookup] [--require-webhook-advisory] [--require-webhook-algorithm-lookup] [--require-webhook-signature-cbom] [--require-webhook-signature-transition]');
+  '--require-webhook-signature-transition', '--require-transition-verifier-cutoff'].includes(flag)),
+  'Usage: node test/control/verify-webhook-runtime.mjs evidence.json source-commit [--require-owned-staging] [--require-webhook-signer-lookup] [--require-webhook-advisory] [--require-webhook-algorithm-lookup] [--require-webhook-signature-cbom] [--require-webhook-signature-transition] [--require-transition-verifier-cutoff]');
 assert.match(revision, /^[a-f0-9]{40}$/);
 const { verification, evidence, checkpoints, session } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -277,7 +277,8 @@ function verifyWebhookCbom(packets) {
 }
 
 function verifySignatureTransition(proof) {
-  requireShape(proof, ['initialAttempts', 'approval', 'report', 'pending', 'recovered']);
+  requireShape(proof, ['initialAttempts', 'approval', 'report', 'pending', 'recovered',
+    ...(Object.hasOwn(proof, 'beforeReceipt') ? ['beforeReceipt'] : [])]);
   const earlier = verifyTrustExport(proof.initialAttempts, 'trust-transition', scope);
   const attemptManifest = signed(proof.initialAttempts, 'trust-transition');
   assert.equal(attemptManifest.purpose, 'webhook-signature');
@@ -321,6 +322,21 @@ function verifySignatureTransition(proof) {
   assert.deepEqual([sample.selection, sample.result, sample.observationSha256, sample.probeReceivedAt, sample.verifierSha256, sample.verifierReceivedAt],
     ['ed25519', 'succeeded', hash(recoveredCheck.evidence), recoveredCheck.probeReceivedAt, hash(recoveredCheck.decisions[0].evidence),
       recoveredCheck.decisions[0].receivedAt]);
+  if (proof.beforeReceipt) {
+    const early = signed(proof.beforeReceipt, 'trust-transition');
+    const review = verifyTransitionCoverage(proof.beforeReceipt, proof.recovered, scope);
+    if (ownedStaging) assert.deepEqual(early.coordinatorBuild, transition.coordinatorBuild);
+    assert.equal(early.purpose, transition.purpose);
+    assert.equal(early.from, transition.from);
+    assert.ok(early.to < sample.verifierReceivedAt && sample.verifierReceivedAt <= transition.to);
+    const [pendingCohort] = early.cohorts;
+    assert.deepEqual([pendingCohort.path, pendingCohort.vantage, pendingCohort.samples.length], [path, null, 1]);
+    const [unverifiedSample] = pendingCohort.samples;
+    assert.deepEqual([unverifiedSample.observationSha256, unverifiedSample.probeReceivedAt, unverifiedSample.selection,
+      unverifiedSample.result, unverifiedSample.verifierOutcome],
+    [sample.observationSha256, sample.probeReceivedAt, null, 'inconclusive', 'missing-decision']);
+    assert.equal(review.verifierReceiptsVerified, 0);
+  }
   const approvalResults = [[proof.pending, 'hold', 'unverified'], [proof.recovered, 'meets-criteria', 'passed']];
   for (const [health, readiness, application] of approvalResults) {
     const review = verifyApprovedTransitionCoverage(proof.report, health, proof.approval, scope);
@@ -385,6 +401,8 @@ function verifyAdvisoryDispatch(proof) {
 }
 
 if (flags.includes('--require-webhook-signature-transition')) assert.ok(fixture.signatureTransition, 'Missing signed webhook signature transition');
+if (flags.includes('--require-transition-verifier-cutoff')) assert.ok(fixture.signatureTransition?.beforeReceipt,
+  'Missing signed transition before the verifier decision arrived');
 const webhookSignatureTransitionVerified = fixture.signatureTransition && verifySignatureTransition(fixture.signatureTransition);
 if (flags.includes('--require-webhook-signature-cbom')) assert.ok(fixture.cbomCheckpoints, 'Missing signed webhook signature CBOM checkpoints');
 const webhookSignatureCbomVerified = fixture.cbomCheckpoints && verifyWebhookCbom(fixture.cbomCheckpoints);
@@ -398,4 +416,5 @@ console.log(JSON.stringify({ evidenceClass: ownedStaging ? 'owned-staging' : 'fi
   duplicateDenialVerified: true, expiredRetirementWasUnknown: true, retiredPublisherDenialVerified: true, pendingOutcomeVerified: true, recoveryVerified: true,
   ...(webhookSignerLookupVerified && { webhookSignerLookupVerified }), ...(webhookAdvisoryDispatchVerified && { webhookAdvisoryDispatchVerified }),
   ...(webhookAlgorithmLookupVerified && { webhookAlgorithmLookupVerified }), ...(webhookSignatureCbomVerified && { webhookSignatureCbomVerified }),
-  ...(webhookSignatureTransitionVerified && { webhookSignatureTransitionVerified }) }));
+  ...(webhookSignatureTransitionVerified && { webhookSignatureTransitionVerified }),
+  ...(fixture.signatureTransition?.beforeReceipt && { transitionVerifierCutoffVerified: true }) }));

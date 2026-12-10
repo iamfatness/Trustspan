@@ -20,7 +20,7 @@ import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { verifyRiskNotification } from '../src/trust-risk-evidence.mjs';
 import { createSignedWebhookVerifier } from '../src/trust-webhook-verifier.mjs';
-import { approveTransitionCriteria } from '../src/trust-transition-coverage.mjs';
+import { approveTransitionCriteria, verifyApprovedTransitionCoverage } from '../src/trust-transition-coverage.mjs';
 import { transitionReport } from '../src/trust-transitions.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
@@ -52,6 +52,7 @@ let server;
 // Leave room to replay an expired observation at a past cutoff without waiting during the fixture.
 let clock = stage ? Date.now() : Date.now() - 80_000;
 let inboxUnavailable = false;
+let delayedDecision;
 const targetId = scope.selected.targetId;
 const observerKey = stage ? read('observer-signing.key') : observer.privateKey;
 const decisionKey = stage ? read('webhook-verifier.key') : gateway.privateKey;
@@ -163,7 +164,8 @@ try {
         delete payload.webhookSignatureAlgorithm;
         decisionEvidence = seal(payload, decisionKey);
       }
-      await observe('verifier', decisionEvidence);
+      if (operationSha256 === hash('recovered') && result.authorized) delayedDecision = decisionEvidence;
+      else await observe('verifier', decisionEvidence);
       if (result.telemetry) await observe('telemetry', result.telemetry);
       res.writeHead(result.authorized ? 202 : result.duplicate ? 409 : 403).end();
     } catch (error) {
@@ -269,7 +271,7 @@ try {
   }
   const initialAttempts = await measureTransition(incidentHealth.since, incidentHealth.at);
   const transitionAt = advance();
-  const window = { from: new Date(transitionAt).toISOString(), to: new Date(transitionAt + 8_000).toISOString() };
+  const window = { from: new Date(transitionAt).toISOString(), to: new Date(transitionAt + 12_000).toISOString() };
   const transitionApproval = approveTransitionCriteria({ schemaVersion: 1, evidenceClass: stage ? 'owned-staging' : 'fixture',
     workflow, version, policy, monitoringSince: incidentHealth.since, ...window, selections: transitionQuery.selections,
     criteria: { schemaVersion: 3, purpose: transitionQuery.purpose, acceptedSelections: ['ed25519'], minimumAdoptionPercent: 100,
@@ -277,6 +279,11 @@ try {
   }, scope, stage ? read('webhook-transition-approver.key') : operator.privateKey, transitionAt);
   if (stage) await delay(2);
   const finalOperation = await submit('recovered', 202);
+  const beforeReceipt = await measureTransition(window.from, new Date(advance()).toISOString());
+  assert.ok(delayedDecision, 'Expected the accepted receipt from the webhook receiver');
+  if (stage) await delay(2);
+  advance();
+  await observe('verifier', delayedDecision);
   await submit('recovered', 403, { id: 'msg_retire_expired', keys: [predecessor], route: '/retirement', skew: -121 });
   const unverifiedRetirement = await health();
   assert.equal(unpackHealth(unverifiedRetirement).paths[0].decisions[1].status, 'unverified');
@@ -291,7 +298,7 @@ try {
   signerLookups.pendingRetired = await lookup(retiredCredentialSha256);
   if (stage) await delay(Math.max(0, Date.parse(window.to) - Date.now() + 1));
   else clock = Math.max(clock, Date.parse(window.to) + 1);
-  const signatureTransition = { initialAttempts, approval: transitionApproval,
+  const signatureTransition = { initialAttempts, beforeReceipt, approval: transitionApproval,
     report: await measureTransition(window.from, window.to), pending: await health() };
   await acknowledge(finalOperation, true);
   signatureTransition.recovered = await health();
@@ -308,6 +315,22 @@ try {
   if (!stage) {
     algorithmLookups.expired = await algorithmLookup('ED25519', clock + 60_001);
     cbomCheckpoints.expired = await workflowCbom(clock + 60_001);
+    const { payload: changedReceipt } = openSignedEnvelope(signatureTransition.report, 'trust-transition', [scope.coordinator]);
+    const [changedSample] = changedReceipt.cohorts[0].samples;
+    changedSample.verifierReceivedAt = new Date(Date.parse(changedSample.verifierReceivedAt) + 1).toISOString();
+    const changedReport = seal(changedReceipt, coordinator.privateKey);
+    verifyTrustExport(changedReport, 'trust-transition', scope, new Map(), clock);
+    assert.throws(() => verifyApprovedTransitionCoverage(changedReport, signatureTransition.recovered, transitionApproval, scope, clock),
+      /different receipt times for the same verifier decision/);
+
+    const { payload: omittedReceipt } = openSignedEnvelope(beforeReceipt, 'trust-transition', [scope.coordinator]);
+    omittedReceipt.to = changedReceipt.to;
+    omittedReceipt.at = changedReceipt.at;
+    const omittedReport = seal(omittedReceipt, coordinator.privateKey);
+    verifyTrustExport(omittedReport, 'trust-transition', scope, new Map(), clock);
+    assert.throws(() => verifyApprovedTransitionCoverage(omittedReport, signatureTransition.recovered, transitionApproval, scope, clock),
+      /omitted the verifier decision available for the same probe/);
+
     const { payload: inventory } = openSignedEnvelope(cbomCheckpoints.recovered.inventory, 'trust-cbom', [scope.coordinator]);
     const property = inventory.bom.services[0].properties.find(item => item.name === webhookSignatureProperty);
     property.value = JSON.stringify({ source: decision.source, status: 'unknown' });
