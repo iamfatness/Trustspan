@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { operationBinding } from './trust-outcomes.mjs';
+import { operationBinding, previousOperationCoverage } from './trust-outcomes.mjs';
 
 const date = value => new Date(value).toISOString();
 const profiles = ['delegated-action', 'signed-webhook', 'federated-session', 'artifact-signature'];
@@ -146,33 +146,26 @@ export class TrustDecisions {
     return { payload, evidence, receivedAt: row.received_at };
   }
 
-  assess(check, rule, keys, now, since, maxAgeSeconds) {
+  assess(check, rule, keys, now, since, maxAgeSeconds, { includeCoverageBasis = false } = {}) {
     const at = date(now);
     const expires = value => Number.isFinite(Date.parse(value)) ? date(Date.parse(value) + maxAgeSeconds * 1000) : null;
     const binding = check?.operationSha256 ? operationBinding(check) : null;
     const read = purpose => {
       const empty = { purpose, status: 'missing', decision: null, observedAt: null, receivedAt: null, expiresAt: null,
         coverageExpiresAt: expires(since), evidence: null };
-      if (!binding) return empty;
+      if (!binding) return includeCoverageBasis ? { ...empty, coverageBasis: null } : empty;
       const row = this.db.prepare('SELECT document,received_at FROM trust_verifier_events WHERE scope=? AND workflow=? AND version=? AND path=?' +
         " AND stream=? AND operation=? AND purpose=? AND observed_at BETWEEN ? AND ? AND received_at<=?" +
         " ORDER BY result='unverified',observed_at DESC,event LIMIT 1")
         .get(...binding, purpose, since, at, at);
-      const coverage = () => {
-        const last = this.db.prepare('SELECT e.observed_at FROM trust_verifier_events e JOIN trust_operation_checks c' +
-          ' USING(scope,workflow,version,path,stream,operation) WHERE e.scope=? AND e.workflow=? AND e.version=? AND e.path=?' +
-          " AND e.stream=? AND e.purpose=? AND e.result<>'unverified' AND e.observed_at BETWEEN ? AND ? AND e.received_at<=?" +
-          ' AND c.observed_at BETWEEN ? AND ? ORDER BY e.observed_at DESC LIMIT 1')
-          .get(...binding.slice(0, -1), purpose, since, at, at, since, at);
-        return expires(last?.observed_at ?? since);
-      };
-      if (!row) return { ...empty, coverageExpiresAt: coverage() };
+      const coverage = () => previousOperationCoverage(this.db, binding, since, at, expires, { purpose, includeEvidence: includeCoverageBasis });
+      if (!row) return { ...empty, ...coverage() };
       const evidence = JSON.parse(row.document);
       const { payload: decision, signer } = openSignedEnvelope(evidence, 'workflow-verifier', keys);
       matchDecisionRule(decision, signer, rule);
       const expiresAt = expires(decision.observedAt);
       return { ...empty, status: evaluateDecision(rule, decision, now, maxAgeSeconds), decision, observedAt: decision.observedAt,
-        receivedAt: row.received_at, expiresAt, coverageExpiresAt: decision.result === 'unverified' ? coverage() : expiresAt, evidence };
+        receivedAt: row.received_at, expiresAt, ...(decision.result === 'unverified' ? coverage() : { coverageExpiresAt: expiresAt }), evidence };
     };
     return [read('operation'), ...(rule.retiredCredentialSha256 ? [read('retirement')] : [])];
   }

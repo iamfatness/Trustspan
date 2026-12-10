@@ -21,8 +21,8 @@ export function measureWorkflowCoverage(snapshot, at) {
     const freshness = !Number.isFinite(age) ? 'missing' : age < 0 || timing === 'after-cutoff' ? 'future' :
       age >= freshnessMs ? 'stale' : 'current';
     const expiresAt = Number.isFinite(observedAt) ? new Date(observedAt + freshnessMs).toISOString() : null;
-    const basis = kind === 'application-outcome' && receipt.coverageBasis;
-    const basisAfterCutoff = basis && (basis.probeReceivedAt > at || basis.outcomeReceivedAt > at ||
+    const basis = receipt.coverageBasis;
+    const basisAfterCutoff = basis && (basis.probeReceivedAt > at || (basis.outcomeReceivedAt ?? basis.decisionReceivedAt) > at ||
       Date.parse(receipt.coverageExpiresAt) - freshnessMs > sampledAt);
     const coverageDeadline = basisAfterCutoff ? null :
       kind === 'probe' ? expiresAt ?? receipt.expiresAt ?? null : receipt.coverageExpiresAt ?? expiresAt;
@@ -80,6 +80,7 @@ export function verifyWorkflowCoverage(document, scope, now = Date.now(), { wind
     workflow: payload.workflow, policy: payload.policy,
     status: windowEnd !== undefined ? summaryState(measured.pairs) : verified.status, evidenceSha256: hash(document),
     ...(payload.applicationCoverageBasis && { applicationCoverageBasisVerified: true }),
+    ...(payload.verifierCoverageBasis && { verifierCoverageBasisVerified: true }),
     ...(windowEnd !== undefined && { capturedAt: payload.at, capturedStatus: verified.status, monitoringSince: payload.since }),
     ...measured,
   };

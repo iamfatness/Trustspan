@@ -2123,6 +2123,13 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     if (observedAt && receivedAt !== undefined && receivedAt !== observedAt) put(parent, 'p',
       receivedAt ? source + ' received · ' + new Date(receivedAt).toLocaleString() : source + ' receipt time · Unknown', 'meta');
   };
+  const paintOverdueCoverage = (parent, source, record) => {
+    const deadline = record.coverageExpiresAt;
+    if (['missing', 'unverified'].includes(record.status) && deadline && deadline <= workflow.coverage?.at) {
+      const line = put(parent, 'p', source + ' coverage overdue · ', 'meta');
+      put(line, 'time', new Date(deadline).toLocaleString()).dateTime = deadline;
+    }
+  };
   for (const { path, status, observedAt, probeReceivedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome, decisions } of workflow.health.paths) {
     const item = put(paths, 'li', '', 'trust-path');
     const line = put(item, 'div', '', 'trust-heading');
@@ -2140,11 +2147,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       put(parent, 'p', [outcome.provenance === 'synthetic' ? 'Synthetic outcome' : 'Application outcome', label(outcome.status),
         outcome.assertion, outcome.source, outcome.observedAt && new Date(outcome.observedAt).toLocaleString()].filter(Boolean).join(' · '), 'meta');
       paintReceiptTiming(parent, 'Application outcome', outcome.observedAt, outcome.receivedAt);
-      const deadline = outcome.coverageExpiresAt;
-      if (['missing', 'unverified'].includes(outcome.status) && deadline && deadline <= workflow.coverage?.at) {
-        const line = put(parent, 'p', 'Application coverage overdue · ', 'meta');
-        put(line, 'time', new Date(deadline).toLocaleString()).dateTime = deadline;
-      }
+      paintOverdueCoverage(parent, 'Application', outcome);
     };
     const paintEffectiveCaa = (parent, audit) => {
       if (!audit) return;
@@ -2158,8 +2161,9 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     const paintDecisions = (parent, records) => {
       for (const record of records ?? []) {
         const decision = record.decision;
-        const details = put(parent, 'details', '', 'trust-draft');
         const title = record.purpose === 'retirement' ? 'Retired credential check' : 'Verifier decision';
+        paintOverdueCoverage(parent, title, record);
+        const details = put(parent, 'details', '', 'trust-draft');
         put(details, 'summary', [title, label(record.status), decision?.source].filter(Boolean).join(' · '));
         if (!decision) {
           put(details, 'p', 'Awaiting a signed decision for this operation.', 'meta');

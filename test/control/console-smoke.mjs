@@ -4333,6 +4333,9 @@ try {
     ci: { id: 'coverage-ledger', owner, support: { id: 'coverage-ledger-support', name: 'Ledger support' } } };
   const ledgerPath = { id: hash({ from: coverageEntry.id, to: ledgerEntry.id }), from: coverageEntry, to: ledgerEntry, sources: ['cmdb'] };
   const ledgerOutcome = { assertion: 'order-recorded', source: 'coverage-ledger', provenance: 'application' };
+  const ledgerVerifier = { profile: 'signed-webhook', source: 'coverage-order-verifier', action: 'verify-order',
+    signer: evidenceKeyId(verifierObserver.publicKey), issuerSha256: null, audienceSha256: null,
+    retiredCredentialSha256: hash('coverage-retired-publisher') };
   const seededAt = Date.now();
   const startedAt = seededAt - 120_000;
   const freshnessPolicy = hash('observer freshness policy');
@@ -4350,6 +4353,7 @@ try {
       maxAgeSeconds: 60, vantages: { [expiryCheckoutPath.id]: [{ id: 'expired-observer', signer: evidenceKeyId(observer.publicKey) },
         { id: 'current-observer', signer: evidenceKeyId(partnerObserver.publicKey) }] },
       outcomes: { [ledgerPath.id]: { ...ledgerOutcome, signer: evidenceKeyId(outcomeObserver.publicKey) } },
+      decisions: { [ledgerPath.id]: ledgerVerifier },
     }, startedAt);
     workflows.monitor(selected.targetId, coverageWorkflow, 'operator-console', { version: enrollment.version, policy: freshnessPolicy }, startedAt);
     const { payload: firstProbe } = openSignedEnvelope(workflowCheck, 'workflow-check', scope.trust.evidenceKeys);
@@ -4369,6 +4373,17 @@ try {
     workflows.observeOutcome(selected.targetId, coverageWorkflow, signWorkflowOutcome({ ...ledgerBinding, ...ledgerOutcome,
       operationSha256: earlierOrder, eventSha256: hash('earlier application result'), observedAt: new Date(earlierTime).toISOString(),
       result: 'passed' }, outcomeObserver.privateKey), earlierTime);
+    for (const [purpose, result, reason, credentialSha256, offset] of [
+      ['operation', 'accepted', 'authorized', hash('coverage-active-publisher'), 100],
+      ['retirement', 'denied', 'revoked', ledgerVerifier.retiredCredentialSha256, 200],
+    ]) {
+      const time = earlierTime + offset;
+      const decision = signDecision({ ...ledgerBinding, operationSha256: earlierOrder, profile: ledgerVerifier.profile,
+        source: ledgerVerifier.source, action: ledgerVerifier.action, issuerSha256: null, audienceSha256: null,
+        eventSha256: hash('earlier verifier result ' + purpose), observedAt: new Date(time).toISOString(), purpose, result, reason,
+        credentialSha256 }, verifierObserver.privateKey);
+      workflows.observeDecision(selected.targetId, coverageWorkflow, decision, time);
+    }
     ledgerProbe(hash('new unacknowledged order'), seededAt);
   } finally {
     coverageDb.close();
@@ -4394,9 +4409,15 @@ try {
   const overdue = freshnessCard.getByText(/^Application coverage overdue/);
   const ledger = offlineCoverage.pairs.find(pair => pair.path === ledgerPath.id);
   assert.equal(offlineCoverage.applicationCoverageBasisVerified, true);
+  assert.equal(offlineCoverage.verifierCoverageBasisVerified, true);
   assert.equal(ledger.status, 'unverified');
-  assert.deepEqual(ledger.receipts.map(receipt => receipt.freshness), ['current', 'missing']);
+  assert.deepEqual(ledger.receipts.map(receipt => receipt.freshness), ['current', 'missing', 'missing', 'missing']);
   assert.equal(await overdue.locator('time').getAttribute('datetime'), ledger.receipts[1].coverageDeadline);
+  for (const [purpose, label] of [['operation', 'Verifier decision'], ['retirement', 'Retired credential check']]) {
+    const overdueDecision = freshnessCard.getByText(new RegExp('^' + label + ' coverage overdue'));
+    assert.equal(await overdueDecision.locator('time').getAttribute('datetime'),
+      ledger.receipts.find(receipt => receipt.purpose === purpose).coverageDeadline);
+  }
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await freshnessCard.evaluate(element => element.scrollWidth <= element.clientWidth));
