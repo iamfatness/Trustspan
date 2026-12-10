@@ -16,6 +16,7 @@ const profiles = { 'delegated-credential': 'delegated-action', 'webhook-credenti
 const signatures = {
   'federation-token-signature': { profile: 'federated-session', field: 'tokenSignatureAlgorithm' },
   'artifact-signature': { profile: 'artifact-signature', field: 'artifactSignatureAlgorithm' },
+  'webhook-signature': { profile: 'signed-webhook', field: 'webhookSignatureAlgorithm' },
 };
 const purposes = ['tls-key-establishment', 'tls-certificate-signature', 'tls-server-public-key', sshKeyExchangePurpose,
   ...Object.keys(signatures), ...Object.keys(profiles)];

@@ -97,6 +97,7 @@ if (adapterReviewer) write('graph-adapter-reviewer.key', adapterReviewer.private
 if (webhookVerifier) {
   write('webhook-verifier.key', webhookVerifier.privateKey);
   write('webhook-telemetry.key', webhookTelemetry.privateKey);
+  write('webhook-transition-approver.key', signer.privateKey);
 }
 if (federationVerifier) {
   write('federation-verifier.key', federationVerifier.privateKey);
