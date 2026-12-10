@@ -4,7 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, requireShape } from './release-state.mjs';
-import { cbomDelegatedIdentity, cbomProbeReceipt, cbomReference, cbomSshComponents, cbomTlsComponents, cbomTlsServerKey, cbomVerifierComponents, cbomWorkflowReference,
+import { cbomDeclaredComponent, cbomDeclarationProperty, cbomDelegatedIdentity, cbomProbeReceipt, cbomReference, cbomSshComponents,
+  cbomTlsComponents, cbomTlsServerKey, cbomVerifierComponents, cbomWorkflowReference,
   cbomWorkflowScope, delegatedIdentityProfile, delegatedIdentityProperty, isSshHostKeyRef, tlsAnchorCoverageProfile,
   tlsServerKeyCoverageProfile, tlsServerKeyProperty, workflowCbomEvidenceKind, workflowProbeReceiptProfile, workflowProbeReceiptProperty } from './trust-cbom.mjs';
 import { evaluateDecision } from './trust-decisions.mjs';
@@ -237,6 +238,17 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     const tlsCoverage = transport ? 'observed' : ssh ? 'not-applicable' : 'unknown';
     assert.equal(property('tls-coverage'), tlsCoverage, 'CBOM TLS coverage differs from signed health');
     const uses = dependencies.get(pathRef) ?? [];
+    const cbomDeclarations = (snapshot.cbomDeclarations ?? []).filter(declaration => declaration.path === binding.path).map(declaration => ({
+      bomSha256: declaration.bomSha256,
+      references: declaration.assets.map(asset => {
+        const expected = cbomDeclaredComponent(targetSha256, asset);
+        const reference = expected['bom-ref'];
+        assert.deepEqual(components.get(reference), expected, 'CycloneDX import component differs from signed workflow health');
+        return reference;
+      }),
+    }));
+    const imported = service.properties.filter(item => item.name === cbomDeclarationProperty).map(item => JSON.parse(item.value));
+    assert.deepEqual(imported, cbomDeclarations, 'CycloneDX imports differ from signed workflow health');
     const anchorSha256 = transport?.trustAnchorSha256;
     const tlsTrustAnchorCoverage = ssh ? 'not-applicable' : anchorSha256 ? 'observed' : 'unknown';
     if (anchorCoverage) assert.equal(property(tlsAnchorCoverageProfile), tlsTrustAnchorCoverage,
@@ -308,6 +320,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     }
     return { path: binding.path, observer: check.vantage ?? null, supportGroup: item.owner?.id ?? null,
       ownerSource: item.ownerSource ?? null, tlsCoverage, tlsTrustAnchorCoverage,
+      ...(cbomDeclarations.length && { cbomDeclarations }),
       ...(serverKey && { tlsServerKeyCoverage: serverKey.coverage, ...(serverKey.reference && { tlsServerKeyRef: serverKey.reference }) }),
       ...(probeReceipt && { probeReceipt }),
       ...(mtls && { mtls }),

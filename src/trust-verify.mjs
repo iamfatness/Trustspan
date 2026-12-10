@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { validateCbomDeclarations } from './trust-cbom-import.mjs';
 import { X509Certificate } from 'node:crypto';
 import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
@@ -839,6 +840,9 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
       Number.isSafeInteger(payload.maxAgeSeconds) && payload.maxAgeSeconds >= 60 && payload.maxAgeSeconds <= 86400);
     if (Object.hasOwn(payload, 'consumerRulesSha256')) assert.match(payload.consumerRulesSha256, sha256, 'Invalid workflow consumer enrollment digest');
     const timing = verifyPaths(payload.paths, scope, { ...payload, lane: 'live' });
+    if (Object.hasOwn(payload, 'cbomDeclarations')) {
+      validateCbomDeclarations(payload.cbomDeclarations, new Set(payload.paths.map(({ path }) => path.id)));
+    }
     assert.equal(payload.state, summaryState(payload.paths), 'Workflow health disagrees with the required paths');
     if (payload.incident !== null) {
       assert.match(payload.incident.id, /^[a-f0-9]{64}$/);

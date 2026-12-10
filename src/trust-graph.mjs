@@ -14,6 +14,7 @@ import { verifyPeerAssociation } from './trust-telemetry.mjs';
 import { currentDiscoveryCoverage, discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
 import { reviewedWorkflowPaths } from './trust-topology.mjs';
 import { validateCurrentOwnership } from './trust-discovery.mjs';
+import { validateCbomDeclarations } from './trust-cbom-import.mjs';
 import graphSourceSchema from './trust-graph-source.v1.schema.json' with { type: 'json' };
 
 const { endpoint: endpointSchema, edge: edgeSchema } = graphSourceSchema.$defs;
@@ -43,6 +44,15 @@ const traceGapReasons = {
 const traceGap = (root, coverage) => ({ node: root, source: 'dynatrace-traces', reason: traceGapReasons[coverage.reason] });
 const connectorSources = new Set(['trace', 'cmdb', 'topology', 'synthetic']);
 const pathReviewSource = 'workflow-path-review';
+
+function cbomGraphLinks(imports) {
+  return imports?.declarations.flatMap(({ path, toRef, bomSha256, assets }) => assets.map(({ kind, digest }) => ({
+    edge: { from: added('service', toRef), to: added(kind === 'certificate' ? 'certificate' : 'credential', digest,
+      kind === 'certificate' ? 'Declared X.509 certificate' : 'Declared public key'), relation: 'trusts' },
+    source: { name: 'CycloneDX import', kind: 'cbom-import', status: 'declared', at: imports.confirmedAt,
+      path, bomSha256, reference: null },
+  }))) ?? [];
+}
 
 export function graphPathReviewGaps(graph) {
   if (!graph.workflowPathReview) return [];
@@ -831,6 +841,12 @@ export class TrustGraph {
       kind === 'path' && value.workflow === id && !value.hidden && value.declaration)
       .map(({ value }) => [hash({ from: value.from, to: value.to }), value.declaration]));
     for (const { path } of workflow.health.paths) if (!paths.has(path.id)) paths.set(path.id, path);
+    const cbomImports = workflow.cbomDeclarations && { confirmedAt: workflow.confirmedAt,
+      declarations: workflow.cbomDeclarations.map(entry => {
+        const path = paths.get(entry.path);
+        return { ...entry, fromRef: path.from.id, toRef: path.to.id };
+      }),
+    };
     for (const item of paths.values()) {
       for (const name of item.sources) {
         const declaration = name === 'manual' ? declarations.get(item.id) : null;
@@ -1049,6 +1065,9 @@ export class TrustGraph {
       attach({ from: artifact, to: added('algorithm', artifactSignatureAlgorithm, 'Ed25519 · artifact signature'), relation: 'uses-algorithm' },
         origin, [], receipt);
     }
+    for (const { edge, source } of cbomGraphLinks(cbomImports)) {
+      attach({ ...edge, from: service(paths.get(source.path).to) }, source);
+    }
     for (const edge of config.declared) attach(edge, { name: 'operator', kind: 'manual', status: 'declared', at: config.at });
     const sources = config.sources.map(rule => {
       const { row, latest, complete, status, edges: batch } = this.#sourceSnapshot(scope, workflow, rule, now);
@@ -1103,6 +1122,7 @@ export class TrustGraph {
       ...(Object.keys(delegatedEnrollments).length && { delegatedEnrollments }),
       ...(Object.keys(federatedEnrollments).length && { federatedEnrollments, federatedAudienceEvidence: true }),
       ...(Object.keys(retirementEnrollments).length && { retirementEnrollments }),
+      ...(cbomImports && { cbomImports }),
       ...(topology.connectorOriginSha256 && { connectorOriginSha256: topology.connectorOriginSha256 }),
       ...(traceCoverage && { traceCoverage }),
       ...((staleDiscovery || currentDiscoveryCoverage(discoveryHealth)) && { discoveryHealth }),
@@ -1575,6 +1595,22 @@ export function verifyGraphImpact(payload, scope) {
     sourceStates.set(source.id, source);
   }
   const reported = new Map(graph.edges.map(edge => [edge.id, edge.sources]));
+  if (Object.hasOwn(graph, 'cbomImports')) {
+    const { confirmedAt, declarations } = graph.cbomImports;
+    requireShape(graph.cbomImports, ['confirmedAt', 'declarations']);
+    assert.ok(validTime(confirmedAt) && confirmedAt <= at, 'Invalid CycloneDX import time');
+    assert.ok(Array.isArray(declarations) && declarations.length > 0 && declarations.length <= 8, 'Invalid CycloneDX imports');
+    const normalized = declarations.map(({ fromRef, toRef, ...entry }) => {
+      assert.match(fromRef, refPattern);
+      assert.match(toRef, refPattern);
+      assert.equal(entry.path, hash({ from: fromRef, to: toRef }), 'CycloneDX import differs from the signed workflow path');
+      if (!graph.truncated) assert.ok(reported.has(edgeId({ from: added('service', fromRef), to: added('service', toRef), relation: 'calls' })),
+        'CycloneDX import path is absent from the signed graph');
+      return entry;
+    });
+    validateCbomDeclarations(normalized, new Set(graph.workflowPathReview?.required ?? []));
+  }
+  const cbomLinks = new Set(cbomGraphLinks(graph.cbomImports).map(({ edge, source }) => hash({ id: edgeId(edge), source })));
   const seenRetiredChecks = new Set();
   for (const edge of graph.edges) {
     const from = nodes.get(edge.from);
@@ -1859,6 +1895,8 @@ export function verifyGraphImpact(payload, scope) {
           const expected = { 'authenticates-with': ['credential', deployment.signer], 'uses-algorithm': ['algorithm', artifactSignatureAlgorithm] };
           assert.deepEqual([to.kind, to.ref], expected[edge.relation], 'Artifact signer or algorithm differs from the signed release');
         }
+      } else if (source.kind === 'cbom-import') {
+        assert.ok(cbomLinks.delete(hash({ id: edge.id, source })), 'CycloneDX relationship differs from the signed declaration');
       } else if (source.kind === 'consumer-declaration') {
         const { rule } = source;
         assert.match(rule.id, identifier);
@@ -1921,6 +1959,7 @@ export function verifyGraphImpact(payload, scope) {
     }
   }
   if (graph.tlsServerKeyEvidence) assert.ok(httpsPaths.length, 'Server key evidence requires enrolled HTTPS observers');
+  if (!graph.truncated) assert.equal(cbomLinks.size, 0, 'Graph omitted an imported CycloneDX trust relationship');
   assert.deepEqual(graph.gaps.filter(gap => gap.source === 'delegated-identities'), delegatedIdentityGaps(delegatedEnrollments, graph.edges),
     'Delegated identity gaps differ from the signed verifier observations');
   const hasAlgorithmCoverage = Object.hasOwn(graph, 'tlsAlgorithmGaps');
