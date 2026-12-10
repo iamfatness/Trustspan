@@ -10,7 +10,7 @@ import { evaluateDecision, matchDecisionRule, validateDecision, validateDecision
 import { matchConsumer, unknownConsumerImpact, validateConsumerEvidence, verifyConsumerReport } from './trust-consumers.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation, validateSshObservation } from './trust-ssh.mjs';
-import { verifyPeerAssociation } from './trust-telemetry.mjs';
+import { validateTelemetryRules, verifyPeerAssociation } from './trust-telemetry.mjs';
 import { currentDiscoveryCoverage, discoveryHealthKind, verifyDiscoveryHealth } from './trust-discovery-health.mjs';
 import { reviewedWorkflowPaths } from './trust-topology.mjs';
 import { validateCurrentOwnership } from './trust-discovery.mjs';
@@ -592,13 +592,29 @@ function tlsSelectionKnown(transport, subject) {
   return Boolean(family && (!subject.parameter || subject.family !== selectedFamily || transport.rsaBits || transport.curve));
 }
 
+function mtlsCertificateGaps(graph, subject) {
+  const query = graph.mtlsCertificateQuery;
+  if (subject.kind !== 'certificate' || query?.fingerprint !== subject.ref) return [];
+  const covered = new Set(graph.edges.filter(edge => edge.to === subject.id).flatMap(edge => edge.sources
+    .filter(source => source.kind === 'mtls' && source.status === 'observed').map(source => source.name)));
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  return query.sources.filter(({ rule }) => !covered.has(rule.source)).map(({ rule, toRef }) => {
+    const node = nodeId(added('service', toRef));
+    const owner = nodes.get(node)?.owner;
+    return { node, path: rule.path, vantage: rule.vantage, source: rule.source, at: null, evidenceSha256: null,
+      reason: 'No current signed match in mTLS listener telemetry', owner: owner ?? graph.owner,
+      ownerSource: owner ? 'path' : 'workflow-fallback', certificateRole: 'mtls-peer' };
+  });
+}
+
 function targetCoverageGaps(graph, subject, scope) {
   if (!subject) return [];
   if (Object.hasOwn(delegatedRoles, subject.purpose)) return delegatedCoverageGaps(graph, subject, scope);
   if (federationScopes[subject.purpose] || subject.purpose === tokenSignaturePurpose) return federatedCoverageGaps(graph, subject, scope);
   const consumerGaps = subject.consumer ? graphConsumerGaps(graph, subject.consumer, graphConsumerReport(graph, scope)) : [];
   const purposes = subject.certificateRoles ?? (subject.purpose ? [subject.purpose] : []);
-  return purposes.flatMap(purpose => observerCoverageGaps(graph, { ...subject, purpose }, scope)).concat(consumerGaps);
+  return purposes.flatMap(purpose => observerCoverageGaps(graph, { ...subject, purpose }, scope))
+    .concat(consumerGaps, mtlsCertificateGaps(graph, subject));
 }
 
 function observerCoverageGaps(graph, subject, scope) {
@@ -923,7 +939,7 @@ export class TrustGraph {
       artifacts: this.store?.artifactInventory(target, now, { includeEvidence: true }).releases ?? [] };
   }
 
-  view(target, id, now = Date.now(), includeEvidence = false, state = this.#targetState(target, now)) {
+  view(target, id, now = Date.now(), includeEvidence = false, state = this.#targetState(target, now), certificateFingerprint) {
     const scope = this.trust.scope(target);
     const { topology, discoveryHealth } = state;
     const workflow = state.workflows.find(item => item.id === id);
@@ -1151,7 +1167,12 @@ export class TrustGraph {
       }
     }
     const tlsSources = (workflow.runtimeStatus ?? []).filter(({ rule }) => rule.profile === 'tls');
-    const peers = tlsSources.length ? this.trust.telemetry.verifiedPeers(workflow, context.targetSha256, now, true) : [];
+    const peers = tlsSources.length ? this.trust.telemetry.verifiedPeers(workflow, context.targetSha256, now, true, certificateFingerprint) : [];
+    const mtlsCertificateQuery = certificateFingerprint !== undefined && { fingerprint: certificateFingerprint,
+      sources: (workflow.telemetry ?? []).filter(rule => rule.profile === 'tls').map(rule => {
+        const path = paths.get(rule.path);
+        return { rule, fromRef: path.from.id, toRef: path.to.id, locations: workflow.vantages?.[rule.path] ?? null };
+      }) };
     const peerSources = new Map(peers.map(source => [source.source, source]));
     for (const { rule, status } of tlsSources) {
       const path = paths.get(rule.path);
@@ -1161,7 +1182,7 @@ export class TrustGraph {
         gaps.push({ node: node(destination), source: rule.source, vantage: rule.vantage,
           reason: coverage?.truncated ? 'mTLS peer results reached the source limit' : 'Runtime TLS telemetry coverage is ' + status });
       }
-      for (const { receipt, events } of coverage?.batches ?? []) {
+      for (const { receipt, events, receivedAt } of coverage?.batches ?? []) {
         const { payload } = openSignedEnvelope(receipt, 'workflow-telemetry', scope.trust.evidenceKeys);
         const selected = new Set(events);
         for (const event of payload.events) {
@@ -1170,7 +1191,7 @@ export class TrustGraph {
           const client = added('certificate', certificateSha256, 'mTLS client certificate');
           const issuer = added('certificate', verifiedIssuerSha256, 'mTLS verified issuer');
           const origin = { kind: 'mtls', name: rule.source, status: 'observed', at: event.at, path: rule.path, vantage: rule.vantage,
-            fromRef: path.from.id, toRef: path.to.id, event: event.id, rule };
+            fromRef: path.from.id, toRef: path.to.id, event: event.id, rule, ...(receivedAt !== undefined && { receivedAt }) };
           attach({ from: destination, to: client, relation: 'authenticates-with' }, origin, [path.to.ci?.support], receipt);
           if (certificateSha256 !== verifiedIssuerSha256) attach({ from: client, to: issuer, relation: 'issued-by' }, origin, [], receipt);
         }
@@ -1250,6 +1271,7 @@ export class TrustGraph {
     const receiptTimes = Object.fromEntries([...workflowEvidenceReceiptTimes].filter(([reference]) => retained.has(reference)));
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
       workflowEvidenceReceiptTimes: receiptTimes,
+      ...(mtlsCertificateQuery && { mtlsCertificateQuery }),
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
       ...(Object.keys(httpsLocations).length && { requiredHttpsLocations: httpsLocations, tlsServerKeyEvidence: true }),
       ...(Object.keys(ldapsLocations).length && { requiredLdapsLocations: ldapsLocations }),
@@ -1332,7 +1354,7 @@ export class TrustGraph {
     let truncated = state.workflows.length > targetLimits.scanned;
     for (const workflow of state.workflows.filter(item => item.id !== anchor?.graph.workflow).slice(0, targetLimits.scanned - scanned)) {
       scanned++;
-      const candidate = this.view(target, workflow.id, now, true, state);
+      const candidate = this.view(target, workflow.id, now, true, state, exactSubject?.kind === 'certificate' ? exactSubject.ref : undefined);
       truncated ||= candidate.truncated;
       const matched = exactSubject ? exactTargetMatch(candidate, exactSubject) : candidate.nodes.some(node => node.id === input.subject);
       if (!matched) {
@@ -1390,6 +1412,7 @@ export class TrustGraph {
     const payload = { schemaVersion: 1, kind: 'trust-target-graph-impact', targetSha256, at, input,
       scanned, truncated, records, queryMeasurement, ...(subject && { coverageRecords }),
       ...(coordinatorBuild && { coordinatorBuild }),
+      ...(exactSubject?.kind === 'certificate' && { exactMtlsCertificateCoverage: true }),
       ...(!exactSubject && subject?.consumer && { includeConsumerCoverage: true }),
       ...(!exactSubject && subject?.certificateCoverage && { includeTlsCertificateCoverage: true, tlsCertificateRoles: subject.certificateRoles }) };
     return { revision: anchor?.graph.revision ?? hash({ targetSha256, at, input }), ...(exactSubject && { subject: exactSubject }),
@@ -1425,6 +1448,9 @@ export function verifyTargetGraphImpact(payload, scope) {
   assert.equal(payload.input.direction, 'consumers');
   const exactSubject = exactTargetSubject(payload.input);
   assert.ok(Array.isArray(payload.records) && (exactSubject || payload.records.length >= 1));
+  const exactMtlsCoverage = Object.hasOwn(payload, 'exactMtlsCertificateCoverage');
+  if (exactMtlsCoverage) assert.ok(payload.exactMtlsCertificateCoverage === true && exactSubject?.kind === 'certificate',
+    'Exact mTLS coverage requires a certificate fingerprint query');
   const coverageRecords = Object.hasOwn(payload, 'coverageRecords') ? payload.coverageRecords : [];
   assert.ok(Array.isArray(coverageRecords));
   const included = [...payload.records, ...coverageRecords];
@@ -1461,6 +1487,10 @@ export function verifyTargetGraphImpact(payload, scope) {
     assert.ok(Object.hasOwn(payload, 'coverageRecords'), 'The server key query omitted coverage scope');
   }
   function verifyRecord(item) {
+    if (exactMtlsCoverage || item.graph.mtlsCertificateQuery) {
+      assert.ok(exactMtlsCoverage && item.graph.mtlsCertificateQuery?.fingerprint === exactSubject.ref,
+        'Workflow mTLS coverage differs from the target certificate query');
+    }
     assert.ok(!workflows.has(item.graph.workflow), 'The graph report repeats a workflow');
     workflows.add(item.graph.workflow);
     if (exactSubject && Object.hasOwn(delegatedRoles, exactSubject.purpose)) {
@@ -1530,6 +1560,33 @@ function sourceStatus(latest, deadline, now) {
   return deadline <= now ? 'stale' : 'current';
 }
 
+function verifyMtlsCertificateScope(graph, scope) {
+  const query = graph.mtlsCertificateQuery;
+  requireShape(query, ['fingerprint', 'sources']);
+  assert.match(query.fingerprint, sha256);
+  assert.ok(Array.isArray(query.sources) && query.sources.length <= 50, 'Invalid mTLS listener search scope');
+  const paths = new Map();
+  const locations = {};
+  for (const enrollment of query.sources) {
+    requireShape(enrollment, ['rule', 'fromRef', 'toRef', 'locations']);
+    const { rule, fromRef, toRef } = enrollment;
+    assert.match(fromRef, refPattern);
+    assert.match(toRef, refPattern);
+    assert.ok(rule.profile === 'tls' && rule.path === hash({ from: fromRef, to: toRef }) &&
+      graph.workflowPathReview?.required.includes(rule.path), 'mTLS listener is outside required workflow paths');
+    paths.set(rule.path, { id: rule.path });
+    if (Object.hasOwn(locations, rule.path)) assert.deepEqual(locations[rule.path], enrollment.locations,
+      'mTLS sources disagree on the enrolled observers');
+    else locations[rule.path] = enrollment.locations;
+  }
+  const requiredPaths = [...paths.values()];
+  const vantages = validateVantages(Object.fromEntries(Object.entries(locations).filter(([, value]) => value !== null)),
+    requiredPaths, scope.trust.evidenceKeys);
+  validateTelemetryRules(query.sources.map(item => item.rule), requiredPaths, scope.trust.evidenceKeys, vantages,
+    new Set(Object.values(vantages).flat().map(item => item.signer)));
+  return new Map(query.sources.map(item => [item.rule.source, item]));
+}
+
 export function verifyGraphImpact(payload, scope) {
   const coordinatorBuild = Object.hasOwn(payload, 'coordinatorBuild') ? validateCoordinatorBuild(payload.coordinatorBuild) : undefined;
   const { graph, input, result } = payload;
@@ -1546,6 +1603,7 @@ export function verifyGraphImpact(payload, scope) {
   if (receiptTimes !== undefined) assert.ok(receiptTimes && typeof receiptTimes === 'object' && !Array.isArray(receiptTimes),
     'Invalid graph receipt times');
   const verifiedReceiptReferences = new Set();
+  const mtlsEnrollments = graph.mtlsCertificateQuery ? verifyMtlsCertificateScope(graph, scope) : null;
   const httpsLocations = graph.requiredHttpsLocations ?? {};
   const httpsPaths = Object.keys(httpsLocations);
   assert.ok(httpsPaths.length <= 100 && httpsPaths.every(path => sha256.test(path)), 'Invalid graph HTTPS enrollment paths');
@@ -1843,6 +1901,11 @@ export function verifyGraphImpact(payload, scope) {
         }
       } else if (source.kind === 'mtls') {
         const { rule } = source;
+        if (mtlsEnrollments) {
+          const enrollment = mtlsEnrollments.get(source.name);
+          assert.deepEqual([rule, source.fromRef, source.toRef], [enrollment?.rule, enrollment?.fromRef, enrollment?.toRef],
+            'mTLS association differs from the enrolled listener scope');
+        }
         assert.equal(source.name, rule.source);
         assert.equal(source.path, hash({ from: source.fromRef, to: source.toRef }));
         assert.ok(source.status === 'observed' && source.at >= graph.monitoringSince && to.kind === 'certificate');
@@ -1852,7 +1915,10 @@ export function verifyGraphImpact(payload, scope) {
         const role = edge.relation === 'issued-by' ? 'verified-issuer' : 'client';
         const binding = { targetSha256: graph.targetSha256, workflow: graph.workflow, version: graph.version, policy: graph.policy,
           path: source.path, vantage: source.vantage };
-        const peer = verifyPeerAssociation({ rule, role, observedAt: source.at, event: source.event, receipt }, binding, to.ref, scope, graph.at);
+        const peer = verifyPeerAssociation({ rule, role, observedAt: source.at, event: source.event, receipt,
+          ...(mtlsEnrollments && { receivedAt: source.receivedAt }) }, binding, to.ref, scope, graph.at);
+        if (mtlsEnrollments) assert.ok([peer.certificateSha256, peer.verifiedIssuerSha256].includes(graph.mtlsCertificateQuery.fingerprint),
+          'mTLS receipt differs from the searched certificate');
         if (role === 'client') assert.ok(from.kind === 'service' && from.ref === source.toRef);
         else assert.ok(from.kind === 'certificate' && from.ref === peer.certificateSha256, 'mTLS issuer edge has a different client');
       } else if (source.kind === 'ssh') {

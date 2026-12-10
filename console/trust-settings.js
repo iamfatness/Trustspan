@@ -547,7 +547,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       }
       if (report.coverageWorkflows?.length) {
         const hasConsumerGaps = report.coverageWorkflows.some(item => item.gaps.some(gap => gap.consumer));
-        const certificateRoles = { 'trust-anchor': 'TLS trust anchor', 'tls-server-certificate': 'TLS server certificate' };
+        const certificateRoles = { 'trust-anchor': 'TLS trust anchor', 'tls-server-certificate': 'TLS server certificate',
+          'mtls-peer': 'mTLS client or issuer' };
         const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'federated-audience': 'Unknown audience coverage',
           'token-signature': 'Unknown token signature coverage', 'tls-server-key': 'Unknown HTTPS server key coverage',
           ssh: 'Unknown SSH coverage', 'delegated-identity': 'Unknown delegated identity coverage' };
@@ -564,7 +565,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const row = node(list, 'li', '', 'trust-path');
             node(row, 'strong', name + ' · ' + (gap.vantage ?? 'Default observer'));
             const ownerLabel = gap.ownerSource === 'workflow-fallback' ? 'Workflow support group ' : 'Support group ';
-            node(row, 'p', [certificateRoles[gap.certificateRole], gap.reason, gap.owner?.name && ownerLabel + gap.owner.name]
+            node(row, 'p', [certificateRoles[gap.certificateRole], gap.source, gap.reason, gap.owner?.name && ownerLabel + gap.owner.name]
               .filter(Boolean).join(' · '), 'meta');
           }
         }
