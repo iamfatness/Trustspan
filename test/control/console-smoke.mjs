@@ -4071,20 +4071,20 @@ try {
   const otherKey = hash('different fixture HTTPS peer key');
   const checkoutAuthority = 'fixture checkout authority';
   const affectedCertificate = hash(checkoutAuthority);
-  const peerProbe = (binding, leaf, key, signer, anchor) => seal({ schemaVersion: 1, kind: 'workflow-check',
+  const peerProbe = (binding, leaf, key, signer, anchor, keyExchange = 'X25519') => seal({ schemaVersion: 1, kind: 'workflow-check',
     targetSha256: selected.targetSha256, policy, lane: 'live', observedAt: new Date().toISOString(), identitySha256: hash(leaf),
-    trust: 'accepted', operation: 'failed', operationSha256: hash({ binding, leaf, key }),
+    trust: 'accepted', operation: 'failed', operationSha256: hash({ binding, leaf, key, keyExchange }),
     detail: 'Synthetic order check did not pass',
-    transport: { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange: 'X25519', publicKeyAlgorithm: 'ec',
+    transport: { protocol: 'TLSv1.3', cipher: 'TLS_AES_256_GCM_SHA384', keyExchange, publicKeyAlgorithm: 'ec',
       rsaBits: null, curve: 'prime256v1', signatureOid: '1.2.840.10045.4.3.2', ...(key && { publicKeySha256: key }), ...(anchor && { trustAnchorSha256: anchor }) }, ...binding }, signer);
   for (const [vantage, key, signer] of [['east-client', affectedKey, observer.privateKey], ['west-client', otherKey, partnerObserver.privateKey]]) {
     const check = await send('operator', 'check', peerProbe({ workflow: 'checkout', version: keptKey.version, path: edges[0].id,
       vantage, endpoint: httpsPin, dns: transitionDns }, 'fixture checkout leaf ' + vantage, key, signer, affectedCertificate));
     assert.equal(check.status, 200, await check.text());
   }
-  const checkReturns = async (key, leaf = 'a different fixture returns certificate') => {
+  const checkReturns = async (key, leaf = 'a different fixture returns certificate', keyExchange) => {
     const check = await sendReturns('check', peerProbe({ workflow: 'returns', version: returnsWorkflow.version, path: returnsPath.id,
-      vantage: 'returns-client', endpoint: returnsEndpoint }, leaf, key, partnerObserver.privateKey));
+      vantage: 'returns-client', endpoint: returnsEndpoint }, leaf, key, partnerObserver.privateKey, undefined, keyExchange));
     assert.equal(check.status, 200, await check.text());
   };
   await checkReturns(null);
@@ -4209,6 +4209,56 @@ try {
     writeFileSync(join(process.env.TRUSTSPAN_CERTIFICATE_LOOKUP_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
   }
   console.log('Chrome verified fingerprint-only certificate lookup, shared trust-anchor and server-certificate use, Unknown coverage, and signed reports.');
+  await certLookup.press('Enter');
+  await checkReturns(otherKey, checkoutAuthority, null);
+  const algorithmLookup = page.getByText('Find a cryptographic algorithm', { exact: true });
+  await algorithmLookup.press('Enter');
+  const algorithmSearch = algorithmLookup.locator('..');
+  const algorithmInput = algorithmSearch.getByLabel('Algorithm', { exact: true });
+  const algorithmTrace = algorithmSearch.getByRole('button', { name: 'Trace algorithm consumers', exact: true });
+  const downloadAlgorithmReview = async () => {
+    const pending = page.waitForEvent('download');
+    await algorithmSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+    return JSON.parse(readFileSync(await (await pending).path(), 'utf8'));
+  };
+  await algorithmInput.fill('unsupported:colon');
+  await algorithmTrace.click();
+  await algorithmSearch.getByText(/Enter a supported algorithm reference/).waitFor();
+  await algorithmInput.fill('X25519MLKEM768');
+  await algorithmInput.press('Enter');
+  await algorithmSearch.getByText('No workflows matched this algorithm in the search.', { exact: true }).waitFor();
+  const algorithmGaps = algorithmSearch.getByRole('heading', { name: 'Unknown TLS coverage' });
+  await algorithmGaps.waitFor();
+  const algorithmResults = algorithmGaps.locator('..');
+  await algorithmResults.locator('summary').getByText('Returns and partner refunds', { exact: true }).press('Enter');
+  await algorithmResults.getByText('The signed probe did not identify the selected TLS algorithm · Support group Partner returns support',
+    { exact: true }).waitFor({ state: 'visible' });
+  const unknownAlgorithmReport = await downloadAlgorithmReview();
+  const unknownAlgorithm = verifyTrustExport(unknownAlgorithmReport, 'trust-target-graph-impact', scope);
+  assert.equal(unknownAlgorithm.matched, 0);
+  assert.equal(unknownAlgorithm.subject.ref, 'key-establishment:x25519mlkem768');
+  assert.ok(unknownAlgorithm.coverageWorkflows.find(item => item.workflow === 'returns').gaps.some(gap => gap.owner.id === returnsSupport.id));
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS) {
+      await algorithmSearch.locator('form').screenshot({ path: join(process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS, 'algorithm-lookup-' + width + '.png') });
+      await algorithmResults.screenshot({ path: join(process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS, 'algorithm-coverage-' + width + '.png') });
+    }
+  }
+  await checkReturns(otherKey, checkoutAuthority, 'x25519mlkem768');
+  await algorithmTrace.click();
+  await algorithmSearch.getByText('2 workflows searched · 1 workflow entry reached', { exact: true }).waitFor();
+  const observedAlgorithmReport = await downloadAlgorithmReview();
+  const observedAlgorithm = verifyTrustExport(observedAlgorithmReport, 'trust-target-graph-impact', scope);
+  assert.deepEqual(observedAlgorithm.workflowDependencies.map(item => [item.workflow, item.confidence]), [['returns', 'confirmed']]);
+  assert.ok(observedAlgorithm.coverageWorkflows.every(item => item.workflow !== 'returns'));
+  if (process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS, 'unknown-algorithm.json'), JSON.stringify(unknownAlgorithmReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS, 'observed-algorithm.json'), JSON.stringify(observedAlgorithmReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_ALGORITHM_LOOKUP_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
+  }
+  console.log('Chrome verified direct algorithm lookup, signed zero matches with attributed Unknown coverage, and a known hybrid match.');
   console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();
