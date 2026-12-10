@@ -95,7 +95,7 @@ jobs:
             test/trust-telemetry.mjs test/control/verify-runtime-compromise.mjs test/control/grail-runtime-oauth.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
             test/control/pinned-consumer.mjs test/control/verify-pinned-consumer.mjs test/control/verify-cohort-reload.mjs test/control/staging-incident-routing.mjs \
             test/control/staging-graph-path-scope.mjs test/control/staging-advisory-dispatch.mjs test/control/staging-identity-rotation.mjs test/control/coordinator-upgrade.mjs test/control/staging-monitoring-restore.mjs \
-            test/control/business-transition.mjs test/control/staging-transition-outcome.mjs test/control/staging-federation-refresh.mjs test/control/staging-delegated-identity.mjs test/control/staging-manual-pin.mjs test/control/staging-ssh-algorithm.mjs test/control/staging-impact-scope.mjs \
+            test/control/business-transition.mjs test/control/staging-transition-outcome.mjs test/control/staging-federation-refresh.mjs test/control/staging-delegated-identity.mjs test/control/staging-manual-pin.mjs test/control/staging-ssh-algorithm.mjs test/control/staging-impact-scope.mjs test/control/staging-artifact-signer.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -223,7 +223,7 @@ jobs:
   verify-install:
     runs-on: ubuntu-26.04
     needs: build
-    timeout-minutes: 15
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v6
         with:
@@ -386,6 +386,7 @@ jobs:
           TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE="$RUNNER_TEMP/installed-identity-rotation.json" \
           TRUSTSPAN_FAILED_UPGRADE_EVIDENCE="$RUNNER_TEMP/installed-failed-upgrade.json" \
           TRUSTSPAN_PVC_RESTORE_EVIDENCE="$RUNNER_TEMP/installed-pvc-restore" \
+          TRUSTSPAN_ARTIFACT_SIGNER_STAGING="$RUNNER_TEMP/evidence/staging-artifact-signer.json" \
           TRUSTSPAN_TRANSITION_EVIDENCE="$RUNNER_TEMP/evidence/staging-transition-outcome.json" \
           TRUSTSPAN_SSH_EVIDENCE="$RUNNER_TEMP/evidence/staging-ssh-algorithm.json" \
           TRUSTSPAN_IMPACT_SCOPE_EVIDENCE="$RUNNER_TEMP/evidence/staging-impact-scope.json" \
@@ -504,6 +505,7 @@ jobs:
               node test/control/staging-transition-outcome.mjs verify /proof/staging-transition-outcome.json "$1" --require-latest-selection --require-algorithm-lookup --require-policy-lookup
               node test/control/staging-ssh-algorithm.mjs verify /proof/staging-ssh-algorithm.json "$1" --require-authentication-readiness
               node test/control/staging-impact-scope.mjs verify /proof/staging-impact-scope.json "$1"
+              node test/control/staging-artifact-signer.mjs verify /proof/staging-artifact-signer.json "$1"
               node test/control/staging-federation-refresh.mjs verify /proof/staging-federation-refresh.json "$1" --require-gateway-telemetry --require-federation-lookup --require-token-algorithm-lookup --require-coordinator-cache --require-federated-credential-lookup
               node test/control/staging-delegated-identity.mjs verify /proof/staging-delegated-identity.json "$1"
               node test/control/staging-manual-pin.mjs verify /proof/staging-manual-pin.json "$1" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-target-lookups
@@ -669,6 +671,11 @@ jobs:
         with:
           name: trustspan-estate-failover-fixture
           path: ${{ runner.temp }}/evidence/estate-failover.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-artifact-signer
+          path: ${{ runner.temp }}/evidence/staging-artifact-signer.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
