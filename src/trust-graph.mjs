@@ -1352,8 +1352,7 @@ export function verifyGraphImpact(payload, scope) {
   assert.ok(Object.values(httpsLocations).flat().every(location => hasHttpsEndpointPin(location.endpoint)),
     'Graph HTTPS enrollments must pin the request target');
   if (Object.hasOwn(graph, 'tlsServerKeyEvidence')) {
-    assert.ok(graph.tlsServerKeyEvidence === true && httpsPaths.length && receiptTimes,
-      'Server key evidence requires enrolled HTTPS observers and recorded receipt coverage');
+    assert.ok(graph.tlsServerKeyEvidence === true && receiptTimes, 'Server key evidence requires recorded receipt coverage');
   }
   const ldapsLocations = graph.requiredLdapsLocations ?? {};
   const ldapsPaths = Object.keys(ldapsLocations);
@@ -1921,6 +1920,7 @@ export function verifyGraphImpact(payload, scope) {
       }
     }
   }
+  if (graph.tlsServerKeyEvidence) assert.ok(httpsPaths.length, 'Server key evidence requires enrolled HTTPS observers');
   assert.deepEqual(graph.gaps.filter(gap => gap.source === 'delegated-identities'), delegatedIdentityGaps(delegatedEnrollments, graph.edges),
     'Delegated identity gaps differ from the signed verifier observations');
   const hasAlgorithmCoverage = Object.hasOwn(graph, 'tlsAlgorithmGaps');
