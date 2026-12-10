@@ -239,9 +239,9 @@ try {
   lateTimeline.check(0, edge, 'MLKEM768', true, -100);
   const timelyHealth = lateTimeline.health();
   const { payload: cutoffHealth } = openSignedEnvelope(timelyHealth, 'workflow-health', [lateProbeScope.coordinator]);
-  const lateProbeApproval = windowEnd => approveTransitionCriteria({ schemaVersion: 1, evidenceClass: 'fixture',
+  const lateProbeApproval = (windowEnd, rules = latestCriteria) => approveTransitionCriteria({ schemaVersion: 1, evidenceClass: 'fixture',
     workflow, version: cutoffHealth.version, policy, monitoringSince: cutoffHealth.since, from, to: windowEnd,
-    selections, criteria: latestCriteria }, lateProbeScope, approval.privateKey, end - 130_000);
+    selections, criteria: rules }, lateProbeScope, approval.privateKey, end - 130_000);
   lateTimeline.check(100, pinned, 'X25519', true, -500);
   const lateProbeHealth = lateTimeline.health(200);
   const historicalReport = transitionReport(trust, lateProbeTarget.manifest.targetId, transitionInput, end + 200).evidence;
@@ -604,7 +604,21 @@ try {
   writeFileSync(handoffRosterPath, JSON.stringify(handoffRoster));
   const handoffAttestation = offlineReview(handoffManifest.manifest, '--roster', handoffRosterPath, '--sign-review', signingKeyFile);
   const lateProbeManifest = writePacket(lateProbePortfolio, 'late-probe-transition');
-  const lateProbeRoster = { ...roster, workflows: [enrollment(complete), enrollment(lateProbeTarget)] };
+  const lateProbeRoster = { ...roster, workflows: lateProbePortfolio.workflows.map(row => ({
+    ...enrollment(row.verification), transitionApprovalSha256: hash(row.transitionApproval),
+  })) };
+  const { transitionApproval: pinnedApproval, ...withoutApproval } = lateProbePortfolio.workflows[1];
+  const omittedApproval = { ...lateProbePortfolio, workflows: [first, withoutApproval] };
+  assert.equal(verifyWorkflowPortfolio(omittedApproval).transition.readiness.unknown, 1);
+  const alternateApproval = lateProbeApproval(to, { ...latestCriteria, minimumAttemptsPerCohort: 2 });
+  assert.notEqual(hash(alternateApproval), hash(pinnedApproval));
+  const substitutedApproval = { ...lateProbePortfolio, workflows: [first, { ...withoutApproval, transitionApproval: alternateApproval }] };
+  assert.equal(verifyWorkflowPortfolio(substitutedApproval).transition.readiness.held, 1);
+  for (const packet of [omittedApproval, substitutedApproval]) {
+    assert.throws(() => scopedReview(lateProbeRoster, packet), /Transition approval differs from the reviewer roster/);
+    assert.throws(() => signWorkflowPortfolioReview(packet, lateProbeRoster, reviewer.privateKey),
+      /Transition approval differs from the reviewer roster/);
+  }
   const lateProbeRosterPath = join(directory, 'late-probe-roster.json');
   writeFileSync(lateProbeRosterPath, JSON.stringify(lateProbeRoster));
   const lateProbeAttestation = offlineReview(lateProbeManifest.manifest, '--roster', lateProbeRosterPath, '--sign-review', signingKeyFile);

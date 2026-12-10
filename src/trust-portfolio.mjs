@@ -33,22 +33,29 @@ function verifyRoster(roster, evidenceClass, { from, to }, workflows) {
   assert.ok(Array.isArray(roster.workflows) && roster.workflows.length >= 2, 'The reviewer roster requires at least two workflows');
   const expected = new Map();
   for (const row of roster.workflows) {
-    requireShape(row, ['targetSha256', 'workflow', 'verificationSha256']);
+    const pinsApproval = Object.hasOwn(row, 'transitionApprovalSha256');
+    requireShape(row, ['targetSha256', 'workflow', 'verificationSha256', ...(pinsApproval ? ['transitionApprovalSha256'] : [])]);
     assert.match(row.targetSha256, sha256);
     assert.match(row.workflow, identifier);
     assert.match(row.verificationSha256, sha256);
+    if (pinsApproval) assert.match(row.transitionApprovalSha256, sha256);
     const key = workflowKey(row);
     assert.ok(!expected.has(key), 'Duplicate target and workflow in reviewer roster');
-    expected.set(key, row.verificationSha256);
+    expected.set(key, row);
   }
-  const submitted = new Map(workflows.map(row => [workflowKey(row), row.verificationSha256]));
+  const submitted = new Map(workflows.map(row => [workflowKey(row), row]));
   const missing = [...expected.keys()].filter(key => !submitted.has(key));
   const unexpected = [...submitted.keys()].filter(key => !expected.has(key));
   assert.ok(!missing.length && !unexpected.length,
     'Portfolio differs from the reviewer roster. Missing workflows ' + (missing.join(', ') || 'none') +
     '. Unexpected workflows ' + (unexpected.join(', ') || 'none'));
-  for (const [key, digest] of expected) {
-    assert.equal(submitted.get(key), digest, 'Verification file differs from the reviewer roster for ' + key);
+  for (const [key, row] of expected) {
+    const actual = submitted.get(key);
+    assert.equal(actual.verificationSha256, row.verificationSha256, 'Verification file differs from the reviewer roster for ' + key);
+    if (row.transitionApprovalSha256 !== undefined) {
+      assert.equal(actual.transitionApprovalSha256, row.transitionApprovalSha256,
+        'Transition approval differs from the reviewer roster for ' + key);
+    }
   }
   return { source: 'reviewer-roster', workflowCount: expected.size, rosterSha256: hash(roster) };
 }
@@ -189,7 +196,8 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
   assert.equal(new Set(workflows.map(workflowKey)).size, workflows.length,
     'Supply each target and workflow only once');
   const scope = roster === undefined ? { source: 'submitted-workflows', workflowCount: workflows.length } :
-    verifyRoster(roster, evidenceClass, window, workflows);
+    verifyRoster(roster, evidenceClass, window,
+      workflows.map(row => ({ ...row, transitionApprovalSha256: row.transition?.approval?.sha256 })));
   const requiredPairs = workflows.reduce((total, row) => total + row.coverage.requiredPairs, 0);
   const coveredPairs = workflows.reduce((total, row) => total + row.coverage.coveredPairs, 0);
   const verifiedWindows = workflows.filter(row => row.incidentWindow).length;
@@ -324,8 +332,10 @@ async function captureWorkflowPortfolio(input, roster, readEvidence) {
       ...(entry.transition !== undefined && { transition: readEvidence(entry.transition) }),
       ...(transitionApproval !== undefined && { transitionApproval }) };
   });
-  const enrolled = sources.map(({ scope, workflow, verification }) =>
-    ({ targetSha256: scope.selected.targetSha256, workflow, verificationSha256: hash(verification) }));
+  const enrolled = sources.map(({ scope, workflow, verification, transitionApproval }) => ({
+    targetSha256: scope.selected.targetSha256, workflow, verificationSha256: hash(verification),
+    ...(transitionApproval !== undefined && { transitionApprovalSha256: hash(transitionApproval) }),
+  }));
   assert.equal(new Set(enrolled.map(workflowKey)).size, enrolled.length, 'Supply each target and workflow only once');
   verifyRoster(roster, evidenceClass, { from, to }, enrolled);
   const windowQuery = new URLSearchParams({ from, to, includeCarryIn: 'true' });

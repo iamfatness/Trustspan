@@ -672,11 +672,6 @@ try {
     const from = otherCheckpoint.since;
     const to = checkpoint.at;
     const header = { schemaVersion: 1, evidenceClass: 'fixture', from, to };
-    const roster = { ...header, workflows: [verification, otherVerification].map(config => ({
-      targetSha256: config.trust.targetSha256, workflow: 'checkout', verificationSha256: hash(config),
-    })) };
-
-    const rosterFile = files('portfolio-roster-' + name + '.json', roster);
     const withTransition = name === 'one-recovered';
     const entries = withTransition ? captureSources.map((source, index) => {
       const scope = index === 0 ? mainScope : otherScope;
@@ -688,6 +683,11 @@ try {
           minimumAdoptionPercent: 100, minimumAttemptsPerCohort: 20 } }, scope, approver.privateKey, Date.parse(from) - 1);
       return { ...source, transitionApproval };
     }) : captureSources;
+    const roster = { ...header, workflows: entries.map(({ verification: config, transitionApproval }) => ({
+      targetSha256: config.trust.targetSha256, workflow: 'checkout', verificationSha256: hash(config),
+      ...(transitionApproval !== undefined && { transitionApprovalSha256: hash(transitionApproval) }),
+    })) };
+    const rosterFile = files('portfolio-roster-' + name + '.json', roster);
     const sourceFile = files('portfolio-sources-' + name + '.json', { schemaVersion: 1, workflows: entries });
     const runCapture = (env, rosterPath = rosterFile, sources = sourceFile) => promisify(execFile)(process.execPath,
       ['src/trust-portfolio.mjs', '--capture', sources, '--roster', rosterPath], { env, maxBuffer: 16 * 1024 * 1024 });
@@ -697,6 +697,9 @@ try {
       ] });
       await assert.rejects(runCapture(portfolioCaptureEnv, rosterFile, wrongApproval),
         error => error.code === 2 && error.stdout === '' && /targets another environment/.test(error.stderr));
+      const missingApproval = files('portfolio-missing-approval.json', { schemaVersion: 1, workflows: [entries[0], captureSources[1]] });
+      await assert.rejects(runCapture(portfolioCaptureEnv, rosterFile, missingApproval),
+        error => error.code === 2 && error.stdout === '' && /Transition approval differs from the reviewer roster/.test(error.stderr));
     }
     if (name === 'both-open') {
       const wrongRoster = files('portfolio-mismatched-roster.json', { ...roster,
