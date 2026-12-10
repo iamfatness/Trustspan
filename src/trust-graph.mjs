@@ -400,7 +400,7 @@ function federatedCoverageGaps(graph, subject, scope) {
   const { field, material, observation } = dimension ??
     { field: 'tokenSignatureAlgorithm', material: 'token signing algorithm', observation: 'token signature' };
   return federatedObservations(graph, scope, enrollments).flatMap(({ rule, source, receipt, ...row }) => {
-    if (dimension && rule[field] && rule[field] !== subject.id && receipt?.[field] !== subject.id) return [];
+    if (dimension && rule[field] && rule[field] !== subject.ref && receipt?.[field] !== subject.ref) return [];
     if (source?.status === 'observed' && receipt?.[field]) return [];
     return [{ ...row, reason: source?.status === 'observed' ? 'The signed verifier decision did not identify the ' + material :
       'No current accepted ' + observation + ' observation' }];
@@ -525,8 +525,8 @@ function withTlsServerKey(subject, records) {
 }
 
 function targetCoverageSubject(node, graph, includeConsumers, includeTlsCertificateCoverage = false) {
-  if (node.kind === 'issuer' && sha256.test(node.ref)) return { purpose: issuerPurpose, id: node.ref };
-  if (node.kind === 'audience' && sha256.test(node.ref)) return { purpose: audiencePurpose, id: node.ref };
+  if (node.kind === 'issuer' && sha256.test(node.ref)) return { purpose: issuerPurpose, ref: node.ref };
+  if (node.kind === 'audience' && sha256.test(node.ref)) return { purpose: audiencePurpose, ref: node.ref };
   const consumer = includeConsumers && graphConsumerSubject(node, graph);
   if (node.kind === 'certificate') {
     const [purpose] = tlsCertificateRoles([{ graph, result: { subject: node } }])
@@ -615,25 +615,35 @@ function observerCoverageGaps(graph, subject, scope) {
     }));
 }
 
+const fingerprintSubjects = {
+  tlsServerKeySha256: { kind: 'credential', name: 'HTTPS server public key', purpose: serverKeyPurpose },
+  certificateSha256: { kind: 'certificate', name: 'X.509 certificate' },
+  issuerSha256: { kind: 'issuer', name: 'Federated issuer', purpose: issuerPurpose },
+  audienceSha256: { kind: 'audience', name: 'Token audience', purpose: audiencePurpose },
+};
+
 function exactFingerprintSubject(input) {
-  const field = ['tlsServerKeySha256', 'certificateSha256'].find(name => Object.hasOwn(input, name));
+  const field = Object.keys(fingerprintSubjects).find(name => Object.hasOwn(input, name));
   if (!field) return null;
   requireShape(input, ['scope', 'direction', 'action', field]);
   assert.equal(input.scope, 'target');
   assert.equal(input.direction, 'consumers');
   assert.ok(impactActions.includes(input.action), 'Choose an impact action');
-  const certificate = field === 'certificateSha256';
-  const ref = input[field];
-  const name = certificate ? 'X.509 certificate' : 'HTTPS server public key';
-  assert.ok(typeof ref === 'string' && sha256.test(ref), 'Enter a SHA-256 ' + name + ' fingerprint');
-  const subject = added(certificate ? 'certificate' : 'credential', ref, name);
-  const coverage = certificate ? withTlsCertificateRoles({ consumer: graphConsumerSubject(subject) },
-    ['trust-anchor', serverCertificatePurpose]) : { purpose: serverKeyPurpose };
-  return { ...subject, id: nodeId(subject), ...coverage };
+  const subject = { ...fingerprintSubjects[field], ref: input[field] };
+  assert.ok(typeof subject.ref === 'string' && sha256.test(subject.ref), 'Enter a SHA-256 ' + subject.name + ' fingerprint');
+  const identified = { ...subject, id: nodeId(subject) };
+  return subject.kind === 'certificate' ? withTlsCertificateRoles({ ...identified, consumer: graphConsumerSubject(subject) },
+    ['trust-anchor', serverCertificatePurpose]) : identified;
 }
 
 function exactFingerprintMatch(graph, subject) {
   if (subject.kind === 'certificate') return graph.nodes.some(node => node.id === subject.id);
+  if (subject.kind === 'issuer' || subject.kind === 'audience') {
+    const relation = subject.kind === 'issuer' ? 'federates-with' : 'accepts-audience';
+    return graph.edges.some(edge => edge.to === subject.id && edge.relation === relation &&
+      edge.sources.some(source => source.kind === 'federated-enrollment' ||
+        (source.kind === 'verifier' && source.rule?.profile === 'federated-session')));
+  }
   return graph.edges.some(edge => edge.to === subject.id && edge.sources.some(source => {
     if (edge.relation === 'authenticates-with' && source.kind === 'probe') return true;
     return Boolean(graph.requiredHttpsLocations?.[source.path]?.length) &&

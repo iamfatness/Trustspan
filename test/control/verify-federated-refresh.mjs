@@ -11,7 +11,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 const supportedFlags = ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom', '--require-signature-transition',
   '--require-target-signature-coverage', '--require-federated-issuer-impact', '--require-retired-credential-impact',
-  '--require-federated-audience-impact', '--require-verifier-transition-outcomes', '--require-gateway-telemetry'];
+  '--require-federated-audience-impact', '--require-verifier-transition-outcomes', '--require-gateway-telemetry', '--require-federation-lookup'];
 assert.ok(file && flags.every(flag => supportedFlags.includes(flag)),
   'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit ' + supportedFlags.map(flag => '[' + flag + ']').join(' '));
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
@@ -282,6 +282,36 @@ if (issuerImpact) {
   assert.ok(binding.sources.some(source => source.kind === 'verifier' && source.path === gap.path && source.status === 'observed'));
   assert.ok(settlement.workflowDependencies.some(item => item.workflow === 'settlement' && item.confidence === 'confirmed'));
 }
+const federationLookup = fixture.federationLookup;
+if (flags.includes('--require-federation-lookup')) assert.ok(federationLookup, 'Missing signed federation lookups');
+if (federationLookup) {
+  const query = key => verifyTrustExport(federationLookup[key], 'trust-target-graph-impact', scope);
+  const configured = query('configured');
+  assert.equal(configured.subject.ref, baseline.requiredDecisions[affected].issuerSha256);
+  assert.equal(configured.coverageProtocol, 'federated-issuer');
+  assert.deepEqual(configured.workflowDependencies.map(item => item.confidence), ['unknown', 'unknown']);
+  const recovered = query('recovered');
+  assert.equal(recovered.subject.ref, configured.subject.ref);
+  assert.deepEqual(recovered.workflowDependencies.map(item => item.confidence), ['confirmed', 'confirmed']);
+  assert.ok(recovered.federation.every(item => item.bindings.every(binding => binding.status === 'verified')));
+  const unknown = query('unknown');
+  assert.equal(unknown.matched, 0);
+  assert.deepEqual(unknown.coverageWorkflows.map(item => item.workflow), ['settlement']);
+  assert.equal(unknown.coverageWorkflows[0].gaps[0].evidenceSha256, null);
+  assert.ok(unknown.coverageWorkflows[0].gaps[0].owner.id);
+  const absent = query('absent');
+  assert.notEqual(absent.subject.ref, configured.subject.ref);
+  assert.equal(absent.subject.ref, unknown.subject.ref);
+  assert.equal(absent.matched, 0);
+  assert.equal(absent.scanned, 3);
+  assert.equal(absent.truncated, false);
+  assert.deepEqual(absent.coverageWorkflows, []);
+  const audience = query('audience');
+  assert.equal(audience.coverageProtocol, 'federated-audience');
+  assert.equal(audience.subject.ref, baseline.requiredDecisions[affected].audienceSha256);
+  assert.equal(audience.matched, 2);
+  assert.ok(audience.federation.every(item => item.bindings.every(binding => binding.status === 'unknown')));
+}
 const retiredImpact = fixture.retiredCredentialImpact;
 if (flags.includes('--require-retired-credential-impact')) assert.ok(retiredImpact, 'Missing retired verifier credential impact');
 if (retiredImpact) {
@@ -462,6 +492,7 @@ console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.
   ...(includesSignatureImpact && { tokenSignatureImpactVerified: true }),
   ...(targetSignature && { targetSignatureCoverageVerified: true }),
   ...(issuerImpact && { federatedIssuerImpactVerified: true }),
+  ...(federationLookup && { federationLookupVerified: true }),
   ...(retiredImpact && { retiredCredentialImpactVerified: true }),
   ...(audienceImpact && { federatedAudienceImpactVerified: true }),
   ...(verifierTransitionOutcomes && { verifierTransitionOutcomesVerified: true }),
