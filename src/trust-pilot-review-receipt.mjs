@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { gitCommit, hash, requireShape } from './release-state.mjs';
-import { assertPilotCbomImports, assertReviewedPilotPaths, verifyPilotReviewBundle } from './trust-pilot-review.mjs';
+import { assertPilotCbomImports, assertPilotWebhookRuntime, assertReviewedPilotPaths, verifyPilotReviewBundle } from './trust-pilot-review.mjs';
 
 const kind = 'trust-pilot-review-receipt';
 const defaults = { requireLiveEvidence: false, requireNoticeSequence: false, sourceCommit: null };
@@ -55,7 +55,8 @@ function receiptFor(bundle, scope, key, requirements, signedAt) {
 
 export function signPilotReviewReceipt(bundle, scope, reviewerPrivateKey, options = {}, now = Date.now()) {
   const requirements = { ...defaults, ...options };
-  const { payload } = receiptFor(bundle, scope, createPublicKey(reviewerPrivateKey), requirements, new Date(now).toISOString());
+  const { payload, review } = receiptFor(bundle, scope, createPublicKey(reviewerPrivateKey), requirements, new Date(now).toISOString());
+  if (requirements.requireWebhookRuntime) assertPilotWebhookRuntime(review);
   return seal(payload, reviewerPrivateKey);
 }
 
@@ -85,6 +86,7 @@ export function verifyPilotReviewReceipt(document, bundle, scope, reviewerPublic
     'The receipt did not require the expected coordinator source commit');
   const { payload: replayed, review } = receiptFor(bundle, scope, key, requirements, payload.signedAt);
   assert.deepEqual(payload, replayed, 'Signed pilot review receipt differs from the recomputed review');
+  if (expected.requireWebhookRuntime) assertPilotWebhookRuntime(review);
   return { signer, receiptSha256: hash(document), ...replayed, review };
 }
 

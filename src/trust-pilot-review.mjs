@@ -1259,6 +1259,11 @@ function assertLivePilotCheckpoints(review) {
   assert.equal(review.pendingResponseVerified, true, 'Live pilot verification requires the signed pending incident response');
 }
 
+export function assertPilotWebhookRuntime(review) {
+  assert.ok(review.webhookRuntime, 'Pilot review requires verified webhook runtime');
+  assert.ok(review.webhookRuntime.baseline, 'Pilot review requires the signed webhook source baseline');
+}
+
 export function assertPilotCbomImports(review) {
   assert.ok(review.cbomImportSources?.length, 'Pilot review requires the original CycloneDX import sources and selections');
 }
@@ -1416,10 +1421,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const [, bundle, verification, ...extra] = args;
       assert.ok(bundle && verification && !extra.length &&
         Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph', 'require-pending-response', 'require-reviewed-paths',
-          'require-notice-sequence', 'require-cbom-imports', 'source-commit'].includes(key)),
+          'require-notice-sequence', 'require-webhook-runtime', 'require-cbom-imports', 'source-commit'].includes(key)),
         'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json ' +
         '[--require-live-evidence] [--require-baseline-graph] [--require-pending-response] [--require-reviewed-paths] ' +
-        '[--require-notice-sequence] [--require-cbom-imports] [--source-commit COMMIT]');
+        '[--require-notice-sequence] [--require-webhook-runtime] [--require-cbom-imports] [--source-commit COMMIT]');
       const review = verifyPilotReviewBundle(read(bundle), verificationScope(read(verification)), requireLive);
       if (requireCbomImports) assertPilotCbomImports(review);
       if (requireReviewedPaths) assertReviewedPilotPaths(review.pathReview);
@@ -1427,7 +1432,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       if (requirePendingResponse) assert.equal(review.pendingResponseVerified, true, 'The pilot bundle is missing the signed pending incident response');
       if (requireNoticeSequence) assert.equal(review.noticeSequenceVerified, true,
         'The pilot bundle is missing complete signed notice sequences through pending response and recovery');
-      if (requireWebhookRuntime) assert.ok(review.webhookRuntime, 'The pilot bundle is missing the approved webhook runtime evidence');
+      if (requireWebhookRuntime) assertPilotWebhookRuntime(review);
       if (sourceCommit !== undefined) {
         assert.equal(review.coordinatorBuildVerified, true, 'The pilot bundle is missing a verified coordinator build');
         assert.equal(review.coordinatorBuild.sourceRevision, sourceCommit, 'The pilot bundle belongs to another coordinator source commit');
