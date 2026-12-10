@@ -562,7 +562,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const certificateRoles = { 'trust-anchor': 'TLS trust anchor', 'tls-server-certificate': 'TLS server certificate',
           'mtls-peer': 'mTLS client or issuer' };
         const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'federated-audience': 'Unknown audience coverage',
-          'token-signature': 'Unknown token signature coverage', 'tls-server-key': 'Unknown HTTPS server key coverage',
+          'token-signature': 'Unknown token signature coverage', 'artifact-signature': 'Unknown artifact signature coverage',
+          'tls-server-key': 'Unknown HTTPS server key coverage',
           ssh: 'Unknown SSH coverage', 'delegated-identity': 'Unknown delegated identity coverage',
           'monitoring-policy': 'Unknown policy coverage', 'consumer-material': 'Unknown trust-store coverage',
           'federated-credential': 'Unknown federated key coverage', 'installed-artifact-signer': 'Unknown installed artifact coverage',
@@ -773,6 +774,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         ['key-establishment', 'TLS key establishment'], ['certificate-signature', 'TLS certificate signature'],
         ['server-public-key', 'TLS server public key'], ['cipher-suite', 'TLS cipher suite'],
         ['ssh-key-establishment', 'SSH key exchange'], ['token-signature', 'Token signing algorithm'],
+        ['artifact-signature', 'Artifact signing algorithm'],
       ], value: 'key-establishment' });
       const value = field(form, 'Algorithm', { hint: 'Enter the observed name or identifier, such as X25519MLKEM768, a certificate signature OID, or rsa:2048.' });
       value.spellcheck = false;

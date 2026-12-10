@@ -100,6 +100,9 @@ trust.monitor(targetId, workflow.id, principal.id, { version: workflow.version, 
 const graph = new TrustGraph(trust, { map: () => ({ workflows: trust.snapshot(targetId).workflows }) }, database);
 const signerLookup = artifactSignerSha256 => ({ scope: 'target', direction: 'consumers', action: 'revoke', artifactSignerSha256 });
 const lookupSigner = (signer, at = Date.now()) => graph.report(targetId, null, signerLookup(evidenceKeyId(signer.publicKey)), at).evidence;
+const lookupAlgorithm = (algorithm, at) => graph.report(targetId, null, {
+  scope: 'target', direction: 'consumers', action: 'change-policy', algorithmRef: 'artifact-signature:' + algorithm,
+}, at).evidence;
 function impact(now, kind, ref, confidence = 'confirmed') {
   const view = graph.view(targetId, workflow.id, now);
   const subject = view.nodes.find(node => node.kind === kind && node.ref === ref);
@@ -572,6 +575,7 @@ try {
   const rejectedRuntime = runtimeReport();
   artifactRuntimeCbom.denied = runtimeCbom();
   const rejectedSignerImpact = lookupSigner(successorPublisher, clock);
+  const artifactAlgorithmLookups = { denied: lookupAlgorithm('Ed25519', clock) };
   ++clock;
   assert.equal(await settle('settlement-policy-stale', candidateFile, candidateManifest, candidateGit), true);
   const stillAccepted = trust.healthReport(targetId, settlement.id, clock);
@@ -586,6 +590,7 @@ try {
     transitionPending = trust.healthReport(targetId, settlement.id, clock);
     pendingSignerImpact = lookupSigner(successorPublisher, clock);
     artifactRuntimeCbom.pending = runtimeCbom();
+    artifactAlgorithmLookups.pending = lookupAlgorithm('ED25519', clock);
   }), true);
   const missing = trust.healthReport(targetId, settlement.id, clock);
   const missingImpact = lookupSigner(retired, clock);
@@ -629,6 +634,9 @@ try {
   const retiredObservation = openSignedEnvelope(retiredOperation.telemetry, 'workflow-telemetry', scope.trust.evidenceKeys).payload.events[0];
   assert.equal(retiredObservation.reason, 'signer-denied');
 
+  artifactAlgorithmLookups.current = lookupAlgorithm('Ed25519', clock);
+  artifactAlgorithmLookups.absent = lookupAlgorithm('ML-DSA-65', clock);
+  artifactAlgorithmLookups.expired = lookupAlgorithm('Ed25519', clock + 60_000);
   const scopedSignerImpact = lookupSigner(successorPublisher, clock);
   const scopedSigner = verifyTrustExport(scopedSignerImpact, 'trust-target-graph-impact', scope);
   assert.deepEqual(scopedSigner.workflowDependencies.map(item => item.workflow).sort(), [workflow.id, settlement.id].sort());
@@ -648,7 +656,7 @@ try {
       monitoringPolicyChange: { switchedHealth, switchedPolicy, resumedMonitoring },
       inventory: inventoryProof, health: inventoryHealth, rollbackInventory, rollbackHealth,
       rollbackImpact, replacementImpact, algorithmImpact, expiredImpact, artifactRuntime, artifactRuntimeRetirement, artifactRuntimeCbom,
-      artifactSignatureTransition: signatureTransition,
+      artifactSignatureTransition: signatureTransition, artifactAlgorithmLookups,
       artifactSignerLookups: { mismatch: mismatchSignerImpact, rollback: rollbackSignerImpact, current: currentSignerImpact,
         replaced: replacedSignerImpact, expired: expiredSignerImpact, scoped: scopedSignerImpact,
         runtime: { rejected: rejectedSignerImpact, pending: pendingSignerImpact } } }, null, 2) + '\n');

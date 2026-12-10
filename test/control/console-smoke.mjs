@@ -2183,6 +2183,23 @@ try {
   assert.ok(artifactReceipt.coverageWorkflows.find(item => item.workflow === 'checkout').gaps.some(gap => gap.path === edges[0].id));
   await artifactLookup.press('Enter');
   console.log('Chrome verified exact artifact signing-key search and signed Unknown deployment coverage after admission.');
+  const artifactAlgorithmLookup = page.getByText('Find a cryptographic algorithm', { exact: true });
+  await artifactAlgorithmLookup.press('Enter');
+  const artifactAlgorithmSearch = artifactAlgorithmLookup.locator('..');
+  await artifactAlgorithmSearch.getByLabel('Algorithm purpose').selectOption('artifact-signature');
+  await artifactAlgorithmSearch.getByLabel('Algorithm', { exact: true }).fill('Ed25519');
+  await artifactAlgorithmSearch.getByRole('button', { name: 'Trace algorithm consumers', exact: true }).click();
+  await artifactAlgorithmSearch.getByText('No workflows matched this algorithm in the search.', { exact: true }).waitFor();
+  await artifactAlgorithmSearch.getByRole('heading', { name: 'Unknown artifact signature coverage', exact: true }).waitFor();
+  const artifactAlgorithmDownload = page.waitForEvent('download');
+  await artifactAlgorithmSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+  const artifactAlgorithm = verifyTrustExport(JSON.parse(readFileSync(await (await artifactAlgorithmDownload).path(), 'utf8')),
+    'trust-target-graph-impact', scope);
+  assert.deepEqual([artifactAlgorithm.subject.ref, artifactAlgorithm.matched], ['artifact-signature:ed25519', 0]);
+  assert.ok(artifactAlgorithm.coverageWorkflows.find(row => row.workflow === 'checkout').gaps.some(gap =>
+    gap.path === edges[0].id && gap.reason === 'No current signed installed-artifact evidence'));
+  await artifactAlgorithmLookup.press('Enter');
+  console.log('Chrome verified target-wide artifact algorithm search, attributed Unknown coverage, and offline replay.');
   const sources = page.getByText('Graph sources and declared relationships', { exact: true });
   await sources.click();
   await page.getByText('Enroll or update a graph source', { exact: true }).click();
