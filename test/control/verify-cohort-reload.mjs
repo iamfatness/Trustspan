@@ -3,19 +3,20 @@ import { readFileSync } from 'node:fs';
 import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { gitCommit, requireShape } from '../../src/release-state.mjs';
-import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
+import { verifyCurrentConsumerReview, verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, revision, ...requirements] = process.argv.slice(2);
-assert.ok(file && requirements.every(flag => ['--require-reload-receipts', '--require-first-use-order'].includes(flag)),
-  'Usage: node test/control/verify-cohort-reload.mjs evidence.json source-commit [--require-reload-receipts] [--require-first-use-order]');
+assert.ok(file && requirements.every(flag => ['--require-reload-receipts', '--require-first-use-order', '--require-consumer-enrollment'].includes(flag)),
+  'Usage: node test/control/verify-cohort-reload.mjs evidence.json source-commit [--require-reload-receipts] [--require-first-use-order] [--require-consumer-enrollment]');
 assert.match(revision, gitCommit);
 const packet = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(packet.verification);
 const { payload } = openSignedEnvelope(packet.evidence, 'pinned-consumer-cohort-reload', [scope.coordinator]);
 requireShape(payload, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'plan', 'awaitingReload', 'failed',
   'pending', 'completed', 'differentOrder', 'expiredHealth',
-  ...['unknownConsumer', 'unknownOnlyImpact', 'impactWithoutUnknownCoverage', 'graphImpact', 'unknownReceipt', 'receiptRecovery', 'lateUse']
+  ...['unknownConsumer', 'unknownOnlyImpact', 'impactWithoutUnknownCoverage', 'graphImpact', 'unknownReceipt', 'receiptRecovery', 'lateUse',
+    'missingConsumerEvidence']
     .filter(field => Object.hasOwn(payload, field))]);
 assert.equal(payload.sourceRevision, revision);
 assert.equal(payload.evidenceClass, 'fixture');
@@ -27,11 +28,23 @@ assert.deepEqual(failed.beforeImpact, pending.beforeImpact);
 const cases = [failed, pending, { ...pending, workflowHealth: completed }, { ...pending, workflowHealth: differentOrder }];
 const results = cases.map(evidence => verifyReloadReview(plan, evidence, scope));
 const waiting = verifyReloadReview(plan, awaitingReload, scope);
+const enrollment = results[2].consumerEnrollment;
+if (requirements.includes('--require-consumer-enrollment')) {
+  assert.equal(enrollment, 'verified', 'Current cohort fixtures require consumer enrollment bound to workflow health');
+  if (unknownConsumer) assert.ok(payload.missingConsumerEvidence, 'Current Unknown predecessor fixture requires the missing-consumer replay');
+}
+if (payload.missingConsumerEvidence) {
+  const { reload, current } = payload.missingConsumerEvidence;
+  assert.equal(verifyTrustExport(reload.after, 'trust-consumer-report', scope).consumers, 2);
+  assert.throws(() => verifyReloadReview(plan, reload, scope), /Consumer enrollment differs from signed workflow health/);
+  assert.throws(() => verifyCurrentConsumerReview(current, scope), /Consumer enrollment differs from signed workflow health/);
+}
 assert.equal(waiting.consumerReadiness, 'held');
 assert.equal(waiting.reloadMs, null);
 assert.ok(waiting.consumerProgress.filter(row => row.id !== unknownConsumer)
   .every(row => row.after.status === 'previous-material-observed'));
-assert.deepEqual(results.map(row => row.consumerReadiness), ['held', 'held', unknownConsumer ? 'held' : 'verified', 'held']);
+assert.deepEqual(results.map(row => row.consumerReadiness),
+  ['held', 'held', !unknownConsumer && enrollment === 'verified' ? 'verified' : 'held', 'held']);
 const primary = result => result.consumerProgress.find(row => row.id === 'application-pin');
 const settlement = result => result.consumerProgress.find(row => row.id === 'settlement-pin');
 for (const result of results) {
@@ -68,7 +81,7 @@ if (hasReceiptHold) {
   assert.equal(receiptHold.applicationReceivedAt, outcomes[2].proof.applicationReceivedAt);
   assert.equal(receiptHold.probeReceivedAt, null);
   assert.equal(primary(held).after.applicationOutcome.status, 'passed');
-  assert.equal(recovered.consumerReadiness, unknownConsumer ? 'held' : 'verified');
+  assert.equal(recovered.consumerReadiness, !unknownConsumer && recovered.consumerEnrollment === 'verified' ? 'verified' : 'held');
   const retry = settlement(recovered).after.applicationOutcome;
   assert.equal(retry.status, 'passed');
   assert.notEqual(retry.proof.operationSha256, receiptHold.operationSha256);
@@ -123,7 +136,8 @@ console.log(JSON.stringify({ evidenceClass: payload.evidenceClass, sourceRevisio
   cohorts: results[2].consumerProgress.map(row => ({ consumer: row.id, supportGroup: row.supportGroup,
     replacementTiming: row.after.replacementTiming, applicationOutcome: row.after.applicationOutcome })),
   heldBeforeLoad: true, heldOnFailure: true, heldWhilePending: true, heldAfterExpiry: true,
-  rejectedDifferentOrder: true, readiness: results[2].consumerReadiness,
+  rejectedDifferentOrder: true, readiness: results[2].consumerReadiness, consumerEnrollment: enrollment,
+  ...(payload.missingConsumerEvidence && { missingConsumerRejected: true }),
   ...(hasReceiptHold && { heldOnUnknownProbeReceipt: true, freshOrderReceiptVerified: true }),
   ...(payload.lateUse && { delayedFirstUseVerified: true }),
   ...(unknownConsumer && { heldForUnknownConsumer: unknownConsumer }),

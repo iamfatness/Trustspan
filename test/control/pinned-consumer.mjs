@@ -18,7 +18,7 @@ import { impactReport } from '../../src/trust-impact.mjs';
 import { TrustGraph } from '../../src/trust-graph.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
-import { verifyReloadReview } from '../../src/trust-reload-review.mjs';
+import { verifyCurrentConsumerReview, verifyReloadReview } from '../../src/trust-reload-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { pathChecks } from '../../src/trust-vantages.mjs';
 
@@ -213,6 +213,7 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   const receiptRecovery = snapshot();
   const freshProof = verifyReloadReview(plan, receiptRecovery, scope);
   assert.equal(freshProof.consumerReadiness, unknownPredecessor ? 'held' : 'verified');
+  assert.equal(freshProof.consumerEnrollment, 'verified');
   const recoveryOutcome = freshProof.consumerProgress.find(row => row.id === 'settlement-pin').after.applicationOutcome;
   assert.equal(recoveryOutcome.status, 'passed');
   assert.equal(recoveryOutcome.proof.operationSha256, retriedOrder.operationSha256);
@@ -299,6 +300,7 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   let unknownOnlyImpact;
   let impactWithoutUnknownCoverage;
   let graphImpact;
+  let missingConsumerEvidence;
   if (unknownPredecessor) {
     const unresolved = states[2].consumerProgress.find(row => row.id === 'external-pin');
     assert.equal(unresolved.previousImpact, 'unknown');
@@ -320,6 +322,33 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
     assert.equal(verifyTrustExport(impactWithoutUnknownCoverage, 'trust-impact', scope).unknownConsumerCoverage, undefined);
     assert.throws(() => verifyReloadReview(plan, { ...pending, afterImpact: impactWithoutUnknownCoverage }, scope),
       /Impact omitted Unknown coverage for the signed consumer external-pin/);
+    const withoutExternalConsumer = document => {
+      const { payload } = openSignedEnvelope(document, 'trust-consumer-report', [scope.coordinator]);
+      payload.consumers = payload.consumers.filter(row => row.rule.id !== 'external-pin');
+      return seal(payload, scope.privateKey);
+    };
+    const { payload: initialImpact } = openSignedEnvelope(beforeImpact, 'trust-impact', [scope.coordinator]);
+    initialImpact.gaps = initialImpact.gaps.filter(gap => gap.consumer?.id !== 'external-pin');
+    delete initialImpact.consumerCoverage;
+    for (const row of initialImpact.workflows) {
+      if (row.consumerEvidence) row.consumerEvidence = withoutExternalConsumer(row.consumerEvidence);
+    }
+    const incomplete = { before: withoutExternalConsumer(before), beforeImpact: seal(initialImpact, scope.privateKey),
+      after: withoutExternalConsumer(pending.after), afterImpact: impactWithoutUnknownCoverage, workflowHealth: completed };
+    const completeCurrent = { consumers: pending.after, workflowHealth: pending.workflowHealth };
+    assert.equal(verifyCurrentConsumerReview(completeCurrent, scope).consumerEnrollment, 'verified');
+    const incompleteCurrent = { ...completeCurrent, consumers: incomplete.after };
+    missingConsumerEvidence = { reload: incomplete, current: incompleteCurrent };
+    assert.equal(verifyTrustExport(incomplete.after, 'trust-consumer-report', scope).consumers, 2);
+    assert.equal(verifyTrustExport(incomplete.beforeImpact, 'trust-impact', scope).unknownConsumerCoverage, undefined);
+    assert.throws(() => verifyReloadReview(plan, incomplete, scope), /Consumer enrollment differs from signed workflow health/);
+    assert.throws(() => verifyCurrentConsumerReview(incompleteCurrent, scope), /Consumer enrollment differs from signed workflow health/);
+    const { consumerRulesSha256, ...olderHealth } = completedHealth;
+    assert.match(consumerRulesSha256, /^[a-f0-9]{64}$/);
+    const legacyReview = verifyReloadReview(plan, { ...incomplete, workflowHealth: seal(olderHealth, scope.privateKey) }, scope);
+    assert.equal(legacyReview.consumerEnrollment, 'unknown');
+    assert.equal(legacyReview.consumerReadiness, 'held');
+    assert.ok(legacyReview.consumerProgress.every(row => row.after.applicationOutcome.status === 'passed'));
     assert.deepEqual(states[1].remainingGaps.find(gap => gap.consumer?.id === 'external-pin'),
       { path: externalPath, observer: null, reason: external[0].reason, consumer: external[0].consumer, supportGroup: 'external' });
     const wrongOwnerImpact = structuredClone(impact);
@@ -393,7 +422,8 @@ async function exerciseCohort({ clients, bindings, replacement, previous, before
   }
   savePacket('pinned-consumer-cohort-reload', { plan, awaitingReload, failed, pending, completed, differentOrder, expiredHealth,
     unknownReceipt, receiptRecovery, lateUse,
-    ...(unknownPredecessor && { unknownConsumer: 'external-pin', unknownOnlyImpact, impactWithoutUnknownCoverage, graphImpact }) });
+    ...(unknownPredecessor && { unknownConsumer: 'external-pin', unknownOnlyImpact, impactWithoutUnknownCoverage, graphImpact,
+      missingConsumerEvidence }) });
   console.log(unknownPredecessor ? 'Held with Unknown exposure for an enrolled consumer after its peers verified replacement.' :
     'Verified signed checkout outcomes for both replacement consumers and held on another order.');
 }

@@ -117,7 +117,8 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
       }
     }
   }
-  assert.deepEqual(cases.map(item => item.review.consumerReadiness), names.map(name => name === 'recovered' ? 'verified' : 'held'));
+  assert.deepEqual(cases.map(item => item.review.consumerReadiness), cases.map(({ review }, index) =>
+    names[index] === 'recovered' && review.consumerEnrollment === 'verified' ? 'verified' : 'held'));
   assert.equal(waiting.row.after.status, 'previous-material-observed');
   assert.deepEqual(waiting.row.after.previousStages, ['loaded', 'exercised']);
   assert.equal(waiting.row.after.replacementTiming.loadedAt, null);
@@ -172,6 +173,7 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
       const current = verifyCurrentConsumerReview(packet.currentReviews[name], scope);
       const { review, row } = cases[index];
       assert.equal(current.workflow, workflowId);
+      assert.equal(current.consumerEnrollment, review.consumerEnrollment);
       assert.deepEqual(current.coordinatorBuild, session.coordinatorBuild);
       assert.equal(current.consumers.length, 1);
       const [consumer] = current.consumers;
@@ -203,6 +205,7 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow: workflowId, consumer: recovered.row.id,
     supportGroup: recovered.row.supportGroup, timing: recovered.row.after.replacementTiming,
     heldBeforeManualLoad: true, rejectedEarlyProbe: true, readiness: recovered.review.consumerReadiness,
+    consumerEnrollment: recovered.review.consumerEnrollment,
     ...(publicKeyPin ? { rejectedDifferentPublicKey: true, heldWithoutPeerKey: true, acceptedReissuedLeaf: true } : { rejectedDifferentLeaf: true }),
     ...(packet.keyImpacts && { signedKeyImpactCheckpoints: Object.keys(packet.keyImpacts).length }),
     ...(packet.keyInventories && { signedKeyInventoryCheckpoints: Object.keys(packet.keyInventories).length }),
@@ -518,7 +521,9 @@ async function capture(state, publicKeyPin) {
       const current = await api('reviewer', base + '/consumer-review');
       const view = await api('reviewer', '/trust-workflows/' + target);
       const [row] = view.workflows.find(item => item.id === workflow).consumerState;
-      const [review] = verifyCurrentConsumerReview(current, scope).consumers;
+      const offline = verifyCurrentConsumerReview(current, scope);
+      assert.equal(offline.consumerEnrollment, 'verified');
+      const [review] = offline.consumers;
       assert.equal(row.status, review.stageStatus);
       assert.deepEqual(row.timing, review.timing);
       assert.deepEqual(row.applicationOutcome, review.applicationOutcome);
