@@ -89,7 +89,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/recovery-scenarios"
           node test/trust-federated-access.mjs
-          node test/control/verify-federated-refresh.mjs "$TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE" "$GITHUB_SHA" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-gateway-telemetry
+          node test/control/verify-federated-refresh.mjs "$TRUSTSPAN_FEDERATED_REFRESH_EVIDENCE" "$GITHUB_SHA" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-gateway-telemetry --require-federation-lookup
       - name: Reproduce and verify signed webhook recovery
         env:
           TRUSTSPAN_WEBHOOK_EVIDENCE: ${{ runner.temp }}/recovery-scenarios/webhook-runtime-recovery.json

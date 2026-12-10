@@ -117,6 +117,24 @@ try {
   assert.deepEqual(initialIssuerReview.workflowDependencies.map(item => item.confidence), ['unknown', 'unknown']);
   assert.deepEqual(initialIssuerReview.coverageWorkflows.map(item => item.gaps[0].path), [path.id, returnsPath.id]);
   assert.ok(initialIssuerReview.coverageWorkflows.every(item => item.gaps[0].evidenceSha256 === null));
+  const exactFederationQuery = (field, claim) => ({ [field]: hash(claim), direction: 'consumers', action: 'revoke', scope: 'target' });
+  const exactFederation = (field, claim) => trust.graph.report(target, null, exactFederationQuery(field, claim), clock).evidence;
+  const verifyExactFederation = evidence => verifyTrustExport(evidence, 'trust-target-graph-impact', scope, new Map(), clock);
+  const exactIssuerConfigured = exactFederation('issuerSha256', issuer);
+  const configuredLookup = verifyExactFederation(exactIssuerConfigured);
+  assert.equal(configuredLookup.subject.ref, hash(issuer));
+  assert.deepEqual(configuredLookup.workflowDependencies, initialIssuerReview.workflowDependencies);
+  assert.deepEqual(configuredLookup.coverageWorkflows, initialIssuerReview.coverageWorkflows);
+  assert.deepEqual(openSignedEnvelope(exactIssuerConfigured, 'trust-target-graph-impact', [scope.coordinator]).payload.input,
+    exactFederationQuery('issuerSha256', issuer));
+  const unrelatedIssuer = issuer + '/';
+  const issuerVariant = verifyExactFederation(exactFederation('issuerSha256', unrelatedIssuer));
+  assert.equal(issuerVariant.matched, 0);
+  assert.deepEqual(issuerVariant.coverageWorkflows, []);
+  assert.throws(() => trust.graph.report(target, null, { ...exactFederationQuery('issuerSha256', issuer), issuerSha256: issuer }, clock),
+    /Federated issuer fingerprint/);
+  assert.throws(() => trust.graph.report(target, null,
+    { ...exactFederationQuery('issuerSha256', issuer), audienceSha256: hash(audience) }, clock), /Unexpected or missing fields/);
   const audienceReport = (selectedAudience = audience, queryScope = 'target') => {
     const graph = trust.graph.view(target, target, clock);
     const subject = graph.nodes.find(node => node.kind === 'audience' && node.ref === hash(selectedAudience));
@@ -131,6 +149,11 @@ try {
   const enrolledBindings = initialAudienceReview.federation.flatMap(workflow => workflow.bindings);
   assert.equal(enrolledBindings.length, 3);
   assert.ok(enrolledBindings.every(binding => binding.status === 'unknown' && binding.enrolledAudienceSha256 === hash(audience)));
+  const exactAudienceConfigured = exactFederation('audienceSha256', audience);
+  const exactAudience = verifyExactFederation(exactAudienceConfigured);
+  assert.equal(exactAudience.subject.ref, hash(audience));
+  assert.deepEqual(exactAudience.coverageWorkflows, initialAudienceReview.coverageWorkflows);
+  assert.deepEqual(exactAudience.federation, initialAudienceReview.federation);
   assert.equal(enrolledBindings.find(binding => binding.path === controlPath.id).enrolledIssuerSha256, hash(controlIssuer));
   const retirementReport = (queryScope = 'target') => {
     const graph = trust.graph.view(target, target, clock);
@@ -521,6 +544,14 @@ try {
   assert.equal(unpinnedIssuerReview.matched, 2);
   assert.deepEqual(unpinnedIssuerReview.coverageWorkflows.map(item => item.workflow), ['settlement']);
   assert.equal(unpinnedIssuerReview.coverageWorkflows[0].gaps[0].path, settlementPath.id);
+  const exactIssuerUnknown = exactFederation('issuerSha256', unrelatedIssuer);
+  const unknownLookup = verifyExactFederation(exactIssuerUnknown);
+  assert.equal(unknownLookup.matched, 0);
+  assert.deepEqual(unknownLookup.coverageWorkflows.map(item => item.workflow), ['settlement']);
+  assert.equal(unknownLookup.coverageWorkflows[0].gaps[0].owner.id, owner.id);
+  const falseNonmatch = openSignedEnvelope(exactIssuerUnknown, 'trust-target-graph-impact', [scope.coordinator]).payload;
+  falseNonmatch.input.issuerSha256 = hash(issuer);
+  assert.throws(() => verifyExactFederation(seal(falseNonmatch, coordinator.privateKey)), /classified as a nonmatch/);
   const settlementBinding = { ...enrollment, workflow: 'settlement', version: settlementVersion, path: settlementPath.id };
   const settlementVerifier = makeVerifier(settlementBinding, settlementRule, createLocalJWKSet({ keys: [controlKey.jwk] }), 'ES256', controlIssuer);
   const settlementDecision = await settlementVerifier('Bearer ' + await issue(controlKey, { iss: controlIssuer }), hash('fixture-settlement'), 'operation');
@@ -532,6 +563,16 @@ try {
   assert.equal(differentiatedReview.scanned, 3);
   assert.equal(differentiatedReview.matched, 2);
   assert.deepEqual(differentiatedReview.coverageWorkflows, []);
+  const exactIssuerResolved = exactFederation('issuerSha256', unrelatedIssuer);
+  const resolvedLookup = verifyExactFederation(exactIssuerResolved);
+  assert.equal(resolvedLookup.matched, 0);
+  assert.equal(resolvedLookup.scanned, 3);
+  assert.equal(resolvedLookup.truncated, false);
+  assert.deepEqual(resolvedLookup.coverageWorkflows, []);
+  const exactIssuerRecovered = exactFederation('issuerSha256', issuer);
+  const recoveredLookup = verifyExactFederation(exactIssuerRecovered);
+  assert.deepEqual(recoveredLookup.workflowDependencies, differentiatedReview.workflowDependencies);
+  assert.deepEqual(recoveredLookup.federation, differentiatedReview.federation);
   const settlementIssuer = issuerReport(controlIssuer);
   assert.ok(verifyTrustExport(settlementIssuer.evidence, 'trust-target-graph-impact', scope, new Map(), clock)
     .workflowDependencies.some(item => item.workflow === 'settlement' && item.confidence === 'confirmed'));
@@ -634,6 +675,8 @@ try {
       issuerImpact: { configured: initialIssuer.evidence, stale: staleIssuer.evidence, control: controlIssuerImpact.evidence,
         awaitingOutcome: awaitingIssuer.evidence, confirmed: resolvedIssuer.evidence, returnsPath: returnsPath.id, returnsObserver: returnsObserver.id,
         unpinned: unpinnedIssuer.evidence, differentiated: differentiatedIssuer.evidence, settlement: settlementIssuer.evidence },
+      federationLookup: { configured: exactIssuerConfigured, recovered: exactIssuerRecovered, unknown: exactIssuerUnknown,
+        absent: exactIssuerResolved, audience: exactAudienceConfigured },
       retiredCredentialImpact: { configured: configuredRetirement, waiting: waitingRetiredCredential,
         rejected: rejectedRetiredCredential, stillAccepted: acceptedRetiredCredential, stillAcceptedHealth,
         returnsPath: returnsPath.id, returnsObserver: returnsObserver.id },

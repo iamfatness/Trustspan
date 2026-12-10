@@ -504,8 +504,10 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         node(output, 'p', report.scanned + (report.scanned === 1 ? ' workflow searched · ' : ' workflows searched · ') +
           reached + (reached === 1 ? ' workflow entry reached' : ' workflow entries reached'), 'meta');
       }
-      if (!results.length) node(output, 'p', selectedSubject.kind === 'certificate' ?
-        'No workflows matched this certificate in the search.' : 'No workflows matched this key in the search.');
+      if (!results.length) {
+        const material = { certificate: 'certificate', issuer: 'issuer', audience: 'audience', credential: 'key' };
+        node(output, 'p', 'No workflows matched this ' + material[selectedSubject.kind] + ' in the search.');
+      }
       if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
       for (const item of results) {
         const group = report.workflows ? node(output, 'details', '', 'trust-draft') : output;
@@ -606,33 +608,72 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       download.addEventListener('click', () => downloadTrustRecord('trust-graph-' + report.revision.slice(0, 12), report.evidence));
     }
 
-    function fingerprintSearch({ title, label, hint, parameter, material }) {
+    function targetLookup(title, button, pending, setup) {
       const lookup = node(block, 'details', '', 'trust-draft');
       node(lookup, 'summary', title);
       const form = node(lookup, 'form', '', 'trust-form');
-      const fingerprint = field(form, label, { hint });
-      fingerprint.spellcheck = false;
-      fingerprint.autocomplete = 'off';
+      const queryInput = setup(form);
       const output = node(lookup, 'div');
       let requestVersion = 0;
-      fingerprint.addEventListener('input', () => {
+      form.addEventListener('input', () => {
         requestVersion++;
         output.replaceChildren();
       });
-      perform(form, 'Trace ' + material + ' consumers', async () => {
+      perform(form, button, async () => {
         const request = ++requestVersion;
         output.replaceChildren();
-        const digest = fingerprint.value.trim().toLowerCase();
-        if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Enter a 64-character hexadecimal ' + label.toLowerCase() + '.');
-        const report = await api('graph-impact', { [parameter]: digest, scope: 'target', direction: 'consumers', action: 'revoke' });
+        const input = await queryInput();
+        if (request !== requestVersion || current !== generation) return;
+        const report = await api('graph-impact', { ...input, scope: 'target', direction: 'consumers', action: 'revoke' });
         if (request === requestVersion && current === generation) displayReport(output, report);
-      }, { pending: 'Tracing ' + material + ' consumers…', success: '' });
+      }, { pending, success: '' });
+    }
+
+    function fingerprintSearch({ title, label, hint, parameter, material }) {
+      targetLookup(title, 'Trace ' + material + ' consumers', 'Tracing ' + material + ' consumers…', form => {
+        const fingerprint = field(form, label, { hint });
+        fingerprint.spellcheck = false;
+        fingerprint.autocomplete = 'off';
+        return () => {
+          const digest = fingerprint.value.trim().toLowerCase();
+          if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Enter a 64-character hexadecimal ' + label.toLowerCase() + '.');
+          return { [parameter]: digest };
+        };
+      });
     }
 
     fingerprintSearch({ title: 'Find an HTTPS server key', label: 'Public key fingerprint', parameter: 'tlsServerKeySha256',
       hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.', material: 'key' });
     fingerprintSearch({ title: 'Find an X.509 certificate', label: 'Certificate fingerprint', parameter: 'certificateSha256',
       hint: 'Enter the 64-character SHA-256 fingerprint of the certificate.', material: 'certificate' });
+    targetLookup('Find a federated issuer or audience', 'Trace verifier consumers', 'Tracing verifier consumers…', form => {
+      const format = field(form, 'Search by', { choices: [
+        ['issuer-url', 'Issuer URL'], ['issuer-digest', 'Issuer SHA-256'], ['audience-value', 'Token audience'], ['audience-digest', 'Audience SHA-256'],
+      ], value: 'issuer-url' });
+      const value = field(form, 'Issuer or audience value', { hint: 'Use the exact claim, including case and any trailing slash, or its stored SHA-256 digest.' });
+      value.spellcheck = false;
+      value.autocomplete = 'off';
+      return async () => {
+        const issuer = format.value.startsWith('issuer');
+        const parameter = issuer ? 'issuerSha256' : 'audienceSha256';
+        if (format.value.endsWith('digest')) {
+          const digest = value.value.trim().toLowerCase();
+          if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Enter a 64-character hexadecimal digest.');
+          return { [parameter]: digest };
+        }
+        const claim = issuer ? value.value.trim() : value.value;
+        if (claim.length > 512) throw new Error('Enter a claim of at most 512 characters or search by digest.');
+        if (issuer) {
+          const url = URL.canParse(claim) ? new URL(claim) : null;
+          if (!url || !/^https:\/\//i.test(claim) || url.username || url.password || /[?#\s]/u.test(claim)) {
+            throw new Error('Enter the exact HTTPS issuer URL without credentials, a query, or a fragment.');
+          }
+        }
+        if (!crypto.subtle) throw new Error('Open the console over HTTPS or loopback, or search by digest.');
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(claim)));
+        return { [parameter]: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') };
+      };
+    });
     if (!workflows.length) {
       node(block, 'p', 'Confirm a workflow to trace its trust relationships.');
       return;

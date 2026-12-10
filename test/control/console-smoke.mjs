@@ -3738,8 +3738,10 @@ try {
   assert.ok(!removed.reviewedPaths.includes(optionalPathId));
   assert.deepEqual(removed.paths.map(path => path.id), reviewedPath.paths.map(path => path.id));
 
-  const issuerDigest = hash('console federated issuer');
-  const audienceDigest = hash('console relying party');
+  const issuerUrl = 'https://idp.fixture.test/OAuth/';
+  const issuerDigest = hash(issuerUrl);
+  const audienceClaim = 'urn:console:relying-party';
+  const audienceDigest = hash(audienceClaim);
   const { targets: workflowTargets } = await fetch(base + '/api/v1/trust-workflows', { headers: { authorization: 'Bearer ' + roles.operator } })
     .then(response => response.json());
   const { snapshotHash } = workflowTargets.find(row => row.target === selected.targetId);
@@ -3775,6 +3777,69 @@ try {
     [edges[0].id, 'east-client', issuerDigest, audienceDigest, 'unknown'],
     [edges[0].id, 'west-client', issuerDigest, audienceDigest, 'unknown'],
   ]);
+
+  const federationLookup = page.getByText('Find a federated issuer or audience', { exact: true });
+  await federationLookup.press('Enter');
+  const federationSearch = federationLookup.locator('..');
+  const federationFormat = federationSearch.getByLabel('Search by', { exact: true });
+  const federationValue = federationSearch.getByLabel('Issuer or audience value', { exact: true });
+  const federationTrace = federationSearch.getByRole('button', { name: 'Trace verifier consumers', exact: true });
+  const downloadFederationQuery = async () => {
+    const pending = page.waitForEvent('download');
+    await federationSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+    return JSON.parse(readFileSync(await (await pending).path(), 'utf8'));
+  };
+  await federationValue.fill('http://idp.fixture.test/OAuth/');
+  await federationTrace.click();
+  await federationSearch.getByText('Enter the exact HTTPS issuer URL without credentials, a query, or a fragment.', { exact: true }).waitFor();
+  await federationValue.fill(issuerUrl.slice(0, -1));
+  await federationTrace.click();
+  await federationSearch.getByText('No workflows matched this issuer in the search.', { exact: true }).waitFor();
+  const absentIssuer = verifyTrustExport(await downloadFederationQuery(), 'trust-target-graph-impact', verificationScope(verification));
+  assert.equal(absentIssuer.matched, 0);
+  const graphRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/graph-impact'));
+  await federationValue.fill(issuerUrl);
+  await federationValue.press('Enter');
+  const sent = (await graphRequest).postDataJSON();
+  assert.deepEqual(sent, { issuerSha256: issuerDigest, direction: 'consumers', action: 'revoke', scope: 'target' });
+  const issuerCoverage = federationSearch.getByRole('heading', { name: 'Unknown issuer coverage' });
+  await issuerCoverage.waitFor();
+  const directIssuerReport = await downloadFederationQuery();
+  const directIssuer = verifyTrustExport(directIssuerReport, 'trust-target-graph-impact', verificationScope(verification));
+  assert.equal(directIssuer.subject.ref, issuerDigest);
+  assert.deepEqual(directIssuer.coverageWorkflows[0].gaps.map(gap => [gap.vantage, gap.owner.name]),
+    [['east-client', 'Payments support'], ['west-client', 'Payments support']]);
+  const federationResults = issuerCoverage.locator('..');
+  await federationResults.getByText('Checkout', { exact: true }).first().press('Enter');
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS) {
+      await federationSearch.locator('form').screenshot({ path: join(process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS, 'federation-lookup-' + width + '.png') });
+      await federationResults.screenshot({ path: join(process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS, 'federation-coverage-' + width + '.png') });
+    }
+  }
+  await federationFormat.selectOption('issuer-digest');
+  assert.equal(await issuerCoverage.count(), 0);
+  await federationValue.fill(issuerDigest.toUpperCase());
+  await federationTrace.click();
+  await issuerCoverage.waitFor();
+  const issuerByDigest = verifyTrustExport(await downloadFederationQuery(), 'trust-target-graph-impact', verificationScope(verification));
+  assert.deepEqual(issuerByDigest.workflowDependencies, directIssuer.workflowDependencies);
+  await federationFormat.selectOption('audience-value');
+  await federationValue.fill(audienceClaim);
+  await federationTrace.click();
+  await federationSearch.getByRole('heading', { name: 'Unknown audience coverage' }).waitFor();
+  const directAudienceReport = await downloadFederationQuery();
+  const directAudience = verifyTrustExport(directAudienceReport, 'trust-target-graph-impact', verificationScope(verification));
+  assert.equal(directAudience.subject.ref, audienceDigest);
+  assert.deepEqual(directAudience.federation[0].bindings, audienceReview.federation[0].bindings);
+  if (process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS, 'issuer-impact.json'), JSON.stringify(directIssuerReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS, 'audience-impact.json'), JSON.stringify(directAudienceReport) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_FEDERATION_LOOKUP_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
+  }
+  console.log('Chrome verified direct issuer and audience lookup, digest-only requests, exact URL matching, Unknown coverage, and signed reports.');
 
   assert.equal((await send('operator', 'monitor', { version: federationSetup.version, policy })).status, 200);
   await wait(5);
