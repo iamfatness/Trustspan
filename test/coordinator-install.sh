@@ -68,6 +68,8 @@ const adapterReviewer = process.env.TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE ? key()
 const transitionObserver = process.env.TRUSTSPAN_TRANSITION_EVIDENCE ? key() : null;
 const federationVerifier = process.env.TRUSTSPAN_FEDERATION_EVIDENCE ? key() : null;
 const federationTelemetry = federationVerifier && key();
+const delegatedVerifier = process.env.TRUSTSPAN_DELEGATED_EVIDENCE ? key() : null;
+const delegatedControlObserver = delegatedVerifier && key();
 const webhookVerifier = process.env.TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE ? key() : null;
 const webhookTelemetry = webhookVerifier && key();
 const manualPinKeys = process.env.TRUSTSPAN_MANUAL_PIN_EVIDENCE ?
@@ -89,6 +91,10 @@ if (webhookVerifier) {
 if (federationVerifier) {
   write('federation-verifier.key', federationVerifier.privateKey);
   write('federation-telemetry.key', federationTelemetry.privateKey);
+}
+if (delegatedVerifier) {
+  write('delegated-verifier.key', delegatedVerifier.privateKey);
+  write('delegated-control-observer.key', delegatedControlObserver.privateKey);
 }
 for (const { role, privateKey } of manualPinKeys) write('pin-' + role + '.key', privateKey);
 if (transitionObserver) {
@@ -116,6 +122,7 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
       evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey,
         ...(transitionObserver ? [transitionObserver.publicKey] : []), ...(federationVerifier ? [federationVerifier.publicKey, federationTelemetry.publicKey] : []),
         ...(webhookVerifier ? [webhookVerifier.publicKey, webhookTelemetry.publicKey] : []),
+        ...(delegatedVerifier ? [delegatedVerifier.publicKey, delegatedControlObserver.publicKey] : []),
         ...manualPinKeys.map(pair => pair.publicKey), receiver.publicKey],
       approvalKeys: [signer.publicKey, ...(adapterReviewer ? [adapterReviewer.publicKey] : [])] }, mode: 'report', coordinatorKey: coordinator.publicKey,
     deploymentBinding: null } }] };
@@ -260,6 +267,21 @@ if [[ -n "${TRUSTSPAN_FEDERATION_EVIDENCE:-}" ]]; then
     curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28794/health | jq -e '.status == "ready"'
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-federation-refresh.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_FEDERATION_EVIDENCE"
     chmod 644 "$TRUSTSPAN_FEDERATION_EVIDENCE"
+  )
+fi
+
+if [[ -n "${TRUSTSPAN_DELEGATED_EVIDENCE:-}" ]]; then
+  (
+    helm install coordinator-delegated "$chart_path" --kube-context "$context" --namespace "$ns" "${base_chart[@]}"
+    wait_for_deployment coordinator-delegated
+    "${kube[@]}" exec -i deployment/coordinator-delegated -- env TRUSTSPAN_DELEGATED_DRILL=1 node --input-type=module \
+      < test/control/seed-federation-workflow.mjs > "$state/delegated-workflow.json"
+    "${kube[@]}" port-forward --address 127.0.0.1 deployment/coordinator-delegated 28797:8788 > "$state/delegated-forward.log" 2>&1 &
+    delegated_forward=$!
+    trap 'kill "$delegated_forward" 2>/dev/null || true; wait "$delegated_forward" 2>/dev/null || true' EXIT
+    curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28797/health | jq -e '.status == "ready"'
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-delegated-identity.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_DELEGATED_EVIDENCE"
+    chmod 644 "$TRUSTSPAN_DELEGATED_EVIDENCE"
   )
 fi
 

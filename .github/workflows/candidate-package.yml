@@ -95,7 +95,7 @@ jobs:
             test/trust-telemetry.mjs test/control/verify-runtime-compromise.mjs test/control/grail-runtime-oauth.mjs test/control/envoy-mtls.mjs test/control/process-consumer.mjs test/control/verify-reload-drill.mjs test/control/negotiated-transition.mjs \
             test/control/pinned-consumer.mjs test/control/verify-pinned-consumer.mjs test/control/verify-cohort-reload.mjs test/control/staging-incident-routing.mjs \
             test/control/staging-graph-path-scope.mjs test/control/staging-advisory-dispatch.mjs test/control/staging-identity-rotation.mjs test/control/coordinator-upgrade.mjs test/control/staging-monitoring-restore.mjs \
-            test/control/business-transition.mjs test/control/staging-transition-outcome.mjs test/control/staging-federation-refresh.mjs test/control/staging-manual-pin.mjs \
+            test/control/business-transition.mjs test/control/staging-transition-outcome.mjs test/control/staging-federation-refresh.mjs test/control/staging-delegated-identity.mjs test/control/staging-manual-pin.mjs \
             | tar -xf - -C "$RUNNER_TEMP/cli"
           (
             cd "$RUNNER_TEMP/cli"
@@ -388,6 +388,7 @@ jobs:
           TRUSTSPAN_PVC_RESTORE_EVIDENCE="$RUNNER_TEMP/installed-pvc-restore" \
           TRUSTSPAN_TRANSITION_EVIDENCE="$RUNNER_TEMP/evidence/staging-transition-outcome.json" \
           TRUSTSPAN_FEDERATION_EVIDENCE="$RUNNER_TEMP/evidence/staging-federation-refresh.json" \
+          TRUSTSPAN_DELEGATED_EVIDENCE="$RUNNER_TEMP/evidence/staging-delegated-identity.json" \
           TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE="$RUNNER_TEMP/evidence/staging-webhook-runtime-recovery.json" \
           TRUSTSPAN_MANUAL_PIN_EVIDENCE="$RUNNER_TEMP/evidence/staging-manual-pin.json" \
             bash test/coordinator-install.sh "$RUNNER_TEMP/fresh-install"
@@ -500,6 +501,7 @@ jobs:
               node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1" --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff
               node test/control/staging-transition-outcome.mjs verify /proof/staging-transition-outcome.json "$1" --require-latest-selection --require-algorithm-lookup
               node test/control/staging-federation-refresh.mjs verify /proof/staging-federation-refresh.json "$1" --require-gateway-telemetry --require-federation-lookup
+              node test/control/staging-delegated-identity.mjs verify /proof/staging-delegated-identity.json "$1"
               node test/control/staging-manual-pin.mjs verify /proof/staging-manual-pin.json "$1" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-target-lookups
               node test/control/staging-manual-pin.mjs verify /proof/staging-manual-pin-public-key.json "$1" --public-key-pin --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-key-impact --require-key-inventory --require-cbom-import --require-target-lookups
               node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry --require-federation-lookup --require-algorithm-lookup
