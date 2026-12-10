@@ -11,7 +11,7 @@ import { assertPilotIncidentResponse, verifyIncidentMetrics, verifyRetainedIncid
 import { incidentBackupRouteId, notificationHealthKind } from '../../src/trust-notification-status.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyIncidentWindowCheckpoints } from '../../src/trust-incident-window.mjs';
-import { verifyPilotBaselineIncidentWindow } from '../../src/trust-pilot-review.mjs';
+import { reconcilePilotImpactObservers, verifyPilotBaselineIncidentWindow } from '../../src/trust-pilot-review.mjs';
 import { assertCoordinatorBuildContinuity } from '../../src/coordinator-build.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
 
@@ -351,6 +351,7 @@ function verify(packet, sourceRevision, flag) {
       ...(verified.includesCheckpoints && { checkpointsVerified: true }) };
   }
   let cbomEvidence;
+  let certificateImpact;
   if (packet.cbomEvidence) {
     const reviewed = verifyWorkflowCbomEvidence(packet.cbomEvidence, scope);
     const health = openSignedEnvelope(packet.cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload;
@@ -364,6 +365,19 @@ function verify(packet, sourceRevision, flag) {
     assert.equal(reviewed.pairs[0].path, primary.path);
     cbomEvidence = { at: reviewed.at, requiredPairs: reviewed.requiredPairs, healthBound: reviewed.workflowHealthBound,
       evidenceSha256: reviewed.evidenceSha256 };
+    if (packet.certificateImpact) {
+      const impact = verifyTrustExport(packet.certificateImpact, 'trust-graph-impact', scope);
+      const { payload: { graph, result, input } } = openSignedEnvelope(packet.certificateImpact, 'trust-graph-impact', [scope.coordinator]);
+      const [pair] = reviewed.pairs;
+      assert.ok(input.direction === 'consumers' && impact.rootAffected && !impact.truncated && result.subject.kind === 'certificate');
+      assert.equal(result.subject.ref, pair.certificateSha256);
+      for (const field of ['workflow', 'version', 'policy']) assert.equal(graph[field], health[field]);
+      assert.equal(graph.monitoringSince, health.since);
+      assert.ok(health.at <= graph.at && Date.parse(graph.at) < Date.parse(health.at) + health.maxAgeSeconds * 1000);
+      const observers = reconcilePilotImpactObservers(graph, health, { paths: { checkout: { path: pair.path, observer: pair.observer } } });
+      assert.equal(observers.checkout.status, 'observed');
+      certificateImpact = { at: graph.at, observers, evidenceSha256: hash(packet.certificateImpact) };
+    }
   }
   let notificationHealth;
   if (packet.schemaVersion >= 7) {
@@ -384,7 +398,8 @@ function verify(packet, sourceRevision, flag) {
   return { evidenceClass: packet.evidenceClass, sourceRevision, ...primary, ...(fallback && { fallback }),
     ...(ownershipChange && { ownershipChange }), ...(incidentWindow && { incidentWindow }),
     ...(baselineIncidentWindow && { baselineIncidentWindow }),
-    ...(cbomEvidence && { cbomEvidence }), ...(notificationHealth && { notificationHealth }), verificationSha256: hash(packet.verification) };
+    ...(cbomEvidence && { cbomEvidence }), ...(certificateImpact && { certificateImpact }),
+    ...(notificationHealth && { notificationHealth }), verificationSha256: hash(packet.verification) };
 }
 
 async function captureConfirmedNotice(directory, requested, flag) {
@@ -485,13 +500,17 @@ if (mode === 'wait') {
     incidentWindow: read(join(file, 'workflow-incident-window.json')),
     ...(!flag && { baselineIncidentWindow: read(join(file, 'workflow-baseline-incident-window.json')),
       cbomEvidence: read(join(file, 'workflow-cbom-evidence.json')),
+      certificateImpact: read(join(file, 'workflow-certificate-impact.json')),
       notificationHealth: { retrying: read(join(file, 'notification-health-retrying.json')),
         drained: read(join(file, 'notification-health-drained.json')) } }),
     ownershipChange: { ...readCase(file), refreshed: read(join(file, 'workflow-new-owner.json')),
       observations: records.filter(record => record.kind === ownership).map(record => record.document) } };
   const review = verify(packet, source, '--require-pending-response');
   assert.equal(review.incidentWindow?.checkpointsVerified, true);
-  if (!flag) assert.equal(review.baselineIncidentWindow?.signedCheckpoints, true);
+  if (!flag) {
+    assert.equal(review.baselineIncidentWindow?.signedCheckpoints, true);
+    assert.equal(review.certificateImpact?.observers.checkout.status, 'observed');
+  }
   console.log(JSON.stringify(packet));
 } else {
   console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), source, flag)));

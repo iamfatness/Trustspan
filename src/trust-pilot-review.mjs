@@ -373,6 +373,7 @@ export function openPilotEnrollment(document, scope) {
     ...(Object.hasOwn(payload, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
     ...(Object.hasOwn(payload, 'requireCoordinatorBuildContinuity') ? ['requireCoordinatorBuildContinuity'] : []),
+    ...(Object.hasOwn(payload, 'requireImpactObserverContinuity') ? ['requireImpactObserverContinuity'] : []),
     ...(Object.hasOwn(payload, 'requireCurrentOwnership') ? ['requireCurrentOwnership'] : []),
     ...(Object.hasOwn(payload, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
     ...(Object.hasOwn(payload, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : []),
@@ -400,6 +401,8 @@ export function openPilotEnrollment(document, scope) {
     assert.match(payload.webhookRuntimeSource, identifier, 'Name the approved webhook runtime source');
     assert.equal(payload.requireOrderReceiptWindow, true, 'Pilot webhook runtime requires the approved order receipt window');
   }
+  if (Object.hasOwn(payload, 'requireImpactObserverContinuity')) assert.equal(payload.requireImpactObserverContinuity, true,
+    'Impact observer continuity must be required when specified');
   if (Object.hasOwn(payload, 'requireCoordinatorBuildContinuity')) assert.equal(payload.requireCoordinatorBuildContinuity, true,
     'Coordinator build continuity must be required when specified');
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
@@ -490,6 +493,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(plan, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
     ...(Object.hasOwn(plan, 'requireCoordinatorBuildContinuity') ? ['requireCoordinatorBuildContinuity'] : []),
+    ...(Object.hasOwn(plan, 'requireImpactObserverContinuity') ? ['requireImpactObserverContinuity'] : []),
     ...(Object.hasOwn(plan, 'requireCurrentOwnership') ? ['requireCurrentOwnership'] : []),
     ...(Object.hasOwn(plan, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
     ...(Object.hasOwn(plan, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : []),
@@ -499,6 +503,8 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'requireOrderReceiptWindow') ? ['requireOrderReceiptWindow'] : []),
     ...(Object.hasOwn(plan, 'webhookRuntimeSource') ? ['webhookRuntimeSource'] : []),
     ...(Object.hasOwn(plan, 'replacesBaselineSha256') ? ['replacesBaselineSha256'] : [])]);
+  if (Object.hasOwn(plan, 'requireImpactObserverContinuity')) assert.equal(plan.requireImpactObserverContinuity, true,
+    'Impact observer continuity must be required when specified');
   if (Object.hasOwn(plan, 'requireCoordinatorBuildContinuity')) assert.equal(plan.requireCoordinatorBuildContinuity, true,
     'Coordinator build continuity must be required when specified');
   if (Object.hasOwn(plan, 'requireCurrentOwnership')) assert.equal(plan.requireCurrentOwnership, true, 'Current ownership must be required when specified');
@@ -519,6 +525,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
   const document = seal({ ...plan, ...(plan.evidenceClass === 'live-customer' && {
     requireCurrentOwnership: true, requireReviewedPaths: true, requireDiscoveryCheckpoints: true, requireOrderReceiptWindow: true,
     requireRoutingPreflight: true, requireNoticeSequence: true, requireIncidentWindowCheckpoints: true, requireCoordinatorBuildContinuity: true,
+    requireImpactObserverContinuity: true,
   }),
     schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
   openPilotEnrollment(document, scope);
@@ -838,6 +845,65 @@ export function verifyPilotBaselineIncidentWindow(document, baseline, scope, { b
   return { at: window.at, from, to, signedCheckpoints: true, includesEarlierSessions: true, evidenceSha256: hash(document) };
 }
 
+export function reconcilePilotImpactObservers(graph, health, enrollment) {
+  const receipts = graph.workflowEvidenceReceiptTimes;
+  assert.ok(health.probeReceiptCutoff === true && receipts,
+    'Reverse impact requires coordinator receipt coverage in the graph and post-recovery health');
+  const calls = graph.edges.filter(edge => edge.relation === 'calls').flatMap(edge => edge.sources);
+  const verifierLinks = graph.edges.filter(edge => edge.relation === 'verifies-with').flatMap(edge => edge.sources);
+  const afterHealth = (source, label) => {
+    const receivedAt = receipts[source.reference];
+    assert.ok(receivedAt === null || source.at > health.at || receivedAt >= health.at,
+      'A newer reverse-impact ' + label + ' was already available at the workflow health checkpoint');
+  };
+
+  return Object.fromEntries(Object.entries(enrollment.paths).map(([role, pair]) => {
+    const check = pilotPathCheck(health, pair);
+    const identity = { path: pair.path, observer: pair.observer, supportGroup: check.supportGroup };
+    const [probe, ...extra] = calls.filter(source => source.kind === 'probe' &&
+      source.path === pair.path && source.vantage === pair.observer);
+    assert.ok(!extra.length, 'Reverse impact contains multiple signed probes for the approved ' + role + ' observer');
+    if (!probe) {
+      assert.ok(!check.evidence, 'Reverse impact omitted the signed health probe for the approved ' + role + ' observer');
+      return [role, { ...identity, status: 'unknown', reason: 'probe-missing' }];
+    }
+
+    const probeReceivedAt = receipts[probe.reference];
+    const sameProbe = check.evidence && probe.reference === hash(check.evidence);
+    if (sameProbe) {
+      assert.equal(probeReceivedAt, check.probeReceivedAt, 'Reverse impact and workflow health disagree on the ' + role + ' probe receipt time');
+    } else {
+      assert.ok(!check.evidence || probe.at > check.observedAt, 'Reverse impact replaced the signed ' + role + ' health probe with older or conflicting evidence');
+      afterHealth(probe, role + ' probe');
+    }
+
+    const decisions = new Map(verifierLinks.filter(source => source.kind === 'verifier' && source.probe === probe.reference &&
+      source.path === pair.path && source.vantage === pair.observer).map(source => [source.reference, source]));
+    assert.ok(decisions.size <= 1, 'Reverse impact contains multiple verifier decisions for the approved ' + role + ' observer');
+    const decision = decisions.values().next().value;
+    const healthDecision = sameProbe && check.decisions?.find(item => item.purpose === 'operation' && item.evidence);
+    if (healthDecision) assert.ok(decision, 'Reverse impact omitted the signed health verifier decision for the approved ' + role + ' observer');
+    if (decision && sameProbe) {
+      if (healthDecision && decision.reference === hash(healthDecision.evidence)) {
+        assert.equal(receipts[decision.reference], healthDecision.receivedAt,
+          'Reverse impact and workflow health disagree on the ' + role + ' verifier receipt time');
+      } else {
+        assert.ok(!healthDecision || decision.at >= healthDecision.observedAt,
+          'Reverse impact replaced the signed ' + role + ' verifier decision with older evidence');
+        afterHealth(decision, role + ' verifier decision');
+      }
+    }
+    let reason;
+    if (probeReceivedAt === null) reason = 'probe-receipt-unknown';
+    else if (Date.parse(probe.at) + graph.maxAgeSeconds * 1000 <= Date.parse(graph.at)) reason = 'probe-stale';
+    else if (probe.status === 'unknown') reason = 'trust-unverified';
+    return [role, { ...identity, status: probe.status, probeSha256: probe.reference, probeReceivedAt,
+      ...(reason && { reason }),
+      ...(decision && { verifierSha256: decision.reference, verifierReceivedAt: receipts[decision.reference],
+        verifierStatus: decision.status }) }];
+  }));
+}
+
 export function verifyPilotReview(plan, {
   baseline, baselineGraph, pending, pendingIncident, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights,
   cbomEvidence, cbomImports, consumerImpact, incidentWindow, baselineIncidentWindow, baselineRouting, baselineWebhookRuntime,
@@ -852,6 +918,7 @@ export function verifyPilotReview(plan, {
   const requireReviewedPaths = approval?.requireReviewedPaths;
   const requireDiscoveryCheckpoints = approval?.requireDiscoveryCheckpoints;
   const requireCoordinatorBuildContinuity = approval?.requireCoordinatorBuildContinuity;
+  const requireImpactObserverContinuity = approval?.requireImpactObserverContinuity;
   if (live) {
     assertLivePilotInputs(approval, authorization, connectorReview);
     assertConnectorReadiness(connectorReview);
@@ -1093,6 +1160,7 @@ export function verifyPilotReview(plan, {
   }
 
   let cbomCoverage;
+  let postRecoveryHealth;
   let partnerHealthCheck;
   let postRecoveryControl;
   if (cbomEvidence) {
@@ -1103,6 +1171,7 @@ export function verifyPilotReview(plan, {
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
     const health = openSignedEnvelope(cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload;
+    postRecoveryHealth = health;
     if (cbomImportSources) {
       assert.ok(cbomCoverage.workflowScoped && cbomCoverage.workflowHealthBound,
         'CycloneDX source review requires the signed, bound workflow CBOM');
@@ -1180,7 +1249,9 @@ export function verifyPilotReview(plan, {
           'A newer reverse-impact probe was already available at the workflow health checkpoint');
       }
     }
+    const observers = requireImpactObserverContinuity && reconcilePilotImpactObservers(impactGraph, postRecoveryHealth, enrollment);
     certificateImpact = { at: impactGraph.at, graphRevision: impactGraph.revision, path: paths.partner.path,
+      ...(observers && { observers }),
       observer: paths.partner.observer, certificateSha256: result.subject.ref, action: input.action,
       probeSha256: partnerProbe.reference, ...(probeReceivedAt !== undefined && { probeReceivedAt }),
       ...(impactRoute.discovery && { discovery: impactRoute.discovery }),

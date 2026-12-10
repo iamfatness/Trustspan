@@ -1840,12 +1840,14 @@ try {
   assert.equal(liveApproval.requireNoticeSequence, true);
   assert.equal(liveApproval.requireIncidentWindowCheckpoints, true);
   assert.equal(liveApproval.requireCoordinatorBuildContinuity, true);
+  assert.equal(liveApproval.requireImpactObserverContinuity, true);
   const liveBaseline = await capturePilot('baseline', { ...routingInput, enrollment: liveEnrollment }, verifying, { requireLive: true });
   assert.ok(liveBaseline.baselineRouting, 'A new live approval must collect the signed route check without any routing flag in the draft');
   assert.ok(liveBaseline.baselineIncidentWindow, 'A new live approval must collect the baseline incident window');
   const { payload: liveRouteCheck } = openSignedEnvelope(liveBaseline.baselineRouting, 'trust-pilot-routing-preflight', [verifying.coordinator]);
   assert.equal(liveRouteCheck.approvalSha256, hash(liveEnrollment));
-  for (const field of ['requireRoutingPreflight', 'requireNoticeSequence', 'requireIncidentWindowCheckpoints', 'requireCoordinatorBuildContinuity']) {
+  for (const field of ['requireRoutingPreflight', 'requireNoticeSequence', 'requireIncidentWindowCheckpoints',
+    'requireCoordinatorBuildContinuity', 'requireImpactObserverContinuity']) {
     assert.throws(() => approvePilotEnrollment({ ...livePlan, [field]: false }, approver.privateKey, verifying),
       /must be required when specified/);
   }
@@ -3489,6 +3491,39 @@ try {
   assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, consumerImpact: cappedImpact } }, verifying),
     /complete reverse certificate impact query/);
   const reviewReverseImpact = consumerImpact => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, consumerImpact } }, verifying);
+  const impactEnrollment = approvePilotEnrollment({ ...pilotPlan, requireImpactObserverContinuity: true },
+    approver.privateKey, verifying, Date.parse(approvedAt));
+  const impactBundle = { ...bundle, enrollment: impactEnrollment };
+  const reconcileReverseImpact = consumerImpact =>
+    verifyPilotReviewBundle({ ...impactBundle, evidence: { ...impactBundle.evidence, consumerImpact } }, verifying);
+  const reconciled = reconcileReverseImpact(partnerConsumerImpact).certificateImpact.observers;
+  assert.deepEqual(Object.keys(reconciled).sort(), ['control', 'ingress', 'internal', 'partner']);
+  assert.equal(reconciled.internal.status, 'unknown');
+  assert.equal(reconciled.internal.reason, 'probe-stale');
+  assert.equal(reconciled.control.status, 'observed');
+  assert.match(reconciled.partner.verifierSha256, /^[a-f0-9]{64}$/);
+  assert.equal(reconciled.partner.verifierStatus, 'observed');
+  function shiftImpactReceipt(reference) {
+    return editReverseImpact(graph => {
+      graph.workflowEvidenceReceiptTimes[reference] = new Date(Date.parse(graph.workflowEvidenceReceiptTimes[reference]) + 1).toISOString();
+    });
+  }
+  const changedControlReceipt = shiftImpactReceipt(reconciled.control.probeSha256);
+  assert.equal(verifyTrustExport(changedControlReceipt, 'trust-graph-impact', verifying).rootAffected, true);
+  assert.throws(() => reconcileReverseImpact(changedControlReceipt), /disagree on the control probe receipt time/);
+  const changedVerifierReceipt = shiftImpactReceipt(reconciled.partner.verifierSha256);
+  assert.equal(verifyTrustExport(changedVerifierReceipt, 'trust-graph-impact', verifying).rootAffected, true);
+  assert.throws(() => reconcileReverseImpact(changedVerifierReceipt), /disagree on the partner verifier receipt time/);
+  const omittedInternalProbe = editReverseImpact((graph, input, payload) => {
+    const reference = reconciled.internal.probeSha256;
+    for (const edge of graph.edges) edge.sources = edge.sources.filter(source => source.reference !== reference);
+    graph.edges = graph.edges.filter(edge => edge.sources.length);
+    delete graph.documents[reference];
+    delete graph.workflowEvidenceReceiptTimes[reference];
+    delete payload.queryMeasurement;
+  });
+  assert.equal(verifyTrustExport(omittedInternalProbe, 'trust-graph-impact', verifying).rootAffected, true);
+  assert.throws(() => reconcileReverseImpact(omittedInternalProbe), /omitted the signed health probe for the approved internal observer/);
   const changedPartnerOwner = editReverseImpact(graph => {
     const partner = graph.nodes.find(node => node.kind === 'service' && node.ref === partnerPath.to.id);
     partner.owner = { id: 'different-team', name: 'Different team' };
@@ -3534,6 +3569,9 @@ try {
     }
   });
   assert.notEqual(reviewReverseImpact(laterProbe(observer.privateKey)).certificateImpact.probeSha256, hash(partnerHealthProbe));
+  assert.notEqual(reconcileReverseImpact(laterProbe(observer.privateKey)).certificateImpact.observers.partner.probeSha256, hash(partnerHealthProbe));
+  if (process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE) writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE,
+    'impact-observer-continuity-bundle.json'), JSON.stringify(impactBundle) + '\n');
   const coincidentProbe = reviewReverseImpact(laterProbe(observer.privateKey, true)).certificateImpact;
   assert.notEqual(coincidentProbe.probeSha256, hash(partnerHealthProbe));
   assert.equal(coincidentProbe.probeReceivedAt, openHealth(missingObserver).at);
