@@ -577,7 +577,7 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
   assertConnectorReadiness(connectorReview);
   const { approver, approvedAt, approvedOrder, authorizationSha256, coordinatorBuild, destinations, evidenceClass, enrollment,
     responseOperators, workflowOwner, requireCurrentOwnership, requireReviewedPaths, requireDiscoveryCheckpoints,
-    requireNoticeSequence, requireRoutingPreflight, requireOrderReceiptWindow, webhookRuntimeSource, replacesBaselineSha256 } = approval;
+    requireNoticeSequence, requireRoutingPreflight, requireOrderReceiptWindow, requireIncidentWindowCheckpoints, webhookRuntimeSource, replacesBaselineSha256 } = approval;
   return { enrollmentVerified: true, evidenceClass, environment: scope.selected.environment, enrollment, workflowOwner,
     approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview,
     ...(destinations && { approvedDestinations: destinations }), ...(approvedOrder && { approvedOrder }),
@@ -585,6 +585,7 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
     ...(requireCurrentOwnership && { requireCurrentOwnership }), ...(requireReviewedPaths && { requireReviewedPaths }),
     ...(requireNoticeSequence && { requireNoticeSequence }), ...(requireDiscoveryCheckpoints && { requireDiscoveryCheckpoints }),
     ...(requireRoutingPreflight && { requireRoutingPreflight }), ...(requireOrderReceiptWindow && { requireOrderReceiptWindow }),
+    ...(requireIncidentWindowCheckpoints && { requireIncidentWindowCheckpoints }),
     ...(webhookRuntimeSource && { webhookRuntimeSource }),
     ...(coordinatorBuild && { coordinatorBuild }), ...(replacesBaselineSha256 && { replacesBaselineSha256 }) };
 }
@@ -802,9 +803,32 @@ function measureApprovedNotice(event, receipts) {
   return { noticeAt: event.at, primary: measure(false), backup: measure(true) };
 }
 
+export function pilotBaselineWindowRange(baseline) {
+  assert.ok(baseline.since < baseline.at, 'Capture baseline health after monitoring starts for the incident window check');
+  return { from: new Date(Date.parse(baseline.at) - 1).toISOString(), to: baseline.at };
+}
+
+export function verifyPilotBaselineIncidentWindow(document, baseline, scope, { before, now = Date.now() } = {}) {
+  const window = verifyTrustExport(document, incidentWindowKind, scope, new Map(), now);
+  for (const field of ['workflow', 'version', 'policy']) {
+    assert.equal(window[field], baseline[field], 'Baseline incident window differs from signed workflow health');
+  }
+  assert.equal(window.monitoringSince, baseline.since, 'Baseline incident window belongs to another monitoring session');
+  assert.deepEqual(window.coordinatorBuild, baseline.coordinatorBuild, 'Baseline incident window differs from the signed coordinator build');
+  assert.ok(window.includesCheckpoints && window.includesEarlierSessions,
+    'Baseline incident window requires signed checkpoints and carry-in across monitoring sessions');
+  const { from, to } = pilotBaselineWindowRange(baseline);
+  assert.ok(window.from === from && window.to === to, 'Baseline incident window must end at the signed baseline health cutoff');
+  assert.ok(Date.parse(window.at) < Date.parse(to) + baseline.maxAgeSeconds * 1000 && (!before || window.at <= before),
+    'Capture the baseline incident window while health is fresh and before the opening failure');
+  assert.ok(window.incidents.every(incident => incident.closedAt !== null), 'An incident was still open at the signed baseline cutoff');
+  return { at: window.at, from, to, signedCheckpoints: true, includesEarlierSessions: true, evidenceSha256: hash(document) };
+}
+
 export function verifyPilotReview(plan, {
   baseline, baselineGraph, pending, pendingIncident, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights,
-  cbomEvidence, cbomImports, consumerImpact, incidentWindow, baselineRouting, baselineWebhookRuntime, pendingWebhookRuntime, recoveredWebhookRuntime,
+  cbomEvidence, cbomImports, consumerImpact, incidentWindow, baselineIncidentWindow, baselineRouting, baselineWebhookRuntime,
+  pendingWebhookRuntime, recoveredWebhookRuntime,
 }, scope, now = Date.now()) {
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
@@ -1008,8 +1032,10 @@ export function verifyPilotReview(plan, {
   if (enrollment.manualDependency) assert.ok(manual, 'Missing signed operator declaration for the partner dependency');
   if (partnerRelationship && enrollment.manualDependency) assert.ok(manual.at <= initial.at,
     'Declare the partner relationship before the signed baseline');
-  const routingPreflight = baselineRouting && verifyPilotRoutingPreflight(baselineRouting, approval, hash(plan), scope, initial,
-    pilotFailureCutoff(incident, incidentMetrics, paths.partner));
+  const failureCutoff = pilotFailureCutoff(incident, incidentMetrics, paths.partner);
+  const routingPreflight = baselineRouting && verifyPilotRoutingPreflight(baselineRouting, approval, hash(plan), scope, initial, failureCutoff);
+  const reviewedBaselineWindow = baselineIncidentWindow &&
+    verifyPilotBaselineIncidentWindow(baselineIncidentWindow, initial, scope, { before: failureCutoff, now });
   if (routingPreflight) assertPilotRoutingReady(routingPreflight);
   if (baselineGraph) {
     const baselineExport = signed(baselineGraph, 'trust-graph-impact');
@@ -1252,6 +1278,7 @@ export function verifyPilotReview(plan, {
     baselineCoverage: measureWorkflowCoverage(initial, initial.at),
     pendingCoverage: measureWorkflowCoverage(waiting, waiting.at),
     incidentMetrics, ...(reviewedIncidentWindow && { incidentWindow: reviewedIncidentWindow }),
+    ...(reviewedBaselineWindow && { baselineIncidentWindow: reviewedBaselineWindow }),
     ...(cbomCoverage && { cbomCoverage }),
     ...(cbomImportSources && { cbomImportSources }),
     ...(certificateImpact && { certificateImpact }),
@@ -1261,6 +1288,7 @@ export function verifyPilotReview(plan, {
       ...(pendingIncident && { pendingIncident: hash(pendingIncident) }),
       ...(pendingGraph && { pendingGraph: hash(pendingGraph) }), ...(reviewedIncidentWindow && { incidentWindow: hash(incidentWindow) }),
       ...(routingPreflight && { baselineRouting: routingPreflight.receiptSha256 }),
+      ...(reviewedBaselineWindow && { baselineIncidentWindow: reviewedBaselineWindow.evidenceSha256 }),
       ...(approval && { enrollment: hash(plan) }),
       ...(cbomCoverage && { cbomInventory: hash(cbomEvidence.inventory), cbomHealth: hash(cbomEvidence.health) }),
       ...(cbomImportSources && { cbomImports: hash(cbomImports) }),
@@ -1306,11 +1334,12 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   assert.ok(preflights.dynatrace && preflights.serviceNow && requiredEvidence.every(field => evidence?.[field]) &&
     evidence.cbomEvidence.inventory && evidence.cbomEvidence.health,
   'Pilot bundle requires both preflights, all snapshots, scoped CBOM, and reverse impact evidence');
-  requireShape(evidence, [...requiredEvidence, ...['incidentWindow', 'baselineGraph', 'pendingIncident', 'baselineRouting', 'baselineWebhookRuntime',
+  requireShape(evidence, [...requiredEvidence, ...['incidentWindow', 'baselineIncidentWindow', 'baselineGraph', 'pendingIncident', 'baselineRouting', 'baselineWebhookRuntime',
     'pendingWebhookRuntime', 'recoveredWebhookRuntime', 'cbomImports'].filter(field => Object.hasOwn(evidence, field))]);
   if (Object.hasOwn(evidence, 'baselineGraph')) assert.ok(evidence.baselineGraph, 'Supply the signed baseline dependency graph');
   if (Object.hasOwn(evidence, 'pendingIncident')) assert.ok(evidence.pendingIncident, 'Supply the signed pending incident response');
   if (Object.hasOwn(evidence, 'baselineRouting')) assert.ok(evidence.baselineRouting, 'Supply the signed pilot routing preflight');
+  if (Object.hasOwn(evidence, 'baselineIncidentWindow')) assert.ok(evidence.baselineIncidentWindow, 'Supply the signed baseline incident window');
   if (!Object.hasOwn(evidence.cbomEvidence, 'kind')) requireShape(evidence.cbomEvidence, ['inventory', 'health']);
   verifyPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
   const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
@@ -1344,7 +1373,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       'baseline-webhook-runtime': { type: 'string' }, 'pending-webhook-runtime': { type: 'string' }, 'recovered-webhook-runtime': { type: 'string' },
       'require-notice-sequence': { type: 'boolean' }, 'require-webhook-runtime': { type: 'boolean' },
       'consumer-impact': { type: 'string' }, 'incident-window': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
-      'require-incident-window-checkpoints': { type: 'boolean' },
+      'require-incident-window-checkpoints': { type: 'boolean' }, 'baseline-incident-window': { type: 'string' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
     assert.equal(dynatraceFile !== undefined, serviceNowFile !== undefined, 'Supply both --dynatrace and --servicenow reports');
@@ -1363,6 +1392,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const baselineGraphFile = values['baseline-graph'];
     const pendingIncidentFile = values['pending-incident'];
     const baselineRoutingFile = values['baseline-routing'];
+    const baselineIncidentWindowFile = values['baseline-incident-window'];
     const baselineWebhookFile = values['baseline-webhook-runtime'];
     const pendingWebhookFile = values['pending-webhook-runtime'];
     const recoveredWebhookFile = values['recovered-webhook-runtime'];
@@ -1370,6 +1400,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.ok(baselineWebhookFile === undefined || pendingWebhookFile !== undefined, 'Supply the pending and recovered webhook reports with the baseline');
     assert.ok(pendingWebhookFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle', 'destination-fingerprint'].includes(args[0]),
       'Supply webhook runtime reports with the individual pilot exports');
+    assert.ok(baselineIncidentWindowFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle', 'destination-fingerprint'].includes(args[0]),
+      'Supply --baseline-incident-window with the individual pilot exports');
     assert.ok(baselineRoutingFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle', 'destination-fingerprint'].includes(args[0]),
       'Supply --baseline-routing with the individual pilot exports');
     assert.ok(!(requireBaselineGraph || requirePendingResponse || requireReviewedPaths || requireNoticeSequence || requireRoutingPreflight ||
@@ -1483,6 +1515,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         baseline: read(baseline), pending: read(pending), recovery: read(recovery), graph: read(graph),
         ...(baselineGraphFile !== undefined && { baselineGraph: read(baselineGraphFile) }),
         ...(baselineRoutingFile !== undefined && { baselineRouting: read(baselineRoutingFile) }),
+        ...(baselineIncidentWindowFile !== undefined && { baselineIncidentWindow: read(baselineIncidentWindowFile) }),
         ...(pendingIncidentFile !== undefined && { pendingIncident: read(pendingIncidentFile) }),
         ...(baselineWebhookFile !== undefined && { baselineWebhookRuntime: read(baselineWebhookFile) }),
         ...(pendingWebhookFile !== undefined && { pendingWebhookRuntime: read(pendingWebhookFile), recoveredWebhookRuntime: read(recoveredWebhookFile) }),

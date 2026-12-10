@@ -7,13 +7,14 @@ import { evidenceKeyId, openSignedEnvelope, seal } from '../../src/operator-evid
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
+import { pilotBaselineWindowRange, verifyPilotBaselineIncidentWindow } from '../../src/trust-pilot-review.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
 
 const [mode, directory, port = '28789', ...extra] = process.argv.slice(2);
-assert.ok(['enroll', 'refresh-owner', 'open', 'reassign', 'recover', 'incident-window', 'cbom-evidence'].includes(mode) && directory &&
+assert.ok(['enroll', 'refresh-owner', 'open', 'reassign', 'recover', 'baseline-incident-window', 'incident-window', 'cbom-evidence'].includes(mode) && directory &&
   ['28788', '28789'].includes(port) && !extra.length,
-'Usage: node test/control/workflow-upgrade.mjs enroll|refresh-owner|open|reassign|recover|incident-window|cbom-evidence state-directory [port]');
+'Usage: node test/control/workflow-upgrade.mjs enroll|refresh-owner|open|reassign|recover|baseline-incident-window|incident-window|cbom-evidence state-directory [port]');
 const path = name => join(directory, name);
 const read = name => JSON.parse(readFileSync(path(name), 'utf8'));
 const write = (name, value) => writeFileSync(path(name), JSON.stringify(value) + '\n');
@@ -59,6 +60,9 @@ const observe = (passing, operationSha256 = hash(randomUUID())) => request('chec
   observedAt: new Date().toISOString(), identitySha256: passing ? hash('checkout certificate') : null,
   trust: passing ? 'accepted' : 'rejected', operation: passing ? 'passed' : 'unverified',
   detail: passing ? 'Checkout gateway accepted the request' : 'Checkout gateway trust check failed' }, observer));
+const acknowledgeOrder = operationSha256 => request('outcome', signWorkflowOutcome({ ...binding,
+  operationSha256, eventSha256: hash({ operationSha256, source: 'checkout-ledger' }), observedAt: new Date().toISOString(),
+  assertion: 'order-recorded', source: 'checkout-ledger', provenance: 'application', result: 'passed' }, application));
 
 if (mode === 'enroll') {
   const { draft, snapshot } = await discover(routing.primaryGroup);
@@ -96,6 +100,20 @@ if (mode === 'enroll') {
   const { payload } = openSignedEnvelope(read('workflow-before.json'), 'trust-incident', [scope.coordinator]);
   await request('incident', { incident: payload.id, request: randomUUID(), type: 'reassigned',
     note: 'Hand off the repair to Checkout support.', group: routing.primaryGroup, previousAssignment: null });
+} else if (mode === 'baseline-incident-window') {
+  const operationSha256 = hash(randomUUID());
+  await observe(true, operationSha256);
+  await acknowledgeOrder(operationSha256);
+  const health = await request('health-export');
+  verifyTrustExport(health, 'workflow-health', scope);
+  const { payload: checkpoint } = openSignedEnvelope(health, 'workflow-health', [scope.coordinator]);
+  assert.equal(checkpoint.state, 'healthy');
+  assert.ok(!checkpoint.incident?.open);
+  const window = await request('incident-window?' + new URLSearchParams({
+    ...pilotBaselineWindowRange(checkpoint), includeCarryIn: 'true', includeCheckpoints: 'true',
+  }));
+  verifyPilotBaselineIncidentWindow(window, checkpoint, scope);
+  write('workflow-baseline-incident-window.json', { health, window });
 } else if (mode === 'incident-window') {
   const health = await request('health-export');
   verifyTrustExport(health, 'workflow-health', scope);
@@ -121,8 +139,6 @@ if (mode === 'enroll') {
   assert.deepEqual(verifyTrustExport(pending, 'workflow-health', scope).incident, { id: payload.id, open: true });
   write('workflow-pending.json', pending);
   write('workflow-pending-incident.json', await exportIncident(payload.id));
-  await request('outcome', signWorkflowOutcome({ ...binding, operationSha256, eventSha256: hash({ operationSha256, source: 'checkout-ledger' }),
-    observedAt: new Date().toISOString(), assertion: 'order-recorded', source: 'checkout-ledger', provenance: 'application',
-    result: 'passed' }, application));
+  await acknowledgeOrder(operationSha256);
   write('workflow-recovered.json', await exportIncident(payload.id));
 }

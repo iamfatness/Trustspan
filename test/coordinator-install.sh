@@ -412,6 +412,7 @@ fi
 
 if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
   NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs enroll "$state" 28788
+  NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs baseline-incident-window "$state" 28788
   routing_drill() {
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/workflow-upgrade.mjs open "$state" 28788
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-incident-routing.mjs wait "$state" trust-incident-opened "$@"

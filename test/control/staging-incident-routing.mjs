@@ -11,6 +11,7 @@ import { assertPilotIncidentResponse, verifyIncidentMetrics, verifyRetainedIncid
 import { incidentBackupRouteId, notificationHealthKind } from '../../src/trust-notification-status.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyIncidentWindowCheckpoints } from '../../src/trust-incident-window.mjs';
+import { verifyPilotBaselineIncidentWindow } from '../../src/trust-pilot-review.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
 
 const route = 'stage-support';
@@ -301,6 +302,23 @@ function verify(packet, sourceRevision, flag) {
     }
     assert.ok(ownershipChange.noticeSequence.lastRecorded >= 3, 'The reassignment must be sequenced before recovery');
   }
+  let baselineIncidentWindow;
+  if (packet.baselineIncidentWindow) {
+    requireShape(packet.baselineIncidentWindow, ['health', 'window']);
+    const { health, window } = packet.baselineIncidentWindow;
+    verifyTrustExport(health, 'workflow-health', scope);
+    const { payload: checkpoint } = openSignedEnvelope(health, 'workflow-health', [scope.coordinator]);
+    assert.equal(checkpoint.state, 'healthy');
+    assert.ok(!checkpoint.incident?.open);
+    assert.deepEqual(checkpoint.coordinatorBuild, primary.build);
+    for (const field of ['workflow', 'version', 'policy']) {
+      assert.equal(checkpoint[field], primary[field], 'Baseline incident window belongs to another staging workflow');
+    }
+    assert.equal(checkpoint.since, primary.monitoringSince, 'Baseline incident window belongs to another staging session');
+    const { observedAt } = verifyIncidentMetrics(packet.incident, scope);
+    assert.ok(observedAt, 'The first installed routing failure must be verifiable');
+    baselineIncidentWindow = verifyPilotBaselineIncidentWindow(window, checkpoint, scope, { before: observedAt });
+  }
   let incidentWindow;
   if (packet.incidentWindow) {
     assert.ok(handoff, 'The signed installed window must cover all three routing drills');
@@ -354,6 +372,7 @@ function verify(packet, sourceRevision, flag) {
   }
   return { evidenceClass: packet.evidenceClass, sourceRevision, ...primary, ...(fallback && { fallback }),
     ...(ownershipChange && { ownershipChange }), ...(incidentWindow && { incidentWindow }),
+    ...(baselineIncidentWindow && { baselineIncidentWindow }),
     ...(cbomEvidence && { cbomEvidence }), ...(notificationHealth && { notificationHealth }), verificationSha256: hash(packet.verification) };
 }
 
@@ -453,13 +472,15 @@ if (mode === 'wait') {
   const packet = { schemaVersion: flag ? 2 : 7, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
     receiverPublicKey, ...readCase(join(file, 'routing-primary')), fallback: readCase(join(file, 'routing-fallback')),
     incidentWindow: read(join(file, 'workflow-incident-window.json')),
-    ...(!flag && { cbomEvidence: read(join(file, 'workflow-cbom-evidence.json')),
+    ...(!flag && { baselineIncidentWindow: read(join(file, 'workflow-baseline-incident-window.json')),
+      cbomEvidence: read(join(file, 'workflow-cbom-evidence.json')),
       notificationHealth: { retrying: read(join(file, 'notification-health-retrying.json')),
         drained: read(join(file, 'notification-health-drained.json')) } }),
     ownershipChange: { ...readCase(file), refreshed: read(join(file, 'workflow-new-owner.json')),
       observations: records.filter(record => record.kind === ownership).map(record => record.document) } };
   const review = verify(packet, source, '--require-pending-response');
   assert.equal(review.incidentWindow?.checkpointsVerified, true);
+  if (!flag) assert.equal(review.baselineIncidentWindow?.signedCheckpoints, true);
   console.log(JSON.stringify(packet));
 } else {
   console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), source, flag)));

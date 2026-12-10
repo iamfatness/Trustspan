@@ -9,8 +9,9 @@ import { hash, requireShape, sha256 } from './release-state.mjs';
 import { verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
 import { currentDiscoveryCoverage, discoveryHealthKind } from './trust-discovery-health.mjs';
 import { verifyRetainedIncidentResponse } from './trust-incident-metrics.mjs';
-import { assertPilotDiscoveryContinuity, createPilotReviewBundle, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
-  verifyPilotBaselineGraph, verifyPilotCheckpointOwnership, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
+import { incidentWindowKind } from './trust-incident-window.mjs';
+import { assertPilotDiscoveryContinuity, createPilotReviewBundle, pilotBaselineWindowRange, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
+  verifyPilotBaselineGraph, verifyPilotBaselineIncidentWindow, verifyPilotCheckpointOwnership, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
   verifyPilotGraphEndpoints, verifyPilotOrderReceipts, verifyPilotPendingGraph, verifyPilotPendingIncident, verifyPilotWebhookBaseline,
   verifyPilotWebhookCheckpoint } from './trust-pilot-review.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
@@ -104,11 +105,12 @@ function captureChecks(reviewed, scope) {
     return dependencies;
   }
 
-  function verifyPendingResponse(document, initial, waiting, baselineDependencies, pendingDependencies, routingPreflight, baselineWebhook) {
+  function verifyPendingResponse(document, initial, waiting, baselineDependencies, pendingDependencies, routingPreflight, baselineWebhook, baselineWindow) {
     const verified = verifyPilotPendingIncident(document, { initial, waiting, ...reviewed }, scope);
     const { incident } = verified;
     if (routingPreflight) assert.ok(routingPreflight.at <= verified.firstFailureAt, 'Pilot routing preflight must precede the opening failure');
     if (baselineWebhook) assert.ok(baselineWebhook.at <= verified.firstFailureAt, 'Capture the webhook source baseline before the opening failure');
+    if (baselineWindow) assert.ok(baselineWindow.at <= verified.firstFailureAt, 'Capture the signed baseline incident window before the opening failure');
     if (baselineDependencies) {
       const openingProbe = pilotPathCheck(incident.checks[0], enrollment.paths.partner);
       const firstFailureAt = [incident.events[0].at, openingProbe.observedAt].filter(Boolean).sort()[0];
@@ -180,10 +182,13 @@ function captureChecks(reviewed, scope) {
   }
 
   function verifySaved(prior, stage) {
-    assert.ok([1, 2, 3].includes(prior?.schemaVersion), 'Unsupported pilot capture version');
+    assert.ok([1, 2, 3, 4].includes(prior?.schemaVersion), 'Unsupported pilot capture version');
     const hasBaselineGraph = prior.schemaVersion >= 2;
+    const hasBaselineWindow = prior.schemaVersion >= 4 || Object.hasOwn(prior, 'baselineIncidentWindow');
     const hasPendingIncident = stage === 'pending' && (prior.schemaVersion >= 3 || Object.hasOwn(prior, 'pendingIncident'));
+    if (hasBaselineWindow) assert.ok(prior.baselineIncidentWindow, 'Supply the signed baseline incident window');
     requireShape(prior, [...captureFields, ...(hasBaselineGraph ? ['baselineGraph'] : []),
+      ...(hasBaselineWindow ? ['baselineIncidentWindow'] : []),
       ...(Object.hasOwn(prior, 'baselineRouting') ? ['baselineRouting'] : []),
       ...(reviewed.webhookRuntimeSource && Object.hasOwn(prior, 'baselineWebhookRuntime') ? ['baselineWebhookRuntime'] : []),
       ...(stage === 'pending' ? ['pending', 'pendingGraph'] : []), ...(hasPendingIncident ? ['pendingIncident'] : []),
@@ -201,18 +206,19 @@ function captureChecks(reviewed, scope) {
     const baselineDependencies = hasBaselineGraph &&
       verifyPilotBaselineGraph(signed(prior.baselineGraph, 'trust-graph-impact'), initial, reviewed, approvedOrder?.to);
     const routingPreflight = verifyBaselineRouting(prior.baselineRouting, initial);
+    const baselineWindow = hasBaselineWindow && verifyPilotBaselineIncidentWindow(prior.baselineIncidentWindow, initial, scope);
     const baselineWebhook = Object.hasOwn(prior, 'baselineWebhookRuntime') &&
       verifyPilotWebhookBaseline(prior.baselineWebhookRuntime, reviewed, initial, scope);
-    if (stage === 'baseline') return { initial, baselineDependencies, hasBaselineGraph, routingPreflight, baselineWebhook };
+    if (stage === 'baseline') return { initial, baselineDependencies, hasBaselineGraph, routingPreflight, baselineWebhook, baselineWindow };
     const waiting = pendingHealth(prior.pending, initial);
     const pendingDependencies = verifyPendingCaptureGraph(
       signed(prior.pendingGraph, 'trust-graph-impact'), initial, waiting, baselineDependencies);
     const pendingIncident = hasPendingIncident &&
-      verifyPendingResponse(prior.pendingIncident, initial, waiting, baselineDependencies, pendingDependencies, routingPreflight, baselineWebhook);
+      verifyPendingResponse(prior.pendingIncident, initial, waiting, baselineDependencies, pendingDependencies, routingPreflight, baselineWebhook, baselineWindow);
     const pendingWebhook = reviewed.webhookRuntimeSource && verifyPilotWebhookCheckpoint(prior.pendingWebhookRuntime, reviewed,
       { check: pilotPathCheck(waiting, enrollment.paths.partner), at: waiting.at, since: initial.since, outcome: 'missing' }, scope);
     return { initial, baselineDependencies, hasBaselineGraph, waiting, pendingDependencies, hasPendingIncident, pendingIncident,
-      routingPreflight, baselineWebhook, pendingWebhook };
+      routingPreflight, baselineWebhook, baselineWindow, pendingWebhook };
   }
 
   return { signed, signedCheckpoint, checkpoint, baselineHealth, verifyBaselineRouting, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse,
@@ -222,7 +228,7 @@ function captureChecks(reviewed, scope) {
 function verifyCheckpoint(stage, prior, { enrollment, authorization, preflights }, scope, requireLive) {
   const reviewed = verifyPilotEnrollment(enrollment, authorization, preflights, scope, requireLive);
   const { verifySaved, verifyRecoveredIncident, reviewRecovery } = captureChecks(reviewed, scope);
-  const { initial, waiting, baselineDependencies, pendingDependencies, pendingIncident, routingPreflight, baselineWebhook, pendingWebhook } =
+  const { initial, waiting, baselineDependencies, pendingDependencies, pendingIncident, routingPreflight, baselineWebhook, baselineWindow, pendingWebhook } =
     verifySaved(prior, stage === 'recovery' ? 'pending' : stage);
   assert.ok(baselineDependencies, 'Checkpoint review requires the signed baseline dependency graph');
   if (stage !== 'baseline') assert.ok(pendingIncident, 'Checkpoint review requires the signed pending incident response');
@@ -237,7 +243,7 @@ function verifyCheckpoint(stage, prior, { enrollment, authorization, preflights 
     targetSha256: reviewed.enrollment.targetSha256, workflow: initial.workflow, workflowRevision: initial.version,
     policy: initial.policy, monitoringSince: initial.since, enrollmentSha256: reviewed.enrollmentSha256,
     checkpointSha256: hash(prior), baseline: { at: initial.at, dependencies: baselineDependencies, ...(routingPreflight && { routingPreflight }),
-      ...(baselineWebhook && { webhookRuntime: baselineWebhook }) },
+      ...(baselineWebhook && { webhookRuntime: baselineWebhook }), ...(baselineWindow && { incidentWindow: baselineWindow }) },
     approval: { at: reviewed.approvedAt, signer: reviewed.approver, workflowOwner: reviewed.workflowOwner,
       authorizationSha256: reviewed.authorizationSha256,
       ...(reviewed.replacesBaselineSha256 && { replacesBaselineSha256: reviewed.replacesBaselineSha256 }) },
@@ -306,8 +312,8 @@ export function verifyPilotReapproval(previous, replacement, scope, requireLive 
     targetSha256: first.targetSha256, workflow: first.workflow, previous: first, replacement: next, changes };
 }
 
-function reviewBaselineInspection(evidence, reviewed, scope) {
-  requireShape(evidence, Object.keys(inspectionDocuments));
+function reviewBaselineInspection(evidence, reviewed, scope, includeIncidentWindow) {
+  requireShape(evidence, [...Object.keys(inspectionDocuments), ...(includeIncidentWindow ? ['incidentWindow'] : [])]);
   const { enrollment, enrollmentSha256, approvedOrder, coordinatorBuild } = reviewed;
   const { signed, signedCheckpoint, baselineHealth } = captureChecks(reviewed, scope);
   function assess(document, required, review) {
@@ -366,7 +372,9 @@ function reviewBaselineInspection(evidence, reviewed, scope) {
   });
   const webhookCheck = assess(evidence.webhookRuntime, Boolean(reviewed.webhookRuntimeSource), document =>
     verifyPilotWebhookBaseline(document, reviewed, requireHealth(), scope));
-  const checks = { discovery: discoveryCheck, health: healthCheck, graph: graphCheck, routing: routingCheck, webhookRuntime: webhookCheck };
+  const checks = { discovery: discoveryCheck, health: healthCheck, graph: graphCheck, routing: routingCheck, webhookRuntime: webhookCheck,
+    ...(includeIncidentWindow && { incidentWindow: assess(evidence.incidentWindow, reviewed.requireIncidentWindowCheckpoints,
+      document => verifyPilotBaselineIncidentWindow(document, requireHealth(), scope)) }) };
   const ready = Object.values(checks).every(check => ['ready', 'not-required'].includes(check.status));
   return { schemaVersion: 1, kind: 'trust-pilot-baseline-inspection-review', status: ready ? 'ready' : 'hold',
     evidenceClass: reviewed.evidenceClass, targetSha256: enrollment.targetSha256,
@@ -376,10 +384,12 @@ function reviewBaselineInspection(evidence, reviewed, scope) {
 
 export function verifyPilotBaselineInspection(packet, { enrollment, authorization, preflights }, scope, requireLive = false) {
   requireShape(packet, ['schemaVersion', 'kind', 'evidence', 'review']);
-  assert.equal(packet.schemaVersion, 1);
+  assert.ok([1, 2].includes(packet.schemaVersion), 'Unsupported pilot baseline inspection version');
   assert.equal(packet.kind, inspectionKind, 'Supply a pilot baseline inspection');
   const reviewed = verifyPilotEnrollment(enrollment, authorization, preflights, scope, requireLive);
-  const result = reviewBaselineInspection(packet.evidence, reviewed, scope);
+  if (requireLive && reviewed.requireIncidentWindowCheckpoints) assert.equal(packet.schemaVersion, 2,
+    'Live baseline inspection must retain the signed incident window check');
+  const result = reviewBaselineInspection(packet.evidence, reviewed, scope, packet.schemaVersion === 2);
   assert.deepEqual(result, packet.review, 'Pilot inspection differs from the signed evidence and approved enrollment');
   return result;
 }
@@ -392,12 +402,13 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
   assert.ok(typeof token === 'string' && /^[\x21-\x7e]+$/.test(token), 'Use a scoped reviewer token');
   assert.ok(authorization && preflights?.dynatrace && preflights.serviceNow, 'Supply the authorization and both connector preflights');
   const reviewed = verifyPilotEnrollment(approval, authorization, preflights, scope, requireLive);
-  const { enrollment, approvedOrder, approvedDestinations, coordinatorBuild, enrollmentSha256, requireNoticeSequence } = reviewed;
+  const { enrollment, approvedOrder, approvedDestinations, coordinatorBuild, enrollmentSha256, requireNoticeSequence,
+    requireIncidentWindowCheckpoints } = reviewed;
   const target = scope.selected.targetId;
   const workflow = '/api/v1/trust-workflows/' + target + '/' + enrollment.workflow;
   const settings = '/api/v1/trust-settings/' + target;
   const query = new URLSearchParams({ workflow: enrollment.workflow });
-  const { signed, checkpoint, baselineHealth, verifyBaselineRouting, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse,
+  const { signed, signedCheckpoint, checkpoint, baselineHealth, verifyBaselineRouting, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse,
     verifyRecoveredIncident, reviewRecovery, verifySaved } = captureChecks(reviewed, scope);
 
   async function request(endpoint, label, body) {
@@ -436,35 +447,44 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     }
   }
 
+  const captureIncidentWindow = ({ from, to }) => request(workflow + '/incident-window?' + new URLSearchParams({
+    from, to, includeCarryIn: 'true', includeCheckpoints: 'true',
+  }), 'signed incident window');
   const captureWebhookRuntime = async (includeWindowReceipts = true) => (await request(
     workflow + '/runtime-report' + (includeWindowReceipts ? '?includeWindowReceipts=true' : ''), 'signed pilot webhook runtime report')).evidence;
   if (mode === 'inspect-baseline') {
     assert.equal(prior, undefined, 'Baseline inspection uses a fresh set of signed documents');
-    const retain = async (field, collect) => {
+    const retain = async (kind, collect) => {
       try {
         const document = await collect();
-        openSignedEnvelope(document, inspectionDocuments[field], [scope.coordinator]);
+        openSignedEnvelope(document, kind, [scope.coordinator]);
         return document;
       } catch {
         return null;
       }
     };
-    const health = await retain('health', () => request(workflow + '/health-export', 'signed workflow health'));
-    const [discovery, graph, routing, webhookRuntime] = await Promise.all([
-      reviewed.requireDiscoveryCheckpoints ? retain('discovery', () =>
+    const health = await retain(inspectionDocuments.health, () => request(workflow + '/health-export', 'signed workflow health'));
+    const [discovery, graph, routing, webhookRuntime, incidentWindow] = await Promise.all([
+      reviewed.requireDiscoveryCheckpoints ? retain(inspectionDocuments.discovery, () =>
         request('/api/v1/trust-workflows/' + target + '/discovery-health', 'signed discovery health')) : null,
-      retain('graph', async () => (await captureGraph('dependencies', view => view.root, true)).document),
-      reviewed.requireRoutingPreflight ? retain('routing', () =>
+      retain(inspectionDocuments.graph, async () => (await captureGraph('dependencies', view => view.root, true)).document),
+      reviewed.requireRoutingPreflight ? retain(inspectionDocuments.routing, () =>
         request(workflow + '/pilot-routing-preflight', 'signed pilot routing preflight', approval)) : null,
-      reviewed.webhookRuntimeSource ? retain('webhookRuntime', () => captureWebhookRuntime(false)) : null,
+      reviewed.webhookRuntimeSource ? retain(inspectionDocuments.webhookRuntime, () => captureWebhookRuntime(false)) : null,
+      requireIncidentWindowCheckpoints && health ? retain(incidentWindowKind, () =>
+        captureIncidentWindow(pilotBaselineWindowRange(signedCheckpoint(health)))) : null,
     ]);
-    const evidence = { discovery, health, graph, routing, webhookRuntime };
-    return { schemaVersion: 1, kind: inspectionKind, evidence, review: reviewBaselineInspection(evidence, reviewed, scope) };
+    const evidence = { discovery, health, graph, routing, webhookRuntime, ...(requireIncidentWindowCheckpoints && { incidentWindow }) };
+    return { schemaVersion: requireIncidentWindowCheckpoints ? 2 : 1, kind: inspectionKind, evidence,
+      review: reviewBaselineInspection(evidence, reviewed, scope, Boolean(requireIncidentWindowCheckpoints)) };
   }
   if (mode === 'baseline') {
     assert.equal(prior, undefined, 'Baseline capture starts a new evidence packet');
     const baseline = await request(workflow + '/health-export', 'signed baseline health');
     const initial = baselineHealth(baseline);
+    const baselineIncidentWindow = requireIncidentWindowCheckpoints ?
+      await captureIncidentWindow(pilotBaselineWindowRange(initial)) : null;
+    if (baselineIncidentWindow) verifyPilotBaselineIncidentWindow(baselineIncidentWindow, initial, scope);
     const { document: baselineGraph, signedQuery } = await captureGraph('dependencies', view => view.root);
     verifyPilotBaselineGraph(signedQuery, initial, reviewed, approvedOrder?.to);
     const baselineRouting = reviewed.requireRoutingPreflight ?
@@ -472,10 +492,11 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     verifyBaselineRouting(baselineRouting, initial);
     const baselineWebhookRuntime = reviewed.webhookRuntimeSource ? await captureWebhookRuntime(false) : null;
     if (reviewed.webhookRuntimeSource) verifyPilotWebhookBaseline(baselineWebhookRuntime, reviewed, initial, scope);
-    return { schemaVersion: 3, kind: captureKind, enrollmentSha256, baseline, baselineGraph,
+    return { schemaVersion: requireIncidentWindowCheckpoints ? 4 : 3, kind: captureKind, enrollmentSha256, baseline, baselineGraph,
+      ...(baselineIncidentWindow && { baselineIncidentWindow }),
       ...(baselineRouting && { baselineRouting }), ...(baselineWebhookRuntime && { baselineWebhookRuntime }) };
   }
-  const { initial, baselineDependencies, hasBaselineGraph, waiting, hasPendingIncident, routingPreflight, baselineWebhook, pendingIncident,
+  const { initial, baselineDependencies, hasBaselineGraph, waiting, hasPendingIncident, routingPreflight, baselineWebhook, baselineWindow, pendingIncident,
     pendingWebhook } = verifySaved(prior, mode === 'pending' ? 'baseline' : 'pending');
   if (reviewed.webhookRuntimeSource) assert.ok(baselineWebhook, 'Capture the signed webhook source baseline before continuing the pilot');
   const incidentExport = (id, label) => request(workflow + '/incident-export?' + new URLSearchParams({ id }), label);
@@ -486,7 +507,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     const { signedQuery, document: pendingGraph } = await captureGraph('dependencies', view => view.root);
     const pendingDependencies = verifyPendingCaptureGraph(signedQuery, initial, health, baselineDependencies);
     const pendingIncident = await incidentExport(health.incident.id, 'signed pending incident response');
-    verifyPendingResponse(pendingIncident, initial, health, baselineDependencies, pendingDependencies, routingPreflight, baselineWebhook);
+    verifyPendingResponse(pendingIncident, initial, health, baselineDependencies, pendingDependencies, routingPreflight, baselineWebhook, baselineWindow);
     const pendingWebhookRuntime = reviewed.webhookRuntimeSource ? await captureWebhookRuntime() : null;
     if (reviewed.webhookRuntimeSource) verifyPilotWebhookCheckpoint(pendingWebhookRuntime, reviewed,
       { check: pilotPathCheck(health, enrollment.paths.partner), at: health.at, since: initial.since, outcome: 'missing' }, scope);
@@ -534,12 +555,11 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
   const { document: graph } = await captureGraph('dependencies', view => view.root);
   const { document: consumerImpact } = await captureGraph('consumers', view =>
     view.nodes.find(node => node.kind === 'certificate' && node.ref === partner.certificateSha256)?.id);
-  const incidentWindow = await request(workflow + '/incident-window?' + new URLSearchParams({
-    from: initial.at, to: closure.at, includeCarryIn: 'true', includeCheckpoints: 'true',
-  }), 'signed incident window');
+  const incidentWindow = await captureIncidentWindow({ from: initial.at, to: closure.at });
   return createPilotReviewBundle(approval, { baseline: prior.baseline, pending: prior.pending, pendingGraph: prior.pendingGraph,
     ...(hasBaselineGraph && { baselineGraph: prior.baselineGraph }),
     ...(prior.baselineRouting && { baselineRouting: prior.baselineRouting }),
+    ...(prior.baselineIncidentWindow && { baselineIncidentWindow: prior.baselineIncidentWindow }),
     ...(hasPendingIncident && { pendingIncident: prior.pendingIncident }),
     ...(prior.baselineWebhookRuntime && { baselineWebhookRuntime: prior.baselineWebhookRuntime }),
     ...(reviewed.webhookRuntimeSource && { pendingWebhookRuntime: prior.pendingWebhookRuntime, recoveredWebhookRuntime }),
