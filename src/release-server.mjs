@@ -769,9 +769,11 @@ async function handle(req, res) {
     if (req.method === 'GET' && action === 'incident-window') {
       if (!writable()) problem(409, 'Reconcile the restored coordinator before exporting a complete incident window');
       const carryIn = url.searchParams.get('includeCarryIn');
+      const checkpoints = url.searchParams.get('includeCheckpoints');
       if (carryIn !== null && carryIn !== 'true') problem(400, 'Use includeCarryIn=true for incidents already open at the window start');
+      if (checkpoints !== null && checkpoints !== 'true') problem(400, 'Use includeCheckpoints=true for signed checkpoint digests');
       return json(res, 200, trust.incidentWindow(target, id, url.searchParams.get('from'), url.searchParams.get('to'),
-        Date.now(), { includeCarryIn: carryIn === 'true' }));
+        Date.now(), { includeCarryIn: carryIn === 'true', includeCheckpoints: checkpoints === 'true' }));
     }
     if (req.method === 'GET' && action === 'health-export') return json(res, 200, trust.healthReport(target, id));
     if (req.method === 'GET' && action === 'federated-cache') return json(res, 200, trust.federatedCacheReport(target, id));

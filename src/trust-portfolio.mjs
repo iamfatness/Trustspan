@@ -8,7 +8,7 @@ import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { verifyIncidentMetrics } from './trust-incident-metrics.mjs';
-import { incidentWindowKind } from './trust-incident-window.mjs';
+import { incidentWindowKind, verifyIncidentWindowCheckpoints } from './trust-incident-window.mjs';
 import { openTransitionApproval, verifyApprovedTransitionCoverage, verifyTransitionCoverage } from './trust-transition-coverage.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { verifyWorkflowCoverage } from './trust-workflow-coverage.mjs';
@@ -95,8 +95,9 @@ function reviewIncidents(documents, coverage, scope, { from, to }, incidentWindo
       (incidentWindow.includesEarlierSessions || incident.openedAt >= incidentWindow.monitoringSince) &&
       (!incident.verifiedRecoveryAt || incident.verifiedRecoveryAt > from))),
     'Incident is outside the portfolio window');
-    if (carriedIn) assert.ok(incidentWindow.incidents.some(item => item.id === incident.incident),
-      'Carry-in incident is missing from the signed window');
+    const record = incidentWindow?.incidents.find(item => item.id === incident.incident);
+    if (carriedIn) assert.ok(record, 'Carry-in incident is missing from the signed window');
+    if (incidentWindow?.includesCheckpoints && record) verifyIncidentWindowCheckpoints(record, payload);
     assert.ok(!ids.has(incident.incident), 'Duplicate incident evidence');
     ids.add(incident.incident);
     const recovered = Boolean(incident.verifiedRecoveryAt && incident.verifiedRecoveryAt <= to);
@@ -127,7 +128,8 @@ function reviewWorkflow(entry, window, now, includeResponseHandoffs) {
   const incidents = reviewIncidents(entry.incidents, coverage, scope, window, incidentWindow, now, includeResponseHandoffs);
   if (incidentWindow) {
     assert.deepEqual(incidents.map(({ id, openedAt, verifiedRecoveryAt }) => ({ id, openedAt, closedAt: verifiedRecoveryAt })),
-      incidentWindow.incidents, 'Supplied incident exports differ from the signed window');
+      incidentWindow.incidents.map(({ id, openedAt, closedAt }) => ({ id, openedAt, closedAt })),
+      'Supplied incident exports differ from the signed window');
   }
   let transition = null;
   if (entry.transition !== undefined) {

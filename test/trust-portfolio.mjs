@@ -88,8 +88,9 @@ function enroll(config, locations, supportGroup) {
       activePolicy = nextPolicy;
     },
     health(offset = 0) { return trust.healthReport(targetId, workflow, end + offset); },
-    incidentWindow(windowFrom = from, windowTo = to, includeCarryIn = true) {
-      return trust.incidentWindow(targetId, workflow, windowFrom, windowTo, Math.max(end, Date.parse(windowTo)), { includeCarryIn });
+    incidentWindow(windowFrom = from, windowTo = to, includeCarryIn = true, includeCheckpoints = false) {
+      return trust.incidentWindow(targetId, workflow, windowFrom, windowTo, Math.max(end, Date.parse(windowTo)),
+        { includeCarryIn, includeCheckpoints });
     },
     evidence(input = transitionInput) {
       return { verification: config, health: trust.healthReport(targetId, workflow, end),
@@ -505,7 +506,7 @@ try {
     const windowFrom = time(1_620);
     const windowTo = time(toOffset);
     return { ...input, from: windowFrom, to: windowTo, workflows: [
-      { verification: complete, health: active.health(toOffset), incidentWindow: active.incidentWindow(windowFrom, windowTo),
+      { verification: complete, health: active.health(toOffset), incidentWindow: active.incidentWindow(windowFrom, windowTo, true, true),
         incidents: [active.incident(carriedAcrossPolicy, toOffset)] },
       { verification: delayed, health: waiting.health(toOffset), incidentWindow: waiting.incidentWindow(windowFrom, windowTo) },
     ] };
@@ -535,6 +536,13 @@ try {
   ] }, Date.now(), { requireEarlierSessions: true });
   assert.equal(recoveredAfterCutoff.incidents.recoveredWithinWindow, 0);
   assert.equal(recoveredAfterCutoff.incidents.unresolvedAtWindowEnd, 1);
+  const { payload: wrongWindow } = openSignedEnvelope(afterRecovery.workflows[0].incidentWindow, 'workflow-incident-window',
+    [verificationScope(complete).coordinator]);
+  assert.equal(wrongWindow.includesCheckpoints, true);
+  wrongWindow.incidents[0].openingCheckpointSha256 = hash('substituted opening from an earlier session');
+  assert.throws(() => verifyWorkflowPortfolio({ ...afterRecovery, workflows: [
+    { ...afterRecovery.workflows[0], incidentWindow: seal(wrongWindow, coordinator.privateKey) }, afterRecovery.workflows[1],
+  ] }), /Incident window opening checkpoint differs/);
 
   const { payload: wrongRecovery } = openSignedEnvelope(afterRecovery.workflows[0].incidents[0], 'trust-incident',
     [verificationScope(complete).coordinator]);

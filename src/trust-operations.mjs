@@ -21,7 +21,7 @@ import { incidentBackupRouteId, incidentDestinationFingerprint, isIncidentNotice
   parseReceiverReceipt, receiverReceiptContext, TrustNotificationStatus, verifyReceiverReceipt } from './trust-notification-status.mjs';
 import { assignedTeamAcceptance, assignmentNotice, incidentResponseRequest, incidentSupportGroup } from './trust-incident-assignment.mjs';
 import { incidentStateNotice } from './trust-incident-notices.mjs';
-import { incidentWindowKind, incidentWindowLimit, validateIncidentWindow } from './trust-incident-window.mjs';
+import { incidentCheckpointDigest, incidentWindowKind, incidentWindowLimit, validateIncidentWindow } from './trust-incident-window.mjs';
 import { incidentCoverageDeadline, incidentFindingCutoff, incidentPairKey } from './trust-incident-scope.mjs';
 import { riskDeliveryHold } from './trust-risk.mjs';
 import { reviewedWorkflowPaths } from './trust-topology.mjs';
@@ -939,7 +939,7 @@ export class TrustOperations {
     return parsed(row);
   }
 
-  incidentWindow(target, id, from, to, now = Date.now(), { includeCarryIn = false } = {}) {
+  incidentWindow(target, id, from, to, now = Date.now(), { includeCarryIn = false, includeCheckpoints = false } = {}) {
     const scope = this.scope(target);
     const { version, policy, monitoringSince } = this.workflow(target, id);
     assert.match(policy, sha256, 'Enable workflow monitoring before exporting an incident window');
@@ -947,13 +947,15 @@ export class TrustOperations {
     validateIncidentWindow({ monitoringSince, from, to, at });
     const targetSha256 = scope.selected.targetSha256;
     const earliest = includeCarryIn ? '' : from;
-    const incidents = this.db.prepare(`
-      SELECT id, openedAt, closedAt FROM (
-        SELECT json_extract(opening.document,'$.id') AS id, json_extract(opening.document,'$.at') AS openedAt,
-          (SELECT MIN(json_extract(closing.document,'$.at')) FROM trust_incident_events closing
+    const boundaries = this.db.prepare(`
+      WITH checkpoints AS MATERIALIZED (
+        SELECT opening.document AS opening, json_extract(opening.document,'$.id') AS id,
+          json_extract(opening.document,'$.at') AS openedAt,
+          (SELECT closing.document FROM trust_incident_events closing
             WHERE closing.scope=opening.scope AND closing.workflow=opening.workflow
               AND json_extract(closing.document,'$.id')=json_extract(opening.document,'$.id')
-              AND json_extract(closing.document,'$.open')=0 AND json_extract(closing.document,'$.at')<=?) AS closedAt
+              AND json_extract(closing.document,'$.open')=0 AND json_extract(closing.document,'$.at')<=?
+            ORDER BY json_extract(closing.document,'$.at'), closing.rowid LIMIT 1) AS closing
         FROM trust_incident_events opening
         WHERE opening.scope=? AND opening.workflow=? AND json_extract(opening.document,'$.at')>=? AND json_extract(opening.document,'$.at')<?
           AND json_extract(opening.document,'$.open')=1
@@ -961,13 +963,23 @@ export class TrustOperations {
             WHERE history.scope=opening.scope AND history.workflow=opening.workflow
               AND json_extract(history.document,'$.id')=json_extract(opening.document,'$.id'))
       )
+      SELECT id, openedAt, json_extract(closing,'$.at') AS closedAt, opening, closing FROM checkpoints
       WHERE openedAt>=? OR closedAt IS NULL OR closedAt>?
       ORDER BY openedAt,id LIMIT ?
     `).all(to, targetSha256, id, earliest, to, from, from, incidentWindowLimit + 1);
-    assert.ok(incidents.length <= incidentWindowLimit, 'Choose a shorter reporting window to include every recorded incident');
+    assert.ok(boundaries.length <= incidentWindowLimit, 'Choose a shorter reporting window to include every recorded incident');
+    const checks = includeCheckpoints && this.db.prepare('SELECT document FROM trust_incident_checks WHERE scope=? AND event=?');
+    const digest = document => {
+      if (document === null) return null;
+      const event = JSON.parse(document);
+      return incidentCheckpointDigest(event, parsed(checks.get(targetSha256, hash(event))));
+    };
+    const incidents = boundaries.map(({ id, openedAt, closedAt, opening, closing }) => ({ id, openedAt, closedAt,
+      ...(includeCheckpoints && { openingCheckpointSha256: digest(opening), closingCheckpointSha256: digest(closing) }) }));
     return seal({ schemaVersion: 1, kind: incidentWindowKind, targetSha256, workflow: id, version, policy,
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
-      monitoringSince, from, to, at, incidents, ...(includeCarryIn && { includesCarryIn: true, includesEarlierSessions: true }) }, scope.privateKey);
+      monitoringSince, from, to, at, incidents, ...(includeCarryIn && { includesCarryIn: true, includesEarlierSessions: true }),
+      ...(includeCheckpoints && { includesCheckpoints: true }) }, scope.privateKey);
   }
 
   incidentResponse(target, id, incidentId, now = Date.now()) {
