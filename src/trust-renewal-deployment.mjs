@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { X509Certificate } from 'node:crypto';
+import { createPublicKey, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { openSignedEnvelope } from './operator-evidence.mjs';
+import { digest, evidenceKeyId, openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { authorizedDeployment, openDeploymentReceipt, verifyDeployment } from './trust-certificate-deployment.mjs';
 import { issuerImpactCheck } from './trust-issuer-actions.mjs';
+import { hasHttpsEndpointPin } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
 export function verifyRenewalDeployment(binding, issuerReport, deploymentReport, rollbackReport, now = Date.now()) {
@@ -25,6 +26,17 @@ export function verifyRenewalDeployment(binding, issuerReport, deploymentReport,
     issuerImpactCheck(row, workflowEvidence)).map(row => row.vantage).sort();
   const observers = binding.deployment.observers.map(row => row.id).sort();
   assert.deepEqual(locations, observers, 'Approved renewal must cover the bound workflow path and its deployment observers');
+  const enrolledLocations = new Map((workflowEvidence[0]?.requiredLocations?.[binding.path] ?? []).map(location => [location.id, location]));
+  const observerBindings = binding.deployment.observers.map(({ id, publicKey }) => {
+    const location = enrolledLocations.get(id);
+    const signerSha256 = evidenceKeyId(createPublicKey(publicKey));
+    assert.equal(signerSha256, location?.signer, 'Deployment observer ' + id + ' uses a different signing key from the approved workflow');
+    const requestTargetSha256 = hasHttpsEndpointPin(location.endpoint) ? location.endpoint.requestTargetSha256 : null;
+    if (requestTargetSha256) {
+      assert.equal(digest(binding.deployment.path), requestTargetSha256, 'Deployment request target differs from the approved workflow for ' + id);
+    }
+    return { id, signerSha256, requestTargetSha256 };
+  });
 
   const deployment = verifyDeployment(binding.deployment, deploymentReport);
   const intent = authorizedDeployment(binding.deployment, deploymentReport.proposal, deploymentReport.approval,
@@ -58,7 +70,7 @@ export function verifyRenewalDeployment(binding, issuerReport, deploymentReport,
   return { kind: 'certificate-renewal-deployment-review', workflow: binding.workflow, version: binding.version,
     policy: binding.policy, path: binding.path, targetSha256: scope.selected.targetSha256, issuer: binding.provider,
     issuerAction: renewal.id, issuedAt: providerResult.at, deployedAt: receipt.dispatchAt,
-    predecessor: renewal.fingerprint, replacement: providerResult.fingerprint,
+    predecessor: renewal.fingerprint, replacement: providerResult.fingerprint, observerBindings,
     status: rollback?.status ?? deployment.status, deployment, ...(rollback && { rollback }),
     evidenceSha256: { binding: hash(binding), issuer: hash(issuerReport), deployment: hash(deploymentReport),
       ...(rollbackReport && { rollback: hash(rollbackReport) }) } };

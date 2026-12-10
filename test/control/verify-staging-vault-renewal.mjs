@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { digest, evidenceKeyId, openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { gitCommit, hash, requireShape } from '../../src/release-state.mjs';
+import { verifyDeployment } from '../../src/trust-certificate-deployment.mjs';
 import { issuerImpactCheck } from '../../src/trust-issuer-actions.mjs';
 import { renewalAdvanceReminder, renewalRoutingDigest } from '../../src/trust-certificate-renewals.mjs';
 import { verifyRenewalDeployment } from '../../src/trust-renewal-deployment.mjs';
@@ -259,13 +260,15 @@ export function verifyStagingVaultRenewal(packet, revision) {
     assert.equal(event.id, hash({ scope: scope.selected.targetSha256, job: verified.jobId, workflow: health.workflow,
       kind: renewalAdvanceReminder, recipients: event.recipients, ...(event.routingSha256 && { routingSha256: event.routingSha256 }) }));
   }
+  let handoffFixturesVerified = 0;
   for (const [field, adapter] of [['nativeDeployment', 'nginx'], ['apacheDeployment', 'apache']]) {
     if (!Object.hasOwn(packet, field)) continue;
     const version = adapter + 'Version';
     const listener = packet[field];
     assert.equal(stage[field + 'Sha256'], hash(listener));
-    requireShape(listener, ['binding', version, 'held', 'rollback', 'installed']);
-    const { binding, held, rollback, installed } = listener;
+    requireShape(listener, ['binding', version, 'held', 'rollback', 'installed',
+      ...(Object.hasOwn(listener, 'handoffFixtures') ? ['handoffFixtures'] : [])]);
+    const { binding, held, rollback, installed, handoffFixtures } = listener;
     assert.match(listener[version], /^\d+\.\d+\.\d+$/);
     assert.deepEqual(binding.verification, packet.verification);
     assert.equal(binding.deployment.adapter, adapter);
@@ -280,6 +283,21 @@ export function verifyStagingVaultRenewal(packet, revision) {
     assert.equal(deployed.status, 'verified');
     assert.equal(deployed.replacement, verified.replacementFingerprint);
     assert.ok(held.at < rollback.at && rollback.at < installed.at, 'Native deployment checkpoints are out of order');
+    assert.deepEqual(deployed.observerBindings.map(observer => observer.id).sort(), observers);
+    if (handoffFixtures) {
+      requireShape(handoffFixtures, ['evidenceClass', 'wrongSigner', 'wrongTarget']);
+      assert.equal(handoffFixtures.evidenceClass, 'fixture');
+      assert.ok(deployed.observerBindings.every(observer => observer.requestTargetSha256 === digest(binding.deployment.path)));
+      for (const [name, expected] of [['wrongSigner', /different signing key from the approved workflow/],
+        ['wrongTarget', /Deployment request target differs from the approved workflow/]]) {
+        const { enrollment, report } = handoffFixtures[name];
+        assert.equal(enrollment.adapter, adapter);
+        assert.equal(verifyDeployment(enrollment, report).status, 'verified');
+        assert.throws(() => verifyRenewalDeployment({ ...binding, deployment: enrollment }, packet.issued, report,
+          undefined, Date.parse(stage.checkedAt)), expected);
+      }
+      handoffFixturesVerified++;
+    }
   }
   const { timing } = verified;
   const probeReceiptsVerified = Object.hasOwn(timing, 'firstRequiredProbeReceiptAt');
@@ -305,15 +323,18 @@ export function verifyStagingVaultRenewal(packet, revision) {
     ...(multiObserver && { verifiedObservers: observers, heldOnOlderLeaf: true, heldOnMissingObserverOutcome: true }),
     ...(hasRestart && { restartReplayVerified: true }), ...(hasReminder && { advanceReminderVerified: true }),
     ...(hasNative && { nativeDeploymentVerified: true, nginxVersion: packet.nativeDeployment.nginxVersion }),
-    ...(hasApache && { apacheDeploymentVerified: true, apacheVersion: packet.apacheDeployment.apacheVersion }) };
+    ...(hasApache && { apacheDeploymentVerified: true, apacheVersion: packet.apacheDeployment.apacheVersion }),
+    ...(handoffFixturesVerified === 2 && { handoffFixturesVerified: true }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [file, revision, ...flags] = process.argv.slice(2);
-  assert.ok(flags.every(flag => ['--require-advance-reminder', '--require-native-deployment', '--require-apache-deployment'].includes(flag)));
+  assert.ok(flags.every(flag => ['--require-advance-reminder', '--require-native-deployment', '--require-apache-deployment',
+    '--require-handoff-bindings'].includes(flag)));
   const result = verifyStagingVaultRenewal(JSON.parse(readFileSync(file, 'utf8')), revision);
   if (flags.includes('--require-advance-reminder')) assert.ok(result.advanceReminderVerified, 'Missing verified renewal schedule reminder');
   if (flags.includes('--require-native-deployment')) assert.ok(result.nativeDeploymentVerified, 'Missing verified NGINX renewal deployment');
   if (flags.includes('--require-apache-deployment')) assert.ok(result.apacheDeploymentVerified, 'Missing verified Apache renewal deployment');
+  if (flags.includes('--require-handoff-bindings')) assert.ok(result.handoffFixturesVerified, 'Missing offline renewal handoff binding checks');
   console.log(JSON.stringify(result));
 }

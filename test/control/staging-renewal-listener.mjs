@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { digest } from '../../src/operator-evidence.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { approveDeployment, openDeploymentReceipt, prepareDeploymentReport, proposeDeployment,
-  sealDeploymentCheck } from '../../src/trust-certificate-deployment.mjs';
+  sealDeploymentCheck, sealDeploymentReceipt, verifyDeployment } from '../../src/trust-certificate-deployment.mjs';
 import { certificateBundle, linuxConfiguration, probeLinuxListener, runLinuxDeployment } from '../../src/trust-linux-deployment.mjs';
 import { verifyRenewalDeployment } from '../../src/trust-renewal-deployment.mjs';
 
@@ -30,11 +30,12 @@ export async function exerciseRenewalListener({ adapter, directory: state, bindi
   const directory = mkdtempSync(join(state, adapter + '-'));
   const response = 'checkout order acknowledged\n';
   const path = '/checkout';
+  const otherPath = '/alternate-check';
   const pointer = join(directory, 'current');
   let listener;
   let pendingOrder = false;
   const app = createServer((req, res) => {
-    res.writeHead(req.url !== path ? 404 : pendingOrder ? 503 : 200);
+    res.writeHead([path, otherPath].includes(req.url) ? (pendingOrder ? 503 : 200) : 404);
     res.end(pendingOrder ? 'checkout order pending\n' : response);
   });
   const actors = ['rollout-operator', 'rollout-approver', adapter + '-runner'].map(id => ({ id, ...key() }));
@@ -115,11 +116,33 @@ export async function exerciseRenewalListener({ adapter, directory: state, bindi
     const rollback = await change(next, old, held, null);
     assert.equal(verifyRenewalDeployment(pinned, issuerReport, held, rollback).status, 'rollback-verified');
     const installed = await change(old, next, null, rollback);
-    assert.equal(verifyRenewalDeployment(pinned, issuerReport, installed).status, 'verified');
+    const verified = verifyRenewalDeployment(pinned, issuerReport, installed);
+    assert.equal(verified.status, 'verified');
+    assert.ok(verified.observerBindings.every(observer => observer.requestTargetSha256 === digest(path)));
     assert.throws(() => verifyRenewalDeployment(pinned, issuerReport, installed, rollback), /held installation/);
     assert.throws(() => verifyRenewalDeployment({ ...pinned, policy: hash('different policy') }, issuerReport, installed), /bound workflow path/);
     assert.throws(() => verifyRenewalDeployment({ ...pinned, provider: 'unrelated-issuer' }, issuerReport, installed), /different enrolled issuer/);
-    return { binding: pinned, [adapter + 'Version']: listenerVersion, held, rollback, installed };
+    async function handoffFixture(enrollment, enrolledClients) {
+      const { dispatchAt, at, execution, reason, configured, served } = openDeploymentReceipt(deployment, installed.receipt);
+      const proposedAt = Date.parse(dispatchAt);
+      const proposal = proposeDeployment(enrollment, { action: 'deploy', before: old.ref, after: next.ref, predecessor: null },
+        operator.privateKey, proposedAt);
+      const approval = approveDeployment(enrollment, proposal, approver.privateKey, proposedAt);
+      const receipt = sealDeploymentReceipt(proposal, approval, { dispatchAt, at, execution, reason, configured, served }, runner.privateKey);
+      const checks = await Promise.all(enrolledClients.map(async client => {
+        const check = await probeLinuxListener(enrollment, client.address, anchor);
+        return sealDeploymentCheck(enrollment, receipt, client.id, check, client.key.privateKey);
+      }));
+      const report = prepareDeploymentReport(enrollment, { proposal, approval, predecessor: null }, receipt, checks);
+      assert.equal(verifyDeployment(enrollment, report).status, 'verified');
+      return { enrollment, report };
+    }
+    const alternateClients = clients.map((client, index) => index === 0 ? { ...client, key: key() } : client);
+    const wrongSigner = await handoffFixture({ ...deployment, observers: alternateClients.map(client =>
+      ({ id: client.id, address: client.address, publicKey: client.key.publicKey })) }, alternateClients);
+    const wrongTarget = await handoffFixture({ ...deployment, path: otherPath }, clients);
+    return { binding: pinned, [adapter + 'Version']: listenerVersion, held, rollback, installed,
+      handoffFixtures: { evidenceClass: 'fixture', wrongSigner, wrongTarget } };
   } finally {
     if (listener && listener.exitCode === null) {
       const stopped = once(listener, 'exit');
