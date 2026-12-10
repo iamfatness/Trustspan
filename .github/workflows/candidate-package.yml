@@ -158,7 +158,7 @@ jobs:
           done
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review-receipt.mjs" verify \
             rehearsal/pilot-capture/routing-bundle.json rehearsal/pilot-capture/verification.json rehearsal/pilot-capture/routing-review-receipt.json \
-            rehearsal/pilot-capture/reviewer-public.pem --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$GITHUB_SHA" \
+            rehearsal/pilot-capture/reviewer-public.pem --require-routing-preflight --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$GITHUB_SHA" \
             | jq -e '.review.evidenceClass == "fixture" and .review.routingPreflight.status == "matched" and (.review.routingPreflight.checks | length) == 3'
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" verify-reapproval \
             rehearsal/pilot-capture/checkpoints.json rehearsal/pilot-capture/baseline.json \
@@ -419,7 +419,7 @@ jobs:
                 done
                 node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/routing-bundle.json" "/proof/$capture/verification.json" \
                   "/proof/$capture/routing-review-receipt.json" "/proof/$capture/reviewer-public.pem" \
-                  --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$1"
+                  --require-routing-preflight --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$1"
                 node src/trust-pilot-capture.mjs verify-reapproval "/proof/$capture/checkpoints.json" "/proof/$capture/baseline.json" \
                   "/proof/$capture/replacement-checkpoints.json" "/proof/$capture/replacement-baseline.json"
                 node src/trust-pilot-capture.mjs verify-reapproval \

@@ -2370,13 +2370,21 @@ try {
   assert.throws(() => signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, webhookReceiptRequirements),
     /Pilot review requires verified webhook runtime/);
   const handoffReviewReceipt = signPilotReviewReceipt(handoffBundle, verifying, pilotReviewer.privateKey, importReceiptRequirements);
-  const routingReviewReceipt = signPilotReviewReceipt(routingBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
+  const routingReceiptRequirements = { ...receiptRequirements, requireRoutingPreflight: true };
+  const routingReviewReceipt = signPilotReviewReceipt(routingBundle, verifying, pilotReviewer.privateKey, routingReceiptRequirements);
   const verifyReceipt = (document, bundle, scope = verifying, reviewerKey = pilotReviewer.publicKey, requirements = receiptRequirements) =>
     verifyPilotReviewReceipt(document, bundle, scope, reviewerKey, requirements);
   assert.deepEqual(verifyReceipt(reviewReceipt, automatedBundle, verifying, pilotReviewer.publicKey, importReceiptRequirements).review, automatedReview);
   assert.deepEqual(verifyReceipt(handoffReviewReceipt, handoffBundle, verifying, pilotReviewer.publicKey, importReceiptRequirements).review, handoffReview);
   assert.throws(() => verifyReceipt(reviewReceipt, olderBundle), /Pilot bundle differs from the signed review receipt/);
-  assert.deepEqual(verifyReceipt(routingReviewReceipt, routingBundle).review.routingPreflight, completedRoutingReview.routingPreflight);
+  assert.deepEqual(verifyReceipt(routingReviewReceipt, routingBundle, verifying, pilotReviewer.publicKey, routingReceiptRequirements)
+    .review.routingPreflight, completedRoutingReview.routingPreflight);
+  assert.throws(() => signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, routingReceiptRequirements),
+    /requires a verified baseline routing preflight/);
+  const originalRoutingReceipt = signPilotReviewReceipt(routingBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
+  assert.deepEqual(verifyReceipt(originalRoutingReceipt, routingBundle).review.routingPreflight, completedRoutingReview.routingPreflight);
+  assert.throws(() => verifyReceipt(originalRoutingReceipt, routingBundle, verifying, pilotReviewer.publicKey, routingReceiptRequirements),
+    /receipt did not require the baseline routing preflight/);
   const heldRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null, requireDiscoveryCheckpoints: true };
   const heldReviewReceipt = signPilotReviewReceipt(latePathBundle, verifying, pilotReviewer.privateKey, heldRequirements);
   assert.equal(verifyReceipt(heldReviewReceipt, latePathBundle, verifying, pilotReviewer.publicKey, heldRequirements).review.pathReview.status, 'hold');
