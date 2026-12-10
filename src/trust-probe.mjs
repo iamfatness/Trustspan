@@ -57,7 +57,7 @@ function tlsOptions(config) {
   };
 }
 
-function transportEvidence(socket) {
+function transportEvidence(socket, recordPeerKey = false) {
   try {
     const leaf = socket.getPeerX509Certificate();
     const key = leaf.publicKey;
@@ -65,7 +65,8 @@ function transportEvidence(socket) {
     return { protocol: socket.getProtocol(), cipher: socket.getCipher()?.standardName ?? null,
       keyExchange: socket.getEphemeralKeyInfo()?.name ?? null, publicKeyAlgorithm: key.asymmetricKeyType ?? null,
       rsaBits: ['rsa', 'rsa-pss'].includes(key.asymmetricKeyType) ? details?.modulusLength ?? null : null,
-      curve: details?.namedCurve ?? null, signatureOid: leaf.signatureAlgorithmOid ?? null };
+      curve: details?.namedCurve ?? null, signatureOid: leaf.signatureAlgorithmOid ?? null,
+      ...(recordPeerKey && { publicKeySha256: createHash('sha256').update(key.export({ type: 'spki', format: 'der' })).digest('hex') }) };
   } catch {
     return null;
   }
@@ -128,7 +129,7 @@ function operation(url, config, options) {
     });
     req.on('socket', socket => socket.once('secureConnect', () => {
       identities = chain(socket);
-      transport = transportEvidence(socket);
+      transport = transportEvidence(socket, config.bindEndpoint && socket.authorized && !socket.isSessionReused());
       if (socket.authorized && !socket.isSessionReused()) verifiedAnchor = config.trustAnchorSha256;
     }));
     req.on('error', error => {

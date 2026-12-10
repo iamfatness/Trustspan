@@ -32,6 +32,11 @@ export function validateHttpsEndpointPin(endpoint) {
 }
 
 export function verifyHttpsEndpointPin(probe, signer, location) {
+  if (Object.hasOwn(probe.transport ?? {}, 'publicKeySha256')) {
+    assert.ok(hasHttpsEndpointPin(probe.endpoint) && sha256.test(probe.identitySha256) &&
+      ['accepted', 'disallowed'].includes(probe.trust), 'Peer public-key evidence requires a completed HTTPS check of the enrolled endpoint');
+    assert.match(probe.transport.publicKeySha256, sha256, 'Invalid peer public-key digest');
+  }
   if (!hasHttpsEndpointPin(probe.endpoint) && !hasHttpsEndpointPin(location?.endpoint)) return;
   assert.ok(hasHttpsEndpointPin(location?.endpoint) && location.id === probe.vantage && location.signer === signer,
     'Use the enrolled HTTPS observer and endpoint for the required path');
