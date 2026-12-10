@@ -16,6 +16,7 @@ import { TrustGraph } from '../src/trust-graph.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
+import { verifyRiskNotification } from '../src/trust-risk-evidence.mjs';
 import { createSignedWebhookVerifier } from '../src/trust-webhook-verifier.mjs';
 
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
@@ -262,10 +263,33 @@ try {
   }
   assert.ok(!JSON.stringify(openSignedEnvelope(recovered, 'trust-runtime-report', [scope.coordinator]).payload).includes('private-order-payload'));
 
+  let advisoryDispatch;
+  if (stage) {
+    const risk = '/trust-settings/' + targetId + '/risk-advisories';
+    const reviewed = await requestStage('operator', risk + '?operation=review', { id: 'staging-webhook-ed25519',
+      title: 'Review checkout webhook signature', source: 'https://staging.example.invalid/webhook-ed25519',
+      publishedOn: new Date().toISOString().slice(0, 10), disposition: 'actionable', urgency: 'planned',
+      rationale: 'Exercise owner routing from the exact signed webhook recovery operation.',
+      selectors: [{ purpose: 'webhook-signature', algorithm: 'ED25519', parameters: [] }],
+      action: 'Review the signed webhook algorithm with checkout support.',
+      verification: ['Verify the receiver decision on the acknowledged order.'] });
+    const notice = await requestStage('operator', risk + '?operation=notify', {
+      advisory: reviewed.advisory.id, revision: reviewed.revision, workflow });
+    const deadline = Date.now() + 20_000;
+    do {
+      const document = await requestStage('reviewer', risk + '?notification=' + notice.id);
+      if (verifyRiskNotification(document, scope).status === 'delivered') {
+        advisoryDispatch = { document };
+        break;
+      }
+      await delay(250);
+    } while (Date.now() < deadline);
+    assert.ok(advisoryDispatch, 'Installed coordinator did not deliver the webhook signature advisory');
+  }
   if (process.env.TRUSTSPAN_WEBHOOK_EVIDENCE) {
     const sourceRevision = process.env.GITHUB_SHA ?? 'd'.repeat(40);
     const checkpoints = { schemaVersion: 1, workflow, policy, version, path: path.id, telemetrySource,
-      baseline, degraded, unverifiedRetirement, pending, recovery, recovered, signerLookups };
+      baseline, degraded, unverifiedRetirement, pending, recovery, recovered, signerLookups, ...(advisoryDispatch && { advisoryDispatch }) };
     let packet;
     if (stage) {
       const session = await requestStage('reviewer', '/session/evidence?target=' + targetId);

@@ -53,8 +53,9 @@ createServer({ cert: serverCertificate, key: readFileSync(serverKeyFile) }, asyn
   const url = new URL(request.url, 'https://fixture.invalid');
   const backup = url.pathname === '/incident-backup';
   const successor = url.pathname === '/incident-on-call';
+  const webhookAdvisory = url.pathname === '/webhook-advisory';
   const connector = url.pathname === '/platform/storage/query/v1/query:execute' || url.pathname.startsWith('/api/now/table/');
-  if (!sourceRevision || (!connector && (request.method !== 'POST' || (!backup && !successor && url.pathname !== '/incident-notifications')))) {
+  if (!sourceRevision || (!connector && (request.method !== 'POST' || (!backup && !successor && !webhookAdvisory && url.pathname !== '/incident-notifications')))) {
     response.writeHead(404).end();
     return;
   }
@@ -90,6 +91,26 @@ createServer({ cert: serverCertificate, key: readFileSync(serverKeyFile) }, asyn
     }
     const event = await readBody(request);
     assert.equal(event.target, 'fixture');
+    if (webhookAdvisory) {
+      assert.equal(event.workflow, 'partner-webhook');
+      if (event.kind !== 'trust-risk-recommendation') return response.writeHead(204).end();
+      assert.equal(event.advisory.id, 'staging-webhook-ed25519');
+      const route = 'stage-webhook-owner';
+      const group = 'checkout-support';
+      assert.deepEqual(event.recipients, [group]);
+      assert.match(event.id, sha256);
+      const deliveryId = hash({ event: event.id, destination: 'webhook:' + route });
+      assert.equal(request.headers['idempotency-key'], deliveryId);
+      if (!accepted.has(deliveryId)) {
+        const endpointSha256 = incidentDestinationFingerprint('https://' + request.headers.host + request.url);
+        console.log(JSON.stringify(seal({ schemaVersion: 1, kind: 'staging-webhook-advisory-acceptance', sourceRevision, receiverPod,
+          target: event.target, workflow: event.workflow, notification: event.id, advisorySha256: hash(event.advisory),
+          workflowRevision: event.workflowRevision, policy: event.policy, route, group, endpointSha256, deliveryId,
+          at: new Date().toISOString() }, receiptKey)));
+        accepted.add(deliveryId);
+      }
+      return response.writeHead(204).end();
+    }
     assert.equal(event.workflow, 'checkout');
     if (event.kind === 'trust-risk-recommendation') {
       assert.ok(successor && ownershipChanged);
