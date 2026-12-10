@@ -396,6 +396,8 @@ try {
   await startCoordinator();
   const root = '/api/v1/trust-workflows/' + manifest.targetId;
   async function request(token, path, data) {
+    const endpoint = path.split('?')[0];
+    const readOnly = data === undefined || (endpoint.startsWith('/api/v1/trust-settings/') && endpoint.endsWith('/graph-impact'));
     const options = { headers: { authorization: 'Bearer ' + token, connection: 'close' } };
     if (data !== undefined) {
       options.method = 'POST';
@@ -406,8 +408,8 @@ try {
       try {
         return await fetch(base + path, options);
       } catch (error) {
-        if (data === undefined && child.exitCode === null && error.cause?.code === 'UND_ERR_SOCKET') {
-          // A synchronous verifier can outlast the server's idle connection timeout.
+        if (readOnly && child.exitCode === null && ['UND_ERR_SOCKET', 'ECONNRESET'].includes(error.cause?.code)) {
+          // A synchronous verifier can outlast an idle connection, including before a graph query.
           return fetch(base + path, options);
         }
         throw error;
@@ -416,7 +418,6 @@ try {
     try {
       return await send();
     } catch (error) {
-      const endpoint = path.split('?')[0];
       const exited = child.exitCode === null ? '' : ' (coordinator exited ' + child.exitCode + ')';
       throw new Error((options.method ?? 'GET') + ' ' + endpoint + ' could not reach the coordinator' + exited, { cause: error });
     }
@@ -909,11 +910,8 @@ try {
   const verified = verifyTrustExport(evidence, 'workflow-rehearsal', verificationScope(verification));
   assert.equal(verified.status, 'healthy');
 
-  async function setup(action, role, value) {
-    const headers = { authorization: 'Bearer ' + (role === 'admin' ? adminAccess : access) };
-    if (value !== undefined) headers['content-type'] = 'application/json';
-    return fetch(base + '/api/v1/trust-settings/' + manifest.targetId + '/' + action, { headers,
-      ...(value !== undefined && { method: 'POST', body: JSON.stringify(value) }) });
+  function setup(action, role, value) {
+    return request(role === 'admin' ? adminAccess : access, '/api/v1/trust-settings/' + manifest.targetId + '/' + action, value);
   }
   assert.equal((await setup('integrations', 'operator')).status, 403);
   const unknownRenewal = await setup('issuer-renewal?operation=evidence&id=' + hash('missing renewal'), 'operator');
@@ -2058,12 +2056,30 @@ try {
     assert.equal(url.searchParams.get('id'), incidentIdForPartner);
     return Response.json(awaitingRecoveryNotice);
   } }), /Wait for an approved destination to accept the recovery notice/);
+  const recoveryCheckpoint = await capturePilot('recovery', captureInput, verifying, {
+    prior: pendingCapture, fetcher: async url => {
+      assert.equal(url.pathname, runtimePath + '/incident-export', 'Recovery capture needs only the signed incident');
+      assert.equal(url.searchParams.get('id'), incidentIdForPartner);
+      return Response.json(awaitingRecoveryNotice);
+    },
+  });
+  assert.deepEqual(recoveryCheckpoint.recoveredIncident, awaitingRecoveryNotice);
+  assert.equal(Object.hasOwn(recoveryCheckpoint, 'recoveredWebhookRuntime'), false);
+  const recoveryCheckpointFile = files('pilot-recovery-checkpoint.json', recoveryCheckpoint);
+  const recoveryCheckpointReview = runPilotCheckpointReview('recovery', recoveryCheckpointFile);
+  assert.equal(recoveryCheckpointReview.stage, 'recovery');
+  assert.equal(recoveryCheckpointReview.evidenceClass, 'fixture');
+  assert.equal(recoveryCheckpointReview.recovery.operationSha256, approvedOrder.operationSha256);
+  assert.match(recoveryCheckpointReview.recovery.application.receiptSha256, /^[a-f0-9]{64}$/);
+  assert.equal(Object.hasOwn(recoveryCheckpointReview.recovery, 'webhookRuntime'), false);
+  const openRecovery = files('pilot-recovery-still-open.json', { ...recoveryCheckpoint, recoveredIncident: pendingCapture.pendingIncident });
+  assert.throws(() => runPilotCheckpointReview('recovery', openRecovery), /Wait for verified recovery of the recorded pilot incident/);
   const { link: recoveredRuntimeOperation, document: recoveredRuntime } = await reviewRuntimeOperation();
   const pilotWebhookRuntime = { pending: pendingRuntime, recovered: recoveredRuntime };
   const webhookRecoveryFile = join(dir, 'webhook-pilot-recovery.json');
   const webhookRecovered = await runWebhookCapture('recovery', webhookPendingFile, '--output', webhookRecoveryFile);
   assert.deepEqual(webhookRecovered.pendingWebhookRuntime, webhookPending.pendingWebhookRuntime);
-  await assert.rejects(runWebhookCapture('recovery', webhookRecoveryFile), /already contains signed webhook runtime/);
+  await assert.rejects(runWebhookCapture('recovery', webhookRecoveryFile), /already contains signed recovery evidence/);
   const webhookReviewConfig = files('webhook-pilot-review-config.json', {
     ...JSON.parse(readFileSync(reviewConfig, 'utf8')), enrollment: JSON.parse(readFileSync(webhookConfig, 'utf8')).enrollment,
   });
@@ -2124,7 +2140,7 @@ try {
   const cbomEvidenceAction = 'cbom?' + new URLSearchParams({ format: 'evidence', workflow: partnerWorkflowId });
   const inventoryPacket = await read(reviewerAccess, cbomRoute + cbomEvidenceAction);
   const { inventory: signedCbom, health: missingObserver } = inventoryPacket;
-  const automatedBundle = await runCapture('complete', pendingCaptureFile, '--output', completedCaptureFile);
+  const automatedBundle = await runCapture('complete', recoveryCheckpointFile, '--output', completedCaptureFile);
   const automatedReview = verifyPilotReviewBundle(automatedBundle, verifying);
   const webhookBundle = await runWebhookCapture('complete', webhookRecoveryFile, '--output', join(dir, 'webhook-pilot-bundle.json'));
   const webhookReview = verifyPilotReviewBundle(webhookBundle, verifying);
@@ -2342,6 +2358,7 @@ try {
     packageFile('baseline-ownership-drift.json', readFileSync(driftedCaptureFile));
     packageFile('late-path-bundle.json', readFileSync(lateBundleFile));
     packageFile('pending.json', readFileSync(pendingCaptureFile));
+    packageFile('recovery.json', readFileSync(recoveryCheckpointFile));
     packageFile('enrollment.json', JSON.stringify(pilotEnrollment) + '\n');
     packageFile('authorization.bin', authorization);
     packageFile('dynatrace.json', JSON.stringify(dynatrace) + '\n');
