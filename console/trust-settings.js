@@ -506,7 +506,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       }
       if (!results.length) {
         const material = { certificate: 'certificate', issuer: 'issuer', audience: 'audience', credential: 'key', algorithm: 'algorithm',
-          workload: 'agent', 'service-account': 'principal' };
+          workload: 'agent', 'service-account': 'principal', policy: 'policy' };
         node(output, 'p', 'No workflows matched this ' + material[selectedSubject.kind] + ' in the search.');
       }
       if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
@@ -545,13 +545,21 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           for (const gap of item.gaps) node(gaps, 'p', [members.get(gap.node)?.name, gap.source, gap.reason].filter(Boolean).join(' · '), 'meta');
         }
       }
+      if (report.policyEvaluations?.length) {
+        node(output, 'h4', 'Live policy evidence');
+        for (const review of report.policyEvaluations) {
+          node(output, 'p', review.name + ' · ' + words(review.status) + ' · ' + review.evaluatedPairs + ' of ' +
+            review.requiredPairs + ' observers evaluated · ' + review.coveredPairs + ' with complete workflow evidence', 'meta');
+        }
+      }
       if (report.coverageWorkflows?.length) {
         const hasConsumerGaps = report.coverageWorkflows.some(item => item.gaps.some(gap => gap.consumer));
         const certificateRoles = { 'trust-anchor': 'TLS trust anchor', 'tls-server-certificate': 'TLS server certificate',
           'mtls-peer': 'mTLS client or issuer' };
         const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'federated-audience': 'Unknown audience coverage',
           'token-signature': 'Unknown token signature coverage', 'tls-server-key': 'Unknown HTTPS server key coverage',
-          ssh: 'Unknown SSH coverage', 'delegated-identity': 'Unknown delegated identity coverage' };
+          ssh: 'Unknown SSH coverage', 'delegated-identity': 'Unknown delegated identity coverage',
+          'monitoring-policy': 'Unknown policy coverage' };
         const coverageTitle = coverageTitles[report.coverageProtocol] ??
           (report.subject?.kind === 'certificate' ? 'Unknown certificate coverage' : null);
         node(output, 'h4', coverageTitle ?? (hasConsumerGaps ? 'Unknown trust coverage' : 'Unknown TLS coverage'));
@@ -561,7 +569,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           if (item.owner?.name) node(group, 'p', 'Workflow support group · ' + item.owner.name, 'meta');
           const list = node(group, 'ul', '', 'trust-paths');
           for (const gap of item.gaps) {
-            const name = item.nodes.find(candidate => candidate.id === gap.node)?.name ?? 'Path ' + gap.path.slice(0, 12);
+            const name = item.nodes.find(candidate => candidate.id === gap.node)?.name ?? (gap.path ? 'Path ' + gap.path.slice(0, 12) : item.name);
             const row = node(list, 'li', '', 'trust-path');
             node(row, 'strong', name + ' · ' + (gap.vantage ?? 'Default observer'));
             const ownerLabel = gap.ownerSource === 'workflow-fallback' ? 'Workflow support group ' : 'Support group ';
@@ -650,7 +658,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       }, { pending, success: '' });
     }
 
-    function fingerprintSearch({ title, label, hint, parameter, material }) {
+    function fingerprintSearch({ title, label, hint, parameter, material, action }) {
       targetLookup(title, 'Trace ' + material + ' consumers', 'Tracing ' + material + ' consumers…', form => {
         const fingerprint = field(form, label, { hint });
         fingerprint.spellcheck = false;
@@ -658,7 +666,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         return () => {
           const digest = fingerprint.value.trim().toLowerCase();
           if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Enter a 64-character hexadecimal ' + label.toLowerCase() + '.');
-          return { [parameter]: digest };
+          return { [parameter]: digest, ...(action && { action }) };
         };
       });
     }
@@ -667,6 +675,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.', material: 'key' });
     fingerprintSearch({ title: 'Find an X.509 certificate', label: 'Certificate fingerprint', parameter: 'certificateSha256',
       hint: 'Enter the 64-character SHA-256 fingerprint of the certificate.', material: 'certificate' });
+    fingerprintSearch({ title: 'Find a workflow policy', label: 'Policy digest', parameter: 'policySha256',
+      hint: 'Enter the 64-character SHA-256 digest of the monitoring policy.', material: 'policy', action: 'change-policy' });
     targetLookup('Find a federated issuer or audience', 'Trace verifier consumers', 'Tracing verifier consumers…', form => {
       const format = field(form, 'Search by', { choices: [
         ['issuer-url', 'Issuer URL'], ['issuer-digest', 'Issuer SHA-256'], ['audience-value', 'Token audience'], ['audience-digest', 'Audience SHA-256'],
