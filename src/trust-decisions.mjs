@@ -52,7 +52,8 @@ export function validateDecision(event) {
     ...(event.profile === 'delegated-action' ? ['actorSha256', 'principalSha256'] : []),
     ...(event.profile === 'artifact-signature' ? ['artifactSha256',
       ...(Object.hasOwn(event, 'artifactSignatureAlgorithm') ? ['artifactSignatureAlgorithm'] : [])] : []),
-    ...(event.profile === 'federated-session' && Object.hasOwn(event, 'tokenSignatureAlgorithm') ? ['tokenSignatureAlgorithm'] : [])]);
+    ...(event.profile === 'federated-session' && Object.hasOwn(event, 'tokenSignatureAlgorithm') ? ['tokenSignatureAlgorithm'] : []),
+    ...(event.profile === 'signed-webhook' && Object.hasOwn(event, 'webhookSignatureAlgorithm') ? ['webhookSignatureAlgorithm'] : [])]);
   for (const field of ['targetSha256', 'version', 'path', 'policy', 'operationSha256', 'eventSha256', 'credentialSha256']) {
     assert.match(event[field], sha256);
   }
@@ -77,6 +78,10 @@ export function validateDecision(event) {
   if (Object.hasOwn(event, 'tokenSignatureAlgorithm') && event.tokenSignatureAlgorithm !== null) {
     assert.ok(['ES256', 'RS256'].includes(event.tokenSignatureAlgorithm) && event.result !== 'unverified' && event.reason !== 'invalid-signature',
       'A token signing algorithm requires a verified signature');
+  }
+  if (Object.hasOwn(event, 'webhookSignatureAlgorithm')) {
+    assert.ok(event.webhookSignatureAlgorithm === 'Ed25519' && event.purpose === 'operation' && event.result === 'accepted' &&
+      event.issuerSha256 !== null && event.audienceSha256 !== null, 'A webhook signing algorithm requires an accepted, verified delivery');
   }
   assert.ok(Number.isFinite(Date.parse(event.observedAt)) && event.observedAt === date(Date.parse(event.observedAt)), 'Invalid verifier decision time');
   return event;

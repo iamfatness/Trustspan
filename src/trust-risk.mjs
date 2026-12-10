@@ -7,6 +7,7 @@ import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation } from './trust
 const signatureSources = {
   'artifact-signature': { profile: 'artifact-signature', field: 'artifactSignatureAlgorithm' },
   'token-signature': { profile: 'federated-session', field: 'tokenSignatureAlgorithm' },
+  'webhook-signature': { profile: 'signed-webhook', field: 'webhookSignatureAlgorithm' },
 };
 const purposes = new Set(['key-establishment', 'certificate-signature', 'server-public-key', sshKeyExchangePurpose,
   ...Object.keys(signatureSources)]);

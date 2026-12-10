@@ -109,7 +109,8 @@ export function createSignedWebhookVerifier(config, { decisionKey, telemetryKey,
     const eventSha256 = hash({ binding, operationSha256, purpose, observedAt, disposition, reason, signal, signer: publisher?.id ?? null });
     const evidence = signDecision({ ...binding, profile: 'signed-webhook', purpose, operationSha256, eventSha256, observedAt,
       result: disposition, reason, credentialSha256: publisher?.id ?? unobservedSigner,
-      issuerSha256: publisher ? issuerSha256 : null, audienceSha256: publisher ? audienceSha256 : null }, decisionKey);
+      issuerSha256: publisher ? issuerSha256 : null, audienceSha256: publisher ? audienceSha256 : null,
+      ...(purpose === 'operation' && disposition === 'accepted' && { webhookSignatureAlgorithm: 'Ed25519' }) }, decisionKey);
     const telemetry = purpose === 'operation' && signBatch(observedAt, [{ id: eventSha256, at: observedAt, operationSha256,
       outcome: disposition === 'accepted' ? 'passed' : disposition === 'denied' ? 'failed' : 'unknown', reason: signal,
       algorithm: publisher ? 'ed25519' : null, lifetimeSeconds: null }]);
