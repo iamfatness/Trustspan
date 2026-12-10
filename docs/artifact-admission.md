@@ -32,6 +32,7 @@ Download the signed report for offline replay using the enrolled target verifica
 For each required runtime verifier, set `retiredCredentialSha256` on its workflow decision rule to the retired publisher's key fingerprint. Keep its public key in the target's retired artifact policy so the verifier can authenticate a controlled challenge. Submit a signed operation decision for the approved replacement, then call the same artifact verifier with `purpose: 'retirement'`, the same operation reference, and the approved retired artifact, manifest, and producer commit. Submit the signed control to the workflow verifier endpoint. The control uses the runtime policy and never authorizes workload execution.
 
 A verified retired manifest with matching bytes and commit can prove rejection. A manifest or bytes mismatch leaves the control unverified. If a stale policy accepts the retired publisher, the incident remains open and a new test operation is required. The fixture replays those cases and verifies that a signed acknowledgment alone leaves the incident open until the same recovery operation has a valid rejection. [Offline replay](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery)
+The installed Helm/Argo staging drill verifies the same acknowledged checkout with a missing control, a mismatched challenge, and a valid rejection. [Installed replay](candidate-package.md#verify-installed-artifact-signer-impact)
 
 ## Verify deployment or rollback
 

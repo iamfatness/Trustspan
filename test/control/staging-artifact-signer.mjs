@@ -26,6 +26,8 @@ const runtimeSource = 'checkout-artifact-runtime';
 const endpoint = new URL('https://localhost:28807/checkout');
 const stages = ['predecessor', 'successor'];
 const material = { predecessor: 'Checkout acknowledged with the predecessor artifact', successor: 'Checkout acknowledged with the successor artifact' };
+const retiredBytes = 'Checkout artifact signed by a retired fixture publisher';
+const retiredCommit = 'd'.repeat(40);
 const iso = () => new Date().toISOString();
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const signed = (document, kind, keys) => openSignedEnvelope(document, kind, keys).payload;
@@ -50,7 +52,7 @@ function prepare(directory, namespace, issuerState) {
   const manifest = { schemaVersion: 1, targetId: workflow, environment: 'staging',
     topology: 'operator-runner', profile: 'gateway-tls', policySha256: hash('Installed artifact release policy') };
   const verification = { manifest, mode: 'deploy', coordinatorKey, deploymentBinding: hash(argo),
-    artifactPolicy: { allowedKeys: stages.map(key), retiredKeys: [], verifierKey: key('admission'), deploymentKey: key('deployment') },
+    artifactPolicy: { allowedKeys: stages.map(key), retiredKeys: [key('retired')], verifierKey: key('admission'), deploymentKey: key('deployment') },
     trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: target(manifest).targetSha256,
       maxObservationAgeSeconds: 300, maxApprovalAgeSeconds: 300,
       evidenceKeys: [observationKey, applicationKey, runtimeVerifierKey, runtimeTelemetryKey], approvalKeys: [approverKey] } };
@@ -65,6 +67,7 @@ function prepare(directory, namespace, issuerState) {
     verification, coordinatorKeyPath: '/etc/trustspan/config/coordinator-signing.key', argo,
   }] }));
   for (const stage of stages) put(stage + '.bin', material[stage]);
+  put('retired.bin', retiredBytes);
 }
 
 async function capture(directory, revision, context) {
@@ -108,7 +111,7 @@ async function capture(directory, revision, context) {
   const decisionKey = read('runtime-verifier.key');
   const telemetryKey = read('runtime-telemetry.key');
   const decision = { profile: 'artifact-signature', source: 'checkout-artifact-verifier', action: 'serve-order', signer: evidenceKeyId(decisionKey),
-    issuerSha256: null, audienceSha256: null, retiredCredentialSha256: null };
+    issuerSha256: null, audienceSha256: null, retiredCredentialSha256: evidenceKeyId(verification.artifactPolicy.retiredKeys[0]) };
   const policy = hash('Installed artifact checkout workflow policy');
   const session = await api('reviewer', '/session/evidence?target=' + workflow);
   const { snapshotHash } = await api('reviewer', '/trust-workflows/' + workflow);
@@ -124,6 +127,15 @@ async function capture(directory, revision, context) {
   await api('operator', base + '/monitor', { version, policy });
   const verifyMountedArtifact = createArtifactWorkflowVerifier(scope, { ...binding, source: decision.source, action: decision.action },
     { decisionKey, telemetryKey, telemetrySource: runtimeSource });
+  const retiredFile = join(directory, 'retired.bin');
+  const retiredManifest = await signArtifactManifest(retiredFile, retiredCommit, 'retired-fixture', read('retired.key'));
+  const retirement = {};
+  async function checkRetirement(filename, operationSha256) {
+    const control = await verifyMountedArtifact({ filename, manifest: retiredManifest, commit: retiredCommit,
+      operationSha256, purpose: 'retirement' });
+    assert.equal(control.authorized, false);
+    await api('operator', base + '/verifier', control.evidence);
+  }
 
   function measure(phase, stage, deployment) {
     const order = hash(nonce());
@@ -185,6 +197,12 @@ async function capture(directory, revision, context) {
       assert.equal(count, 1, 'The application ledger must record the exact order once');
       await api('operator', base + '/outcome', signWorkflowOutcome({ ...binding, ...ledger, operationSha256,
         eventSha256: hash({ operationSha256, artifactSha256: digest(material[stage]), count }), observedAt: iso(), result: 'passed' }, applicationKey));
+      if (stage === 'successor') {
+        retirement.missing = await getHealth();
+        await checkRetirement(snapshot, operationSha256);
+        retirement.mismatched = await getHealth();
+      }
+      await checkRetirement(retiredFile, operationSha256);
       return { pending, recovered: await getHealth() };
     } finally {
       port.kill();
@@ -247,13 +265,15 @@ async function capture(directory, revision, context) {
     process.stderr.write('Verified mounted bytes and checkout acknowledgment for the ' + stage + ' release\n');
   }
   reports.former = await lookup(fingerprints[0]);
-  return { verification, session, releases, receipts, reports, health };
+  return { verification, session, releases, receipts, reports, health, retirement };
 }
 
-function verify(packet, revision, requireRuntime = false) {
-  requireShape(packet, ['verification', 'session', 'releases', 'receipts', 'reports', 'health']);
+function verify(packet, revision, requirement) {
+  const hasRetirement = Object.hasOwn(packet, 'retirement');
+  requireShape(packet, ['verification', 'session', 'releases', 'receipts', 'reports', 'health', ...(hasRetirement ? ['retirement'] : [])]);
+  if (requirement === '--require-runtime-retirement') assert.ok(hasRetirement, 'Missing owned-staging runtime retirement checkpoints');
   const hasRuntime = Object.hasOwn(packet.reports, 'beforeRuntime');
-  if (requireRuntime) assert.ok(hasRuntime, 'Missing owned-staging runtime artifact signer reports');
+  if (requirement || hasRetirement) assert.ok(hasRuntime, 'Missing owned-staging runtime artifact signer reports');
   requireShape(packet.reports, ['before', 'awaitingBytes', 'predecessor', 'successor', 'former',
     ...(hasRuntime ? ['beforeRuntime', 'runtimePending'] : [])]);
   for (const value of [packet.releases, packet.receipts, packet.health]) requireShape(value, stages);
@@ -324,6 +344,35 @@ function verify(packet, revision, requireRuntime = false) {
       assert.deepEqual(decision(unacknowledged).evidence, decision(passed).evidence);
     }
   }
+  if (hasRetirement) {
+    requireShape(packet.retirement, ['missing', 'mismatched']);
+    assert.equal(scope.artifactPolicy.retired.length, 1);
+    const retired = evidenceKeyId(scope.artifactPolicy.retired[0]);
+    const path = proofs.successor.result.artifact.workflow.path;
+    const [qualified] = pathChecks(states.successor.paths[0]);
+    const controlStatuses = ['missing', 'unverified', 'rejected'];
+    const snapshots = [readHealth(packet.retirement.missing), readHealth(packet.retirement.mismatched), states.successor];
+    assert.ok(snapshots[0].at < snapshots[1].at && snapshots[1].at < snapshots[2].at);
+    for (const [index, snapshot] of snapshots.entries()) {
+      assert.equal(snapshot.requiredDecisions[path].retiredCredentialSha256, retired);
+      assert.deepEqual([snapshot.policy, snapshot.since, snapshot.version, snapshot.paths[0].path.id],
+        [states.successor.policy, states.successor.since, states.successor.version, path]);
+      assert.equal(snapshot.status, index === 2 ? 'healthy' : 'unverified');
+      const [check] = pathChecks(snapshot.paths[0]);
+      assert.deepEqual([check.operationSha256, check.evidence, check.outcome, check.decisions[0]],
+        [qualified.operationSha256, qualified.evidence, qualified.outcome, qualified.decisions[0]]);
+      const control = check.decisions.find(item => item.purpose === 'retirement');
+      assert.equal(control.status, controlStatuses[index]);
+      if (index === 0) assert.equal(control.evidence, null);
+      else {
+        const acceptedRelease = proofs.successor.result.deployedArtifact.sha256;
+        assert.deepEqual([control.decision.credentialSha256, control.decision.operationSha256, control.decision.reason, control.decision.artifactSha256],
+          [retired, qualified.operationSha256, index === 1 ? 'challenge-inconclusive' : 'retired-credential',
+            index === 1 ? acceptedRelease : digest(retiredBytes)]);
+        assert.ok(control.receivedAt && control.receivedAt <= snapshot.at);
+      }
+    }
+  }
   assert.equal(proofs.predecessor.receipt.appUidSha256, proofs.successor.receipt.appUidSha256);
   assert.notEqual(proofs.predecessor.receipt.podUidSha256, proofs.successor.receipt.podUidSha256);
   assert.notEqual(proofs.predecessor.result.artifact.candidate.signer, proofs.successor.result.artifact.candidate.signer);
@@ -389,7 +438,7 @@ function verify(packet, revision, requireRuntime = false) {
   }
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow, argoDeploymentsVerified: 2,
     mountedBytesVerified: true, heldWithoutByteObservation: true, sameOrderRecoveryVerified: true, supersededSignerExcluded: true,
-    ...(hasRuntime && { runtimeSignerLookupVerified: true }) };
+    ...(hasRuntime && { runtimeSignerLookupVerified: true }), ...(hasRetirement && { runtimeRetirementVerified: true }) };
 }
 
 const [mode, file, revision, context] = process.argv.slice(2);
@@ -399,7 +448,7 @@ if (mode === 'prepare') {
 } else {
   assert.match(revision, gitCommit);
   const packet = mode === 'capture' ? await capture(file, revision, context) : json(file);
-  assert.ok(mode === 'capture' ? context : !context || context === '--require-runtime-signer-lookup');
-  const result = verify(packet, revision, mode === 'capture' || context === '--require-runtime-signer-lookup');
+  assert.ok(mode === 'capture' ? context : !context || ['--require-runtime-signer-lookup', '--require-runtime-retirement'].includes(context));
+  const result = verify(packet, revision, mode === 'capture' ? '--require-runtime-retirement' : context);
   console.log(JSON.stringify(mode === 'capture' ? packet : result));
 }
