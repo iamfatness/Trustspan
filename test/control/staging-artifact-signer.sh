@@ -10,7 +10,7 @@ evidence="$6"
 dir="$state/artifact-signer"
 mkdir -p "$dir"
 kube=(kubectl --context "$context" --namespace "$ns")
-node test/control/staging-artifact-signer.mjs prepare "$dir" "$ns"
+node test/control/staging-artifact-signer.mjs prepare "$dir" "$ns" "$state"
 repo_url="$(jq -r '.targets[0].argo.repoURL' "$dir/config.json")"
 application=artifact-checkout
 source test/control/argo-fixture.sh

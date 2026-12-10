@@ -139,7 +139,7 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
     deploymentBinding: null } }] };
 write('baseline-config.json', JSON.stringify(config));
 write('config.json', JSON.stringify({ ...config, oidc: { ...config.oidc, jwksCacheSeconds: 5 } }));
-const extraSubjects = [];
+const extraSubjects = process.env.TRUSTSPAN_ARTIFACT_SIGNER_STAGING ? ['fixture-artifact-approver'] : [];
 if (process.env.TRUSTSPAN_IMPACT_SCOPE_EVIDENCE) {
   const peer = key();
   const peerManifest = { ...manifest, targetId: 'fixture-peer' };

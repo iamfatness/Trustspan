@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -29,7 +29,7 @@ const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const signed = (document, kind, keys) => openSignedEnvelope(document, kind, keys).payload;
 const query = artifactSignerSha256 => ({ scope: 'target', direction: 'consumers', action: 'revoke', artifactSignerSha256 });
 
-function prepare(directory, namespace) {
+function prepare(directory, namespace, issuerState) {
   const put = (file, content) => writeFileSync(join(directory, file), content, { mode: 0o600 });
   const key = name => {
     const pair = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
@@ -49,13 +49,14 @@ function prepare(directory, namespace) {
     artifactPolicy: { allowedKeys: stages.map(key), retiredKeys: [], verifierKey: key('admission'), deploymentKey: key('deployment') },
     trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: target(manifest).targetSha256,
       maxObservationAgeSeconds: 300, maxApprovalAgeSeconds: 300, evidenceKeys: [observationKey, applicationKey], approvalKeys: [approverKey] } };
+  const { oidc } = json(join(issuerState, 'config.json'));
   const principals = ['operator', 'approver', 'reviewer'].map(role => {
-    const token = randomBytes(32).toString('hex');
-    put(role + '.token', token);
-    return { id: role, role, tokenSha256: digest(token), targets: [workflow], approvalKeyId: role === 'approver' ? evidenceKeyId(approverKey) : null };
+    const subject = role === 'approver' ? 'fixture-artifact-approver' : 'fixture-' + role;
+    put(role + '.token', readFileSync(join(issuerState, subject + '.token')));
+    return { id: role, subject, role, targets: [workflow], approvalKeyId: role === 'approver' ? evidenceKeyId(approverKey) : null };
   });
   put('verification.json', JSON.stringify(verification));
-  put('config.json', JSON.stringify({ schemaVersion: 1, principals, targets: [{
+  put('config.json', JSON.stringify({ schemaVersion: 1, principals, oidc, targets: [{
     verification, coordinatorKeyPath: '/etc/trustspan/config/coordinator-signing.key', argo,
   }] }));
   for (const stage of stages) put(stage + '.bin', material[stage]);
@@ -319,7 +320,7 @@ function verify(packet, revision) {
 const [mode, file, revision, context] = process.argv.slice(2);
 assert.ok(file && ['prepare', 'capture', 'verify'].includes(mode));
 if (mode === 'prepare') {
-  prepare(file, revision);
+  prepare(file, revision, context);
 } else {
   assert.match(revision, gitCommit);
   const packet = mode === 'capture' ? await capture(file, revision, context) : json(file);
