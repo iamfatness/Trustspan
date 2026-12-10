@@ -813,8 +813,7 @@ export class TrustOperations {
   updateIncident(target, workflow, now) {
     if (!workflow.policy) return;
     const scope = this.scope(target).selected.targetSha256;
-    const health = this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince, 'live',
-      { retainTransportConfirmation: true });
+    const health = this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
     const prior = parsed(this.db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?').get(scope, workflow.id));
     const pairs = health.paths.flatMap(path => pathChecks(path).map(check => ({ ...check, path: path.path, owner: path.owner })));
     const findings = pairs.filter(check => check.confirmedFailure ||
@@ -848,13 +847,15 @@ export class TrustOperations {
       incident.noticeSequence = this.#nextIncidentNotice(scope, workflow.id, incident.id);
       if (incident.open && assignee) incident.noticeRecipients = [assignee.id];
     }
+    const checkpoint = this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince, 'live',
+      { retainTransportConfirmation: incident.open, retainCoverageBasis: true });
     this.db.prepare('INSERT INTO trust_incidents VALUES (?,?,?) ON CONFLICT(scope,workflow) DO UPDATE SET document=excluded.document')
       .run(scope, workflow.id, JSON.stringify(assignee ? { ...incident, assignee } : incident));
     this.db.prepare('INSERT INTO trust_incident_events VALUES (?,?,?)').run(scope, workflow.id, JSON.stringify(incident));
     this.db.prepare('INSERT OR IGNORE INTO trust_incident_checks VALUES (?,?,?)').run(scope, hash(incident), JSON.stringify({
       version: workflow.version, policy: workflow.policy, since: workflow.monitoringSince, maxAgeSeconds: workflow.maxAgeSeconds,
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
-      successCriterion: workflow.successCriterion, ...health,
+      successCriterion: workflow.successCriterion, ...checkpoint, incidentCoverageBasis: true,
       ...(incident.open && { transportFailureConfirmation: true }),
     }));
     if (sameFindings) return;

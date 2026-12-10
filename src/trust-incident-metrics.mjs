@@ -85,6 +85,17 @@ export function verifyIncidentMetrics(document, scope, now = Date.now(), { asOf,
   const mitigation = responseAction('mitigation');
   const observedBasis = cutoff ? (matchingFinding(cutoff).status === 'unverified' ?
     'coverage-gap-deadline' : 'opening-failure-cutoff') : null;
+  const openingCoverage = measureWorkflowCoverage(openingSnapshot, opening.at);
+  let openingCoverageDeadlines;
+  if (openingSnapshot?.incidentCoverageBasis && verified.openingCutoffVerified) {
+    openingCoverageDeadlines = (opening.affected ?? []).filter(item => matchingFinding(item)?.status === 'unverified').map(item => {
+      const observer = item.vantage ?? null;
+      const pair = openingCoverage.pairs.find(candidate => candidate.path === item.path && candidate.observer === observer);
+      const sources = pair.receipts.filter(receipt => receipt.coverageDeadline === item.since || receipt.expiresAt === item.since)
+        .map(({ kind, purpose }) => ({ kind, ...(purpose && { purpose }) }));
+      return { path: item.path, observer, deadline: item.since, sources };
+    });
+  }
   let measurements;
   if (asOf !== undefined) {
     const cutoffMs = Date.parse(asOf);
@@ -132,7 +143,8 @@ export function verifyIncidentMetrics(document, scope, now = Date.now(), { asOf,
     openedAt: opening.at, routingConfirmedAt: opened.confirmedAt, verifiedRecoveryAt: recoveredAt,
     detectionMs: elapsed(cutoff?.since, opening.at), routingMs: elapsed(opening.at, opened.confirmedAt),
     recoveryMs: elapsed(cutoff?.since, recoveredAt),
-    openingCoverage: measureWorkflowCoverage(openingSnapshot, opening.at),
+    openingCoverage,
+    ...(openingCoverageDeadlines?.length && { openingCoverageDeadlines }),
     recoveryCoverage: recoveredAt ? measureWorkflowCoverage(payload.checks.at(-1), recoveredAt) : null,
     ...(measurements && { measurements }),
   };

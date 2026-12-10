@@ -143,6 +143,33 @@ assert.equal(metrics.observedBasis, 'coverage-gap-deadline');
 assert.equal(metrics.recoveryMs, 16);
 assert.equal(metrics.recoveryCoverage.coveredPairs, 1);
 assert.equal(metrics.openingCoverage.pairs[0].receipts[1].coverageDeadline, time(60009));
+assert.deepEqual(metrics.openingCoverageDeadlines, [{ path: path.id, observer: null, deadline: time(60009),
+  sources: [{ kind: 'application-outcome' }] }]);
+const { payload: gapIncident } = openSignedEnvelope(recovered, 'trust-incident', [coordinator.publicKey]);
+const verifyAlteredGap = change => {
+  const changed = structuredClone(gapIncident);
+  change(changed);
+  return verifyIncidentMetrics(seal(changed, coordinator.privateKey), scope, now + 60025);
+};
+assert.throws(() => verifyAlteredGap(packet => {
+  packet.checks[0].paths[0].outcome.coverageExpiresAt = time(60010);
+  for (const event of packet.events) event.affected[0].since = time(60010);
+}), /Application coverage deadline differs from its signed basis/);
+assert.throws(() => verifyAlteredGap(packet => {
+  packet.checks[0].paths[0].expiresAt = time(60008);
+  for (const event of packet.events) event.affected[0].since = time(60008);
+}), /Probe freshness deadline differs from the workflow policy/);
+assert.throws(() => verifyAlteredGap(packet => { delete packet.checks[0].applicationCoverageBasis; }),
+  /Incident coverage basis requires its enrolled receipt proofs/);
+const archivedGap = verifyAlteredGap(packet => {
+  for (const checkpoint of packet.checks) {
+    delete checkpoint.incidentCoverageBasis;
+    delete checkpoint.applicationCoverageBasis;
+    delete checkpoint.paths[0].outcome.coverageBasis;
+  }
+});
+assert.equal(archivedGap.openingCutoffVerified, true);
+assert.equal(archivedGap.openingCoverageDeadlines, undefined);
 const { payload: changedTimeline } = openSignedEnvelope(recovered, 'trust-incident', [coordinator.publicKey]);
 for (const event of changedTimeline.events) event.affected[0].since = time(60008);
 assert.throws(() => verifyIncidentMetrics(seal(changedTimeline, coordinator.privateKey), scope, now + 60025), /Incident failure cutoffs differ/);
