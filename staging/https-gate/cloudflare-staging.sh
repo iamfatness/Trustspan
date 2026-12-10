@@ -15,7 +15,7 @@ stop_tunnel() {
 cleanup() {
   stop_tunnel
   if [[ -n "$origin_pid" ]]; then kill "$origin_pid" 2>/dev/null || true; fi
-  rm -f "$scratch/origin.key" "$scratch/origin.pem" "$scratch/cloudflared.log" "$scratch/readiness.log" "$scratch/https-gate"
+  rm -f "$scratch/origin.key" "$scratch/origin.pem" "$scratch/cloudflared.log" "$scratch/readiness.log" "$scratch/dns.log" "$scratch/https-gate"
   rmdir "$scratch"
 }
 trap cleanup EXIT
@@ -40,13 +40,32 @@ start_tunnel() {
   tunnel_pid=$!
 }
 
+tunnel_dns_ready() {
+  local answer
+  if ! answer="$(curl --fail --silent --show-error --max-time 3 --get \
+    --header 'accept: application/dns-json' --data-urlencode "name=${endpoint#https://}" --data-urlencode 'type=A' \
+    'https://cloudflare-dns.com/dns-query' 2>"$scratch/dns.log")" ||
+    ! jq -e '.Status | type == "number"' <<< "$answer" >/dev/null 2>&1; then
+    dns_readiness=resolver-unavailable
+    return 0
+  fi
+  if jq -e '.Status == 0 and any(.Answer[]?; .type == 1)' <<< "$answer" > /dev/null; then
+    dns_readiness=published
+    return 0
+  fi
+  dns_readiness=pending
+  return 1
+}
+
 wait_for_tunnel() {
-  local deadline=$((SECONDS + 50))
+  local deadline=$((SECONDS + 90))
   endpoint=
   readiness_status=
+  dns_readiness=not-checked
   while (( SECONDS < deadline )) && kill -0 "$tunnel_pid" 2>/dev/null; do
     endpoint="$(grep -Eom1 'https://[a-z0-9-]+\.trycloudflare\.com' "$scratch/cloudflared.log" || true)"
-    if [[ -n "$endpoint" ]] &&
+    # An early negative lookup can keep the runner resolver from seeing the new hostname.
+    if [[ -n "$endpoint" ]] && { [[ "$dns_readiness" == published ]] || tunnel_dns_ready; } &&
       readiness_status="$(curl --max-time 3 --silent --show-error --output /dev/null --write-out '%{http_code}' \
         "$endpoint/__trustspan/tls" 2>"$scratch/readiness.log")" &&
       [[ "$readiness_status" == 400 ]]; then
@@ -61,18 +80,21 @@ record_readiness_failure() {
   local attempt="$1" retry_delay="$2" assigned=false
   if [[ -n "$endpoint" ]]; then assigned=true; fi
   jq -n --argjson attempt "$attempt" --argjson assigned "$assigned" --argjson retryDelay "$retry_delay" \
-    --arg provisioning "$provisioning_status" --arg readiness "$readiness_status" '
+    --arg dns "$dns_readiness" --arg provisioning "$provisioning_status" --arg readiness "$readiness_status" '
     def http_status: if . == "" or . == "000" then null else tonumber end;
     {attempt: $attempt, hostnameAssigned: $assigned, provisioningHttpStatus: ($provisioning | http_status),
-      readinessHttpStatus: ($readiness | http_status), retryDelaySeconds: $retryDelay}
+      dnsReadiness: $dns, readinessHttpStatus: ($readiness | http_status), retryDelaySeconds: $retryDelay}
   ' > "$output_dir/tunnel-attempt-$attempt.json"
-  printf 'Quick Tunnel attempt %s did not reach the staging origin (last HTTP status: %s).\n' \
-    "$attempt" "${readiness_status:-none}" >&2
+  printf 'Quick Tunnel attempt %s did not reach the staging origin (DNS: %s, last HTTP status: %s).\n' \
+    "$attempt" "$dns_readiness" "${readiness_status:-none}" >&2
   cat "$scratch/cloudflared.log" >&2
   if [[ -s "$scratch/readiness.log" ]]; then
     cat "$scratch/readiness.log" >&2
   fi
-  if [[ -n "$endpoint" ]]; then
+  if [[ -s "$scratch/dns.log" ]]; then
+    cat "$scratch/dns.log" >&2
+  fi
+  if [[ -n "$endpoint" && "$dns_readiness" != pending ]]; then
     "$scratch/https-gate" check -url "$endpoint/__trustspan/tls" -route tunnel \
       -origin-name "$origin_name" -origin-cert "$scratch/origin.pem" \
       -output "$output_dir/readiness-$attempt.json" -summary "$output_dir/readiness-$attempt.md" || true
@@ -82,6 +104,7 @@ record_readiness_failure() {
 ready=false
 for attempt in 1 2 3; do
   : > "$scratch/readiness.log"
+  : > "$scratch/dns.log"
   start_tunnel
   if wait_for_tunnel; then
     ready=true

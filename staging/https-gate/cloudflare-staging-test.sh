@@ -46,3 +46,65 @@ jq -r -s '.[0:2][] | .retryDelaySeconds' "$work/429"/tunnel-attempt-*.json | dif
 exercise 403 2
 test ! -e "$work/delays-403"
 echo 'Quick Tunnel provisioning retries and exhaustion diagnostics verified with fixture responses.'
+
+cat > "$work/bin/dns-cloudflared" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' 'https://fixture-dns-readiness.trycloudflare.com'
+exec "$TRUSTSPAN_TEST_SLEEP" 30
+EOF
+cat > "$work/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+case "${@: -1}" in
+  https://cloudflare-dns.com/dns-query)
+    [[ " $* " == *'name=fixture-dns-readiness.trycloudflare.com'* ]]
+    if [[ -s "$TRUSTSPAN_TEST_DNS_LOG" ]]; then
+      printf '%s\n' published >> "$TRUSTSPAN_TEST_DNS_LOG"
+      printf '%s\n' '{"Status":0,"Answer":[{"type":1,"data":"192.0.2.10"}]}'
+    else
+      printf '%s\n' pending >> "$TRUSTSPAN_TEST_DNS_LOG"
+      printf '%s\n' '{"Status":3}'
+    fi
+    ;;
+  https://fixture-dns-readiness.trycloudflare.com/__trustspan/tls)
+    printf '%s\n' https >> "$TRUSTSPAN_TEST_DNS_LOG"
+    printf '%s' 400
+    ;;
+  *) exit 1 ;;
+esac
+EOF
+cat > "$work/bin/go" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == build && "$2" == -o ]]
+cp "$TRUSTSPAN_TEST_GATE" "$3"
+EOF
+cat > "$work/https-gate" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == origin ]]; then exec "$TRUSTSPAN_TEST_SLEEP" 30; fi
+shift
+while (( $# )); do
+  case "$1" in
+    -client) client="$2" ;;
+    -policy) policy="$2" ;;
+    -output) output="$2" ;;
+  esac
+  shift 2
+done
+group=X25519
+if [[ "$client" == hybrid ]]; then group=X25519MLKEM768; fi
+if [[ "$policy" == strict ]]; then
+  printf '%s\n' '{"verdict":"fail","clientToEdge":{"verdict":"fail"}}' > "$output"
+  exit 1
+fi
+jq -n --arg group "$group" '{httpOutcome:"delivered",clientToEdge:{keyExchangeGroup:$group},
+  originTLS:{verdict:"pass"},cdnTunnelTransit:{verdict:"unknown"}}' > "$output"
+exit 2
+EOF
+chmod 0755 "$work/bin/dns-cloudflared" "$work/bin/curl" "$work/bin/go" "$work/https-gate"
+PATH="$work/bin:$PATH" TRUSTSPAN_CLOUDFLARED="$work/bin/dns-cloudflared" \
+  TRUSTSPAN_TEST_GATE="$work/https-gate" TRUSTSPAN_TEST_DNS_LOG="$work/dns-checks" \
+  bash cloudflare-staging.sh "$work/dns" > "$work/dns.log" 2>&1 || { cat "$work/dns.log" >&2; exit 1; }
+printf '%s\n' pending published https | diff - "$work/dns-checks"
+echo 'Quick Tunnel HTTPS readiness waits for the published DNS record.'
