@@ -126,6 +126,7 @@ let paymentsSupport = 'payments operations';
 let ambiguousPaymentsCi = false;
 let partnerCiOwnerOverride;
 let rejectPaymentsNotice = false;
+let pendingPartnerRecoveryResponse;
 const receipts = [];
 const routedReceipts = [];
 const teamsReceipts = [];
@@ -303,6 +304,7 @@ try {
         const event = JSON.parse(await body(req));
         routedReceipts.push({ route, event });
         if (['partner-on-call', 'order-operations'].includes(route) && isIncidentReceiptNotice(event.kind)) {
+          if (route === 'partner-on-call' && event.kind === 'trust-incident-recovered') await pendingPartnerRecoveryResponse;
           const context = JSON.parse(Buffer.from(req.headers['x-trustspan-receipt-context'], 'base64url').toString());
           const { incidentUrl, ...notice } = event;
           assert.deepEqual(context, { schemaVersion: 1, kind: 'trust-webhook-acceptance', targetSha256: selected.targetSha256,
@@ -2137,8 +2139,24 @@ try {
   assert.equal(pendingRuntimeOperation.outcomeResult, 'missing');
   assert.equal(pendingRuntimeOperation.outcomeReceiptSha256, null);
   acknowledgeOrders = true;
-  await acknowledge(15);
-  await partnerNotice('trust-incident-recovered');
+  const { promise: pauseRecoveryResponse, resolve: resumeRecoveryResponse } = Promise.withResolvers();
+  pendingPartnerRecoveryResponse = pauseRecoveryResponse;
+  let awaitingRecoveryNotice;
+  try {
+    await acknowledge(15);
+    await partnerNotice('trust-incident-recovered');
+    awaitingRecoveryNotice = await until('signed recovery before destination confirmation', async () => {
+      const report = await partnerApi('incident-export?id=' + incidentIdForPartner);
+      const { payload } = openSignedEnvelope(report, 'trust-incident', [verifying.coordinator]);
+      const notice = payload.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered');
+      return !notice?.confirmedAt && notice?.routeStates?.some(route => route.name === 'partner-on-call' &&
+        route.status === 'sending') ? report : null;
+    });
+    assert.equal(verifyTrustExport(awaitingRecoveryNotice, 'trust-incident', verifying).recoveryVerified, true);
+  } finally {
+    pendingPartnerRecoveryResponse = undefined;
+    resumeRecoveryResponse();
+  }
   const partnerRecovery = await until('partner incident delivery receipt', async () => {
     const report = await partnerApi('incident-export?id=' + incidentIdForPartner);
     const { payload } = openSignedEnvelope(report, 'trust-incident', [verifying.coordinator]);
@@ -2155,7 +2173,6 @@ try {
     delete queued.routeStates;
     return seal(payload, coordinator.privateKey);
   }
-  const awaitingRecoveryNotice = withoutDeliveryAcceptance(partnerRecovery, 'trust-incident-recovered');
   await assert.rejects(capturePilot('complete', { origin: base, token: reviewerAccess, enrollment: pilotEnrollment, authorization,
     preflights: pilotPreflights }, verifying, { prior: pendingCapture, fetcher: async url => {
     assert.equal(url.pathname, runtimePath + '/incident-export', 'Wait for delivery before collecting recovery evidence');
