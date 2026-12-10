@@ -69,6 +69,25 @@ export function importCbomDeclarations(imports, paths) {
   return validateCbomDeclarations(declarations.sort((left, right) => compare(importKey(left), importKey(right))), paths);
 }
 
+export function reviewCbomImports(review, prior, paths) {
+  requireShape(review, ['revision', 'keep', 'add']);
+  assert.equal(review.revision, prior?.version ?? null, 'Workflow changed; reload before reviewing CycloneDX imports');
+  assert.ok(Array.isArray(review.keep) && review.keep.length <= maxImports, 'Keep up to eight existing CycloneDX imports');
+  const existing = new Map((prior?.cbomDeclarations ?? []).map(entry => [importKey(entry), entry]));
+  const kept = new Map();
+  for (const reference of review.keep) {
+    requireShape(reference, ['path', 'bomSha256']);
+    assert.match(reference.path, sha256);
+    assert.match(reference.bomSha256, sha256);
+    const key = importKey(reference);
+    const declaration = existing.get(key);
+    assert.ok(declaration && paths.has(reference.path) && !kept.has(key), 'Keep only distinct CycloneDX imports on retained paths');
+    kept.set(key, declaration);
+  }
+  for (const entry of importCbomDeclarations(review.add, paths)) kept.set(importKey(entry), entry);
+  return validateCbomDeclarations([...kept.values()].sort((left, right) => compare(importKey(left), importKey(right))), paths);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [mode, filename, ...extra] = process.argv.slice(2);
