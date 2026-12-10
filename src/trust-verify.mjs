@@ -164,6 +164,7 @@ function verifyCoverageBasis(record, current, currentProbe, scope, expected, { p
   const subject = isDecision ? 'Verifier' : 'Application';
   const kind = isDecision ? 'decision' : 'outcome';
   const { coverageBasis: basis } = record;
+  if (!current) assert.equal(record.expiresAt, null, 'A missing ' + kind + ' cannot have a receipt expiry');
   let observedAt = expected.since;
   if (current && current.result !== 'unverified') {
     assert.equal(basis, undefined, 'A terminal ' + kind + ' supplies its own deadline basis');

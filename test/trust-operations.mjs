@@ -413,6 +413,11 @@ located.tick(target, now + 60014);
 const stale = healthAt(60014).health.paths.find(item => item.path.id === payment.id).locations[1];
 assert.equal(stale.status, 'unverified');
 assert.equal(stale.expiresAt, time(60014));
+const staleIncident = located.exportIncident(target, 'checkout', healthAt(60014).incident.id, now + 60014);
+assert.deepEqual(verifyIncidentMetrics(staleIncident, locationScope, now + 60014).openingCoverageDeadlines,
+  [{ path: payment.id, observer: 'west-client', deadline: time(60014), sources: [{
+    kind: 'probe', basis: 'signed-probe', at: time(14), receivedAt: time(18), evidenceSha256: hash(stale.evidence),
+  }] }]);
 const staleCoverage = coverageAt(60014);
 assert.equal(staleCoverage.coveredPairs, requiredPairs - 1);
 assert.equal(staleCoverage.unknownPairs, 0);

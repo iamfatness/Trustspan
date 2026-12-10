@@ -7,6 +7,7 @@ import { verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
 import { assignedTeamAcceptance } from './trust-incident-assignment.mjs';
 import { incidentStateNotice } from './trust-incident-notices.mjs';
+import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
 
@@ -67,6 +68,33 @@ function handoffAtCutoff({ actor, at, group, fromGroups, notification }, asOf, e
   };
 }
 
+function deadlineSources(check, deadline, checkpoint) {
+  const sources = [];
+  const start = { basis: 'monitoring-start', at: checkpoint.since };
+  if (check.expiresAt === deadline) {
+    sources.push({ kind: 'probe', ...(check.evidence ? {
+      basis: 'signed-probe', at: check.observedAt, receivedAt: check.probeReceivedAt,
+      evidenceSha256: hash(check.evidence),
+    } : start) });
+  }
+  for (const record of [check.outcome, ...(check.decisions ?? [])].filter(Boolean)) {
+    const decision = record.purpose !== undefined;
+    const kind = decision ? { kind: 'verifier-decision', purpose: record.purpose } : { kind: 'application-outcome' };
+    if (record.expiresAt === deadline) {
+      sources.push({ ...kind, basis: 'signed-current-operation', at: record.observedAt, receivedAt: record.receivedAt,
+        evidenceSha256: hash(record.evidence), probeEvidenceSha256: hash(check.evidence) });
+    }
+    if (record.coverageExpiresAt !== deadline || record.coverageBasis === undefined) continue;
+    const prior = record.coverageBasis;
+    const type = decision ? 'decision' : 'outcome';
+    sources.push({ ...kind, ...(prior ? {
+      basis: 'signed-prior-operation', at: new Date(Date.parse(deadline) - checkpoint.maxAgeSeconds * 1000).toISOString(),
+      receivedAt: prior[type + 'ReceivedAt'], evidenceSha256: hash(prior[type]), probeEvidenceSha256: hash(prior.probe),
+    } : start) });
+  }
+  return sources;
+}
+
 export function verifyIncidentMetrics(document, scope, now = Date.now(), { asOf, includeResponseHandoffs = true } = {}) {
   const verified = verifyTrustExport(document, 'trust-incident', scope, new Map(), now);
   const { payload } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
@@ -90,10 +118,9 @@ export function verifyIncidentMetrics(document, scope, now = Date.now(), { asOf,
   if (openingSnapshot?.incidentCoverageBasis && verified.openingCutoffVerified) {
     openingCoverageDeadlines = (opening.affected ?? []).filter(item => matchingFinding(item)?.status === 'unverified').map(item => {
       const observer = item.vantage ?? null;
-      const pair = openingCoverage.pairs.find(candidate => candidate.path === item.path && candidate.observer === observer);
-      const sources = pair.receipts.filter(receipt => receipt.coverageDeadline === item.since || receipt.expiresAt === item.since)
-        .map(({ kind, purpose }) => ({ kind, ...(purpose && { purpose }) }));
-      return { path: item.path, observer, deadline: item.since, sources };
+      const path = openingSnapshot.paths.find(candidate => candidate.path.id === item.path);
+      const check = pathChecks(path).find(candidate => (candidate.vantage ?? null) === observer);
+      return { path: item.path, observer, deadline: item.since, sources: deadlineSources(check, item.since, openingSnapshot) };
     });
   }
   let measurements;

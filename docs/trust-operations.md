@@ -1539,7 +1539,7 @@ Use **Download signed incident** and verify it with the target's enrollment. The
 
 ### Measure a verified incident offline
 
-Current incident checkpoints retain the signed receipts behind coverage-gap deadlines. Offline review lists `openingCoverageDeadlines` by path and observer, including each probe, application outcome, or verifier purpose that set the cutoff. The verifier checks the original operation and its receipts before using the deadline to calculate detection time. Earlier incident exports retain the coverage evidence recorded in their original checkpoints.
+Current incident checkpoints retain the signed receipts behind coverage-gap deadlines. Offline review lists `openingCoverageDeadlines` by path and observer, including each probe, application outcome, or verifier purpose that set the cutoff. The verifier checks the original operation and its receipts before using the deadline to calculate detection time. Each source identifies its timing basis. Signed sources report the observation time, the recorded coordinator receipt time, and the SHA-256 hash of the evidence. Application and verifier sources include the matching probe hash. A `monitoring-start` source identifies an elapsed coverage period with no applicable receipt. Earlier incident exports retain the coverage evidence recorded in their original checkpoints.
 
 Download the signed incident and use the target's verification file to calculate pilot measurements locally.
 

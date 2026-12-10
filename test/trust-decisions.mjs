@@ -344,10 +344,13 @@ assert.equal(outageDecision.coverageDeadline, time(181017));
 const outageIncident = trust.exportIncident(target, workflow.id, health(181020).incident.id, now + 181020);
 const outageMetrics = verifyIncidentMetrics(outageIncident, scope, now + 181020, { asOf: time(181020) });
 assert.equal(outageMetrics.observedAt, time(181017));
-assert.deepEqual(outageMetrics.openingCoverageDeadlines, [{ path: path.id, observer: null, deadline: time(181017),
-  sources: [{ kind: 'verifier-decision', purpose: 'operation' }] }]);
 const { payload: alteredOutage } = openSignedEnvelope(outageIncident, 'trust-incident', [coordinator.publicKey]);
 const [operationBasis, retirementBasis] = alteredOutage.checks[0].paths[0].decisions;
+const priorOperation = operationBasis.coverageBasis;
+assert.deepEqual(outageMetrics.openingCoverageDeadlines, [{ path: path.id, observer: null, deadline: time(181017),
+  sources: [{ kind: 'verifier-decision', purpose: 'operation', basis: 'signed-prior-operation', at: time(121017),
+    receivedAt: priorOperation.decisionReceivedAt, evidenceSha256: hash(priorOperation.decision),
+    probeEvidenceSha256: hash(priorOperation.probe) }] }]);
 operationBasis.coverageBasis = retirementBasis.coverageBasis;
 assert.throws(() => verifyIncidentMetrics(seal(alteredOutage, coordinator.privateKey), scope, now + 181020),
   /Verifier deadline basis differs from the required decision purpose/);
