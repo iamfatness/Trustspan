@@ -437,6 +437,12 @@ The `staging-ssh-algorithm.json` packet covers a Helm-installed coordinator in *
 node test/control/staging-ssh-algorithm.mjs verify /path/to/staging-ssh-algorithm.json "$(cat /path/to/SOURCE_COMMIT)"
 ```
 
+The `staging-impact-scope.json` packet covers a **Trustspan-owned staging** Helm install with two populated targets. Both use the same checkout workflow ID and path ID, and each HTTPS listener presents a different certificate and key. Each scoped reviewer can find their own certificate and key. A fingerprint from the other target and a fingerprint absent from both targets each return zero matches in the reviewer's scope. Requests to the other target and an unknown target return the same denial. Signed sessions, workflow health, and impact reports verify against their enrolled target. An enrolled observer signs the recorded HTTP denials for independent replay. [TO-10 and TO-13](trust-observability-spec.md#functional-requirements)
+
+```bash
+node test/control/staging-impact-scope.mjs verify /path/to/staging-impact-scope.json "$(cat /path/to/SOURCE_COMMIT)"
+```
+
 The [support matrix](trust-observability-support.md) records the remaining customer qualification. See the [Phase 3 checkpoint](agenda.md#phase-checkpoints) for its pilot scope.
 
 ## Verify emergency rotation and supply-chain recovery
