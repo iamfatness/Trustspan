@@ -931,7 +931,7 @@ export function verifyPilotReview(plan, {
   baseline, baselineGraph, pending, pendingIncident, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights,
   cbomEvidence, cbomImports, consumerImpact, incidentWindow, baselineIncidentWindow, baselineRouting, baselineWebhookRuntime,
   pendingWebhookRuntime, recoveredWebhookRuntime,
-}, scope, now = Date.now()) {
+}, scope, now = Date.now(), { requireRecoveryCertificateContinuity: reviewerRequiresRecoveryCertificate = false } = {}) {
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
   if (!approval) validateEnrollment(enrollment, scope);
@@ -942,7 +942,7 @@ export function verifyPilotReview(plan, {
   const requireDiscoveryCheckpoints = approval?.requireDiscoveryCheckpoints;
   const requireCoordinatorBuildContinuity = approval?.requireCoordinatorBuildContinuity;
   const requireImpactObserverContinuity = approval?.requireImpactObserverContinuity;
-  const requireRecoveryCertificateContinuity = approval?.requireRecoveryCertificateContinuity;
+  const requireRecoveryCertificateContinuity = reviewerRequiresRecoveryCertificate || approval?.requireRecoveryCertificateContinuity;
   if (live) {
     assertLivePilotInputs(approval, authorization, connectorReview);
     assertConnectorReadiness(connectorReview);
@@ -1443,7 +1443,7 @@ export function assertPilotRoutingPreflight(review) {
   assert.equal(review.routingPreflight?.status, 'matched', 'Pilot review requires a verified baseline routing preflight');
 }
 
-export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now = Date.now()) {
+export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now = Date.now(), requirements) {
   requireShape(bundle, ['schemaVersion', 'kind', 'enrollment', 'authorization', 'preflights', 'evidence']);
   assert.equal(bundle.schemaVersion, 1, 'Unsupported pilot review bundle version');
   assert.equal(bundle.kind, 'trust-pilot-review-bundle');
@@ -1464,7 +1464,7 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   if (Object.hasOwn(evidence, 'baselineIncidentWindow')) assert.ok(evidence.baselineIncidentWindow, 'Supply the signed baseline incident window');
   if (!Object.hasOwn(evidence.cbomEvidence, 'kind')) requireShape(evidence.cbomEvidence, ['inventory', 'health']);
   verifyPilotEnrollment(enrollment, authorizationBytes, preflights, scope, requireLive);
-  const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now);
+  const review = verifyPilotReview(enrollment, { ...evidence, preflights, authorization: authorizationBytes }, scope, now, requirements);
   if (review.evidenceClass === 'live-customer') assertLivePilotCheckpoints(review);
   if (requireLive && review.pathReview?.required) assertReviewedPilotPaths(review.pathReview);
   assertPilotIncidentResponse(review.incidentMetrics);
@@ -1496,6 +1496,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       'require-notice-sequence': { type: 'boolean' }, 'require-webhook-runtime': { type: 'boolean' },
       'consumer-impact': { type: 'string' }, 'incident-window': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
       'require-incident-window-checkpoints': { type: 'boolean' }, 'baseline-incident-window': { type: 'string' },
+      'require-recovery-certificate': { type: 'boolean' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
     assert.equal(dynatraceFile !== undefined, serviceNowFile !== undefined, 'Supply both --dynatrace and --servicenow reports');
@@ -1507,6 +1508,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const requirePendingResponse = values['require-pending-response'];
     const requireNoticeSequence = values['require-notice-sequence'];
     const requireIncidentWindowCheckpoints = values['require-incident-window-checkpoints'];
+    const requireRecoveryCertificateContinuity = values['require-recovery-certificate'];
     const requireRoutingPreflight = values['require-routing-preflight'];
     const requireWebhookRuntime = values['require-webhook-runtime'];
     const requireCbomImports = values['require-cbom-imports'];
@@ -1527,7 +1529,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.ok(baselineRoutingFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle', 'destination-fingerprint'].includes(args[0]),
       'Supply --baseline-routing with the individual pilot exports');
     assert.ok(!(requireBaselineGraph || requirePendingResponse || requireReviewedPaths || requireNoticeSequence || requireRoutingPreflight ||
-      requireWebhookRuntime || requireCbomImports || requireIncidentWindowCheckpoints) || args[0] === 'verify-bundle',
+      requireWebhookRuntime || requireCbomImports || requireIncidentWindowCheckpoints || requireRecoveryCertificateContinuity) || args[0] === 'verify-bundle',
       'Supply strict checkpoint requirements when verifying a pilot bundle');
     if (sourceCommit !== undefined) {
       assert.equal(args[0], 'verify-bundle', 'Use --source-commit when verifying a pilot bundle');
@@ -1604,12 +1606,13 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       assert.ok(bundle && verification && !extra.length &&
         Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph', 'require-pending-response', 'require-reviewed-paths',
           'require-notice-sequence', 'require-incident-window-checkpoints', 'require-routing-preflight', 'require-webhook-runtime',
-          'require-cbom-imports', 'source-commit'].includes(key)),
+          'require-cbom-imports', 'require-recovery-certificate', 'source-commit'].includes(key)),
         'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json ' +
         '[--require-live-evidence] [--require-baseline-graph] [--require-pending-response] [--require-reviewed-paths] ' +
         '[--require-notice-sequence] [--require-incident-window-checkpoints] [--require-routing-preflight] ' +
-        '[--require-webhook-runtime] [--require-cbom-imports] [--source-commit COMMIT]');
-      const review = verifyPilotReviewBundle(read(bundle), verificationScope(read(verification)), requireLive);
+        '[--require-webhook-runtime] [--require-cbom-imports] [--require-recovery-certificate] [--source-commit COMMIT]');
+      const review = verifyPilotReviewBundle(read(bundle), verificationScope(read(verification)), requireLive, Date.now(),
+        { requireRecoveryCertificateContinuity });
       if (requireCbomImports) assertPilotCbomImports(review);
       if (requireReviewedPaths) assertReviewedPilotPaths(review.pathReview);
       if (requireBaselineGraph) assert.equal(review.baselineGraphVerified, true, 'The pilot bundle is missing the signed baseline dependency graph');
