@@ -3912,10 +3912,12 @@ try {
   };
   const stageInventory = () => importForm.getByRole('button', { name: 'Add declaration' }).click();
   const saveInventory = async () => {
+    const previousSummary = await importSummary.elementHandle();
     const pending = confirmPaths();
     await confirmWorkflow.click();
     const response = await pending;
     assert.equal(response.status(), 200, await response.text());
+    await page.waitForFunction(summary => !summary.isConnected, previousSummary);
     await importsStatus.getByText('CycloneDX declarations saved.', { exact: true }).waitFor();
     assert.equal(await importSummary.evaluate(el => document.activeElement === el), true);
     return response.json();
@@ -3970,6 +3972,7 @@ try {
   }
 
   await importForm.getByRole('checkbox', { name: new RegExp(hash(certificateBom).slice(0, 12)) }).uncheck();
+  await importsStatus.getByText('Declaration changes pending. Confirm required paths to save.', { exact: true }).waitFor();
   const keptKey = await saveInventory();
   assert.deepEqual(keptKey.cbomDeclarations.map(item => item.bomSha256), [hash(keyBom)]);
   console.log('Chrome verified scoped CycloneDX import, signed offline coverage, stale revision rejection, and removal of a declaration.');
