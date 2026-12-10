@@ -79,9 +79,10 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
       const { payload: { graph, result } } = openSignedEnvelope(envelope, 'trust-graph-impact', [scope.coordinator]);
       assert.equal(result.subject.ref, peerDigest(check));
       assert.equal(result.subject.kind, 'credential');
-      const edge = graph.edges.find(edge => edge.to === result.subject.id && edge.relation === 'authenticates-with');
-      assert.ok(verified.workflowDependency.route.includes(edge?.id));
-      assert.ok(edge.sources.some(source => source.kind === 'probe' && source.reference === hash(check.evidence)));
+      const reference = hash(check.evidence);
+      assert.ok(graph.edges.some(edge => edge.to === result.subject.id && edge.relation === 'authenticates-with' &&
+        verified.workflowDependency.route.includes(edge.id) &&
+        edge.sources.some(source => source.kind === 'probe' && source.reference === reference)));
     }
   }
   if (requireKeyInventory) assert.ok(packet.keyInventories, 'Signed HTTPS server key inventory checkpoints are required');
@@ -293,14 +294,14 @@ function verifyConsumerMaterialLookup(packet, cases, scope, coordinatorBuild, pu
   requireShape(lookups, ['declared', 'loaded', 'exercised', 'recovered', 'absent']);
   const [waiting, early] = cases;
   const recovered = cases.at(-1);
-  const check = (document, fingerprint, from, until, confidence, reason) => {
+  const check = (document, fingerprint, from, until, matched, reason) => {
     const { payload } = openSignedEnvelope(document, 'trust-target-graph-impact', [scope.coordinator]);
     const result = verifyTrustExport(document, 'trust-target-graph-impact', scope);
     assert.deepEqual(payload.input, { scope: 'target', direction: 'consumers', action: 'rotate', consumerDigestSha256: fingerprint });
     assert.equal(result.subject.ref, fingerprint);
     assert.deepEqual(result.coordinatorBuild, coordinatorBuild);
     assert.equal(result.coverageProtocol, 'consumer-material');
-    assert.deepEqual([result.scanned, result.matched, result.truncated], [1, confidence ? 1 : 0, false]);
+    assert.deepEqual([result.scanned, result.matched, result.truncated], [1, matched ? 1 : 0, false]);
     assert.ok(result.at >= from && result.at <= until, 'Consumer material lookup falls outside the drill checkpoint');
     const [{ graph }] = [...payload.records, ...payload.coverageRecords];
     assert.equal(graph.workflow, plan.workflow);
@@ -313,20 +314,20 @@ function verifyConsumerMaterialLookup(packet, cases, scope, coordinatorBuild, pu
     assert.equal(enrollment.rule.refresh, 'manual');
     assert.equal(enrollment.rule.declaredDigest, plan.previousDigest);
     assert.deepEqual(result.workflowDependencies.map(item => [item.workflow, item.owner.id, item.confidence]),
-      confidence ? [[plan.workflow, recovered.row.supportGroup, confidence]] : []);
+      matched ? [[plan.workflow, recovered.row.supportGroup, 'potential']] : []);
     assert.deepEqual(result.coverageWorkflows.flatMap(item => item.gaps.map(gap =>
       [item.workflow, gap.path, gap.vantage, gap.consumer.id, gap.owner.id, gap.reason])), reason ?
       [[plan.workflow, recovered.row.path, recovered.check.vantage, plan.consumer, recovered.row.supportGroup, reason]] : []);
     return report.consumers.find(item => item.rule.id === plan.consumer).stages;
   };
   const declared = check(lookups.declared, plan.previousDigest, recovered.health.since, waiting.health.at,
-    'potential', 'Consumer trust material is Unknown');
-  assert.equal(declared.loaded.event, null);
-  assert.equal(declared.exercised.event, null);
+    true, 'Consumer trust material is Unknown');
+  assert.equal(declared.loaded.status, 'missing');
+  assert.equal(declared.exercised.status, 'missing');
 
   const conflict = 'Loaded and exercised digests differ';
-  const loaded = check(lookups.loaded, plan.replacementDigest, waiting.health.at, early.health.at, 'confirmed', conflict);
-  const exercised = check(lookups.exercised, plan.previousDigest, waiting.health.at, early.health.at, 'confirmed', conflict);
+  const loaded = check(lookups.loaded, plan.replacementDigest, waiting.health.at, early.health.at, true, conflict);
+  const exercised = check(lookups.exercised, plan.previousDigest, waiting.health.at, early.health.at, true, conflict);
   for (const stages of [loaded, exercised]) {
     assert.equal(stages.loaded.event.digest, plan.replacementDigest);
     assert.equal(stages.exercised.event.digest, plan.previousDigest);
@@ -334,13 +335,15 @@ function verifyConsumerMaterialLookup(packet, cases, scope, coordinatorBuild, pu
     assert.ok(stages.exercised.event.stateAt < stages.loaded.event.stateAt);
   }
   const absent = hash('Unused consumer pin for the installed pin drill');
-  const final = check(lookups.recovered, plan.replacementDigest, recovered.health.at, recovered.check.expiresAt, 'confirmed');
+  const final = check(lookups.recovered, plan.replacementDigest, recovered.health.at, recovered.check.expiresAt, true);
   check(lookups.absent, absent, recovered.health.at, recovered.check.expiresAt);
   assert.equal(final.loaded.event.digest, plan.replacementDigest);
   assert.equal(final.exercised.event.digest, plan.replacementDigest);
   assert.ok(final.loaded.receivedAt && final.exercised.receivedAt);
-  assert.equal(final.exercised.event.operationSha256, recovered.row.after.applicationOutcome.operationSha256);
-  assert.equal(recovered.row.after.applicationOutcome.status, 'passed');
+  const application = recovered.row.after.applicationOutcome;
+  assert.equal(application.status, 'passed');
+  assert.equal(final.exercised.event.operationSha256, application.proof.operationSha256);
+  assert.equal(hash(final.exercised.evidence), application.proof.useSha256);
   return { declaredDependency: true, loadedAndExercisedSeparately: true, acknowledgedUse: true, zeroMatches: true };
 }
 
