@@ -506,7 +506,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       }
       if (!results.length) {
         const material = { certificate: 'certificate', issuer: 'issuer', audience: 'audience', credential: 'key', algorithm: 'algorithm',
-          workload: 'agent', 'service-account': 'principal', policy: 'policy' };
+          workload: 'agent', 'service-account': 'principal', policy: 'policy', 'consumer-digest': 'trust material' };
         node(output, 'p', 'No workflows matched this ' + material[selectedSubject.kind] + ' in the search.');
       }
       if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
@@ -530,7 +530,9 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             node(link, 'strong', members.get(edge.from).name + ' → ' + members.get(edge.to).name);
             node(link, 'p', words(edge.relation), 'meta');
             const evidence = node(link, 'ul', '', 'trust-paths');
-            for (const provenance of edge.sources) node(evidence, 'li', [provenance.name, words(provenance.status),
+            const stages = { consumer: 'Loaded', 'consumer-exercised': 'Exercised', 'consumer-digest-declaration': 'Declared',
+              'consumer-declaration': 'Declared' };
+            for (const provenance of edge.sources) node(evidence, 'li', [provenance.name, stages[provenance.kind], words(provenance.status),
               provenance.at && new Date(provenance.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
           }
         }
@@ -559,7 +561,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'federated-audience': 'Unknown audience coverage',
           'token-signature': 'Unknown token signature coverage', 'tls-server-key': 'Unknown HTTPS server key coverage',
           ssh: 'Unknown SSH coverage', 'delegated-identity': 'Unknown delegated identity coverage',
-          'monitoring-policy': 'Unknown policy coverage' };
+          'monitoring-policy': 'Unknown policy coverage', 'consumer-material': 'Unknown trust-store coverage' };
         const coverageTitle = coverageTitles[report.coverageProtocol] ??
           (report.subject?.kind === 'certificate' ? 'Unknown certificate coverage' : null);
         node(output, 'h4', coverageTitle ?? (hasConsumerGaps ? 'Unknown trust coverage' : 'Unknown TLS coverage'));
@@ -677,6 +679,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       hint: 'Enter the 64-character SHA-256 fingerprint of the certificate.', material: 'certificate' });
     fingerprintSearch({ title: 'Find a workflow policy', label: 'Policy digest', parameter: 'policySha256',
       hint: 'Enter the 64-character SHA-256 digest of the monitoring policy.', material: 'policy', action: 'change-policy' });
+    fingerprintSearch({ title: 'Find a trust-store digest', label: 'Trust-store digest', parameter: 'consumerDigestSha256',
+      hint: 'Enter the 64-character SHA-256 digest of a CA bundle or public-key pin.', material: 'trust material' });
     targetLookup('Find a federated issuer or audience', 'Trace verifier consumers', 'Tracing verifier consumers…', form => {
       const format = field(form, 'Search by', { choices: [
         ['issuer-url', 'Issuer URL'], ['issuer-digest', 'Issuer SHA-256'], ['audience-value', 'Token audience'], ['audience-digest', 'Audience SHA-256'],

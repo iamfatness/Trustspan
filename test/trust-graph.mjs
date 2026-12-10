@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { evidenceKeyId, openSignedEnvelope, seal, target as enrollment } from '../src/operator-evidence.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
+import { signConsumerEvidence } from '../src/trust-consumers.mjs';
 import { signDecision } from '../src/trust-decisions.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { TrustGraph, signGraphSnapshot, traverseGraph, validateGraphSnapshot, graphSourceReceiptKind } from '../src/trust-graph.mjs';
@@ -1165,6 +1166,95 @@ changedRecord.result = traverseGraph(changedGraph, changedRecord.input);
 assert.throws(() => reviewPolicy(seal(changedPolicy, coordinator.privateKey)), /Workflow health differs from the signed policy monitoring session/);
 policyDatabase.close();
 
+const materialDatabase = new DatabaseSync(':memory:');
+const materialTrust = new TrustOperations(materialDatabase, new Map([[target, scope]]));
+const materialTopology = new TrustTopology(materialTrust, () => null);
+materialTrust.topology = materialTopology;
+const materialGraph = new TrustGraph(materialTrust, materialTopology);
+materialTrust.graph = materialGraph;
+materialTrust.discover(target, discover(), start);
+const oldPin = hash('declared and exercised public-key pin');
+const newPin = hash('loaded replacement public-key pin');
+const otherBundle = hash('returns CA bundle');
+const leafPin = hash('declared leaf pin');
+const storeRule = { vantage: null, refresh: 'manual', issuer: null, distribution: null, runtime: evidenceKeyId(runtime.publicKey) };
+const materialCheckout = materialTrust.confirm(target, 'checkout', 'operator', {
+  snapshot: hash(materialTrust.snapshot(target)), requiredPaths: [path.id], successCriterion: 'Payment settled', maxAgeSeconds: 60,
+  consumers: [{ ...storeRule, id: 'checkout-pin', path: path.id, store: 'public-key-pin', declaredDigest: oldPin },
+    { ...storeRule, id: 'checkout-leaf', path: path.id, store: 'certificate-pin', declaredDigest: leafPin }],
+}, start);
+const materialReturns = materialTrust.confirm(target, 'returns', 'operator', {
+  snapshot: hash(materialTrust.snapshot(target)), requiredPaths: [returnsPath.id], successCriterion: 'Return accepted', maxAgeSeconds: 60,
+  consumers: [{ ...storeRule, id: 'returns-bundle', path: returnsPath.id, store: 'static-bundle' }],
+}, start);
+const searchMaterial = (consumerDigestSha256, offset) => materialGraph.report(target, null,
+  { scope: 'target', direction: 'consumers', action: 'rotate', consumerDigestSha256 }, start + offset).evidence;
+const reviewMaterial = document => verifyTrustExport(document, 'trust-target-graph-impact', scope);
+const declarationOnly = searchMaterial(oldPin, 1);
+const declaredMaterial = reviewMaterial(declarationOnly);
+assert.equal(declaredMaterial.coverageProtocol, 'consumer-material');
+assert.deepEqual(declaredMaterial.workflowDependencies.map(item => [item.workflow, item.owner.id, item.confidence]),
+  [['checkout', 'ops', 'potential']]);
+assert.deepEqual(declaredMaterial.coverageWorkflows.map(item => [item.workflow, item.gaps[0].consumer.id]),
+  [['checkout', 'checkout-pin'], ['returns', 'returns-bundle']]);
+const leafDeclaration = materialGraph.report(target, null,
+  { scope: 'target', direction: 'consumers', action: 'revoke', certificateSha256: leafPin }, start + 1);
+assert.equal(reviewMaterial(leafDeclaration.evidence).matched, 1, 'A manual certificate pin belongs in the certificate query');
+assert.equal(reviewMaterial(searchMaterial(leafPin, 1)).matched, 0, 'The trust-store digest query scopes out certificate pins');
+
+for (const enrolled of [materialCheckout, materialReturns]) {
+  materialTrust.monitor(target, enrolled.id, 'operator', { version: enrolled.version, policy }, start + 2);
+}
+function attestStore(enrolled, path, consumer, stage, digest, offset) {
+  const document = signConsumerEvidence({ targetSha256: scope.selected.targetSha256, workflow: enrolled.id, version: enrolled.version,
+    path, policy, lane: 'live', vantage: null, consumer, stage, digest, observedAt: at(offset), stateAt: at(offset), validUntil: null },
+  runtime.privateKey);
+  materialTrust.observeConsumer(target, enrolled.id, document, start + offset);
+}
+attestStore(materialCheckout, path.id, 'checkout-pin', 'loaded', newPin, 3);
+attestStore(materialCheckout, path.id, 'checkout-pin', 'exercised', oldPin, 4);
+attestStore(materialReturns, returnsPath.id, 'returns-bundle', 'loaded', otherBundle, 3);
+attestStore(materialReturns, returnsPath.id, 'returns-bundle', 'exercised', otherBundle, 4);
+
+const exercisedMaterial = searchMaterial(oldPin, 5);
+const loadedMaterial = searchMaterial(newPin, 5);
+const bundleMaterial = searchMaterial(otherBundle, 5);
+for (const [report, fingerprint, sourceKind] of [
+  [exercisedMaterial, oldPin, 'consumer-exercised'], [loadedMaterial, newPin, 'consumer'],
+]) {
+  const summary = reviewMaterial(report);
+  assert.deepEqual(summary.workflowDependencies.map(row => row.workflow), ['checkout']);
+  assert.deepEqual(summary.coverageWorkflows.map(row => [row.workflow, row.gaps[0].reason]),
+    [['checkout', 'Loaded and exercised digests differ']]);
+  const { payload } = openSignedEnvelope(report, 'trust-target-graph-impact', [scope.coordinator]);
+  const { graph: storedGraph } = payload.records[0];
+  const material = storedGraph.nodes.find(node => node.kind === 'credential' && node.ref === fingerprint);
+  assert.ok(storedGraph.edges.some(edge => edge.to === material.id && edge.sources.some(source => source.kind === sourceKind &&
+    source.status === 'observed' && source.reference)), 'The exact search retains the effective stage receipt');
+}
+assert.deepEqual(reviewMaterial(bundleMaterial).workflowDependencies.map(row => row.workflow), ['returns']);
+const unknownMaterial = searchMaterial(hash('unseen consumer digest'), 5);
+assert.equal(reviewMaterial(unknownMaterial).matched, 0);
+assert.deepEqual(reviewMaterial(unknownMaterial).coverageWorkflows.map(row => row.workflow), ['checkout']);
+
+attestStore(materialCheckout, path.id, 'checkout-pin', 'exercised', newPin, 6);
+const expiredMaterial = searchMaterial(newPin, 60_006);
+assert.ok(reviewMaterial(expiredMaterial).coverageWorkflows.some(row => row.workflow === 'checkout' &&
+  row.gaps.some(gap => gap.consumer.load === 'stale' && gap.consumer.use === 'stale')));
+const currentMaterial = searchMaterial(newPin, 7);
+assert.deepEqual(reviewMaterial(currentMaterial).coverageWorkflows, []);
+const { payload: omittedUse } = openSignedEnvelope(currentMaterial, 'trust-target-graph-impact', [scope.coordinator]);
+const materialRecord = omittedUse.records[0];
+const materialSnapshot = materialRecord.graph;
+materialSnapshot.edges = materialSnapshot.edges.filter(edge => !edge.sources.some(source => source.kind === 'consumer-exercised'));
+const { revision: priorMaterialRevision, at: materialAt, name: materialName, configuration: materialSettings,
+  evidenceSources: materialSources, documents: materialDocuments, consumerCoverageEvidence: materialCoverage,
+  ...materialProjection } = materialSnapshot;
+materialSnapshot.revision = materialRecord.input.revision = hash(materialProjection);
+materialRecord.result = traverseGraph(materialSnapshot, materialRecord.input);
+assert.throws(() => reviewMaterial(seal(omittedUse, coordinator.privateKey)), /Graph omitted required consumer material evidence/);
+materialDatabase.close();
+
 if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GRAPH_EVIDENCE, JSON.stringify({
   scope: 'Synthetic checkout service, queue, workload identity, federation verifier and partner graph',
   evidenceClass: 'fixture', sourceRevision: process.env.GITHUB_SHA ?? null, verification,
@@ -1182,6 +1272,8 @@ if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GR
   crossRole: crossRole.evidence, crossRoleFromLeaf: crossRoleFromLeaf.evidence,
   sameWorkflowRoles: sameWorkflowRoles.evidence, unknownBothRoles: unknownBothRoles.evidence,
   policyLookup: { pending: pendingPolicy, confirmed: confirmedPolicy, expired: expiredPolicy, replaced: replacedPolicy },
+  consumerMaterialLookup: { declarationOnly, exercised: exercisedMaterial, loaded: loadedMaterial, bundle: bundleMaterial,
+    unresolved: unknownMaterial, current: currentMaterial, expired: expiredMaterial },
   exactCertificateLookup: { mixedRoles: exactMixedRoles.evidence, ldapsUnknown: exactLdaps.evidence,
     noMatch: exactNoCertificate.evidence, noMatchWithUnknown: exactUnknownCertificate.evidence },
   tlsServerKeyImpact: { pending: pendingPeerKey.evidence, missing: missingPeerKey.evidence, matching: matchingPeerKey.evidence,
