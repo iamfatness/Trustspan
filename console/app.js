@@ -1,4 +1,5 @@
 import { discoveryStatusSummary, mountTrustSettings } from './trust-settings.js';
+import { mountCbomImport } from './cbom-import.js';
 
 const byId = id => document.getElementById(id);
 let token = '';
@@ -615,7 +616,7 @@ function field(parent, title, type, value) {
   return input;
 }
 
-function trustAction(form, title, run, refresh = true) {
+function trustAction(form, title, run, refresh = true, afterRefresh) {
   const button = put(form, 'button', title);
   button.type = 'submit';
   const outcome = put(form, 'p', '', 'meta');
@@ -630,7 +631,7 @@ function trustAction(form, title, run, refresh = true) {
       await run(credential);
       if (version !== trustGeneration) return;
       outcome.textContent = 'Done.';
-      if (refresh) await refreshTrustHealth();
+      if (refresh && await refreshTrustHealth()) afterRefresh?.();
     } catch (error) {
       if (version === trustGeneration) outcome.textContent = error.message;
     } finally {
@@ -1502,6 +1503,7 @@ function paintConsumer(parent, row) {
 function paintDraft(parent, row, draft) {
   const edit = targetAccess.get(row.target)?.topology;
   const summary = put(parent, 'details', '', 'trust-draft');
+  summary.id = 'draft:' + encodeURIComponent(row.target) + ':' + encodeURIComponent(draft.id);
   put(summary, 'summary', draft.name);
   put(summary, 'p', draft.entry.ci?.owner?.name ?
     'Business owner: ' + draft.entry.ci.owner.name : 'Business owner needs resolution', 'meta');
@@ -1592,7 +1594,9 @@ function paintDraft(parent, row, draft) {
       verifier.open = Boolean(decision);
       const consumers = consumerFields(item, edge, (confirmed?.consumers ?? []).filter(rule => rule.path === edge.id));
       const telemetry = telemetryFields(item, edge, (confirmed?.telemetry ?? []).filter(rule => rule.path === edge.id));
-      required.push({ check, id: edge.id, list, https, enrolledHttps, keepHttps, ldaps, ssh, hostKey, hostCa, userCa, assertion, source, signer, provenance,
+      required.push({ check, id: edge.id, name: edge.from.name + ' → ' + edge.to.name, destination: edge.to.name,
+        list, https, enrolledHttps, keepHttps,
+        ldaps, ssh, hostKey, hostCa, userCa, assertion, source, signer, provenance,
         profile, action, verifierSource, verifierKey, issuer, audience, retired, actor, principal, consumers, telemetry });
     }
     name.append(document.createTextNode(edge.from.name + ' → ' + edge.to.name));
@@ -1639,8 +1643,12 @@ function paintDraft(parent, row, draft) {
   const freshness = field(form, 'Check freshness (seconds)', 'number', confirmed?.maxAgeSeconds ?? 300);
   freshness.min = '60';
   freshness.max = '86400';
+  const reviewCbom = mountCbomImport(form, required, confirmed, put);
+  let savedCbom;
   trustAction(form, 'Confirm required paths', async credential => {
     const included = required.filter(item => item.check.checked);
+    const requiredPaths = included.map(item => item.id);
+    const cbomImportReview = reviewCbom(requiredPaths);
     if (included.some(item => (item.https.value.trim() || item.keepHttps?.checked || item.ldaps.value.trim() || item.ssh.value.trim()) &&
       !item.list.value.trim())) {
       throw new Error('Add at least one observer location for the endpoint.');
@@ -1689,12 +1697,21 @@ function paintDraft(parent, row, draft) {
     }));
     const reviewed = optionalPaths.filter(path => path.check.checked).map(path => path.id);
     const remove = removedPaths.filter(path => path.check.checked).map(path => path.id);
-    return request('/' + row.target + '/' + draft.id + '/confirm', credential,
-      { snapshot: row.snapshotHash, requiredPaths: included.map(item => item.id),
+    await request('/' + row.target + '/' + draft.id + '/confirm', credential,
+      { snapshot: row.snapshotHash, requiredPaths, ...(cbomImportReview && { cbomImportReview }),
         ...(reviewed.length || remove.length ? { graphPathReview: { revision: graphReview.revision, paths: reviewed, ...(remove.length && { remove }) } } : {}),
         successCriterion: criterion.value, maxAgeSeconds: Number(freshness.value), vantages, outcomes, decisions,
         consumers: (await Promise.all(included.map(item => item.consumers()))).flat(),
         telemetry: included.flatMap(item => item.telemetry()) }, workflowRoute);
+    savedCbom = Boolean(cbomImportReview);
+  }, true, () => {
+    if (!savedCbom) return;
+    const updated = byId(summary.id);
+    const panel = updated?.querySelector('.trust-cbom-import');
+    if (!panel) return;
+    updated.open = panel.open = true;
+    panel.querySelector('[role="status"]').textContent = 'CycloneDX declarations saved.';
+    panel.querySelector('summary').focus();
   });
 }
 
@@ -2386,6 +2403,7 @@ async function refreshTrustHealth() {
     if (version !== trustGeneration) return;
     paintTrustHealth(targets, rollouts, available.releases);
     notice.textContent = '';
+    return true;
   } catch (error) {
     if (version === trustGeneration) notice.textContent = error.message;
   } finally {

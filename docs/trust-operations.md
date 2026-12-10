@@ -862,7 +862,9 @@ For enrolled HTTPS request targets, the CBOM records the exact server public key
 
 An operator with topology editing access can assign selected components from a CycloneDX 1.6 JSON file to a required workflow path. Select X.509 certificates whose SHA-256 identifies the DER certificate or public keys whose SHA-256 identifies the DER SubjectPublicKeyInfo. Confirm the target, workflow and path before submitting.
 
-Add `cbomImports` to the normal workflow confirmation JSON. Each entry carries `path` from `requiredPaths`, the original parsed inventory in `bom`, and the selected `bom-ref` values in `componentRefs`. The request accepts up to eight imports with twenty-four selections each, within the coordinator's 512 KiB request limit. The local check prints the canonical source digest and selected fingerprints for review. Send the reviewed request with the operator credential to `POST /api/v1/trust-workflows/{target}/{workflow}/confirm`.
+In the console, open **Trust health**, expand the workflow under **Discovered paths**, then open **CycloneDX declarations**. Choose a required path, upload the JSON file, and select its components. **Add declaration** queues the selection for review. **Confirm required paths** saves it with the workflow. To remove a previously confirmed declaration, clear its **Keep** checkbox and confirm. Adding an inventory for the same path and source digest updates that source's selection. Reload the workflow if another operator confirms a new revision while you are reviewing.
+
+For CLI and API use, add `cbomImports` to the normal workflow confirmation JSON. Each entry carries `path` from `requiredPaths`, the original parsed inventory in `bom`, and the selected `bom-ref` values in `componentRefs`. The request accepts up to eight imports with twenty-four selections each, within the coordinator's 512 KiB request limit. The local check prints the canonical source digest and selected fingerprints for review. Send the reviewed request with the operator credential to `POST /api/v1/trust-workflows/{target}/{workflow}/confirm`.
 
 ```sh
 node src/trust-cbom-import.mjs --check workflow-confirmation.json

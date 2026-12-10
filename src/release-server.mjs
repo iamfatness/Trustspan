@@ -55,6 +55,7 @@ const consoleFiles = {
   '/console-brand/dm-sans-latin.woff2': ['../console/brand/dm-sans-latin.woff2', 'font/woff2'],
   '/console-brand/space-grotesk-latin.woff2': ['../console/brand/space-grotesk-latin.woff2', 'font/woff2'],
   '/trust-settings.js': ['../console/trust-settings.js', 'text/javascript; charset=utf-8'],
+  '/cbom-import.js': ['../console/cbom-import.js', 'text/javascript; charset=utf-8'],
 };
 const headers = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
   'content-security-policy': "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",

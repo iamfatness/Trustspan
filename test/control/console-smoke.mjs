@@ -3884,6 +3884,95 @@ try {
   assert.equal(untimedCoverage.unknownProbeReceiptPairs, 1);
   assert.equal(untimedCoverage.pairs.find(item => item.probeReceipt.probeSha256 === hash(missingVerifierProbe)).tlsCoverage, 'unknown');
 
+  const importForm = page.locator('.trust-cbom-import');
+  const importSummary = importForm.locator('summary');
+  const importsStatus = importForm.getByRole('status');
+  const candidateFileInput = importForm.getByLabel('CycloneDX 1.6 JSON file');
+  const confirmWorkflow = page.getByRole('button', { name: 'Confirm required paths', exact: true });
+  const openImport = async () => {
+    const draft = importForm.locator('xpath=ancestor::details[1]');
+    await draft.locator(':scope > summary').click();
+    await importSummary.focus();
+    await importSummary.press('Enter');
+  };
+  const uploadedBom = (version, asset, fingerprint) => ({
+    bomFormat: 'CycloneDX', specVersion: '1.6', version, components: [{
+      type: 'cryptographic-asset', 'bom-ref': asset, name: asset,
+      cryptoProperties: asset === 'Checkout certificate' ?
+        { assetType: 'certificate', certificateProperties: { certificateFormat: 'X.509' } } :
+        { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } },
+      hashes: [{ alg: 'SHA-256', content: fingerprint }],
+    }],
+  });
+  const certificateBom = uploadedBom(1, 'Checkout certificate', hash('declared checkout leaf'));
+  const keyBom = uploadedBom(2, 'Checkout public key', hash('declared checkout key'));
+  const loadInventory = async (bom, fileName) => {
+    await candidateFileInput.setInputFiles({ name: fileName, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(bom)) });
+    await importForm.getByRole('checkbox', { name: new RegExp(bom.components[0].name) }).check();
+  };
+  const stageInventory = () => importForm.getByRole('button', { name: 'Add declaration' }).click();
+  const saveInventory = async () => {
+    const pending = confirmPaths();
+    await confirmWorkflow.click();
+    const response = await pending;
+    assert.equal(response.status(), 200, await response.text());
+    await importsStatus.getByText('CycloneDX declarations saved.', { exact: true }).waitFor();
+    assert.equal(await importSummary.evaluate(el => document.activeElement === el), true);
+    return response.json();
+  };
+  await openImport();
+  await httpsEndpoint.fill(checkoutUrl);
+  await candidateFileInput.setInputFiles({ name: 'invalid.json', mimeType: 'application/json', buffer: Buffer.from('{') });
+  await importsStatus.getByText('Choose a valid JSON inventory.', { exact: true }).waitFor();
+  await loadInventory(certificateBom, 'checkout-certificate.cdx.json');
+  await confirmWorkflow.click();
+  await page.getByText('Add the selected inventory as a declaration or clear the file before confirming.', { exact: true }).waitFor();
+  await importForm.getByRole('button', { name: 'Clear file' }).click();
+  await importsStatus.getByText('File cleared.', { exact: true }).waitFor();
+  await loadInventory(certificateBom, 'checkout-certificate.cdx.json');
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await importForm.evaluate(el => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_CBOM_IMPORT_SCREENSHOTS) {
+      await importForm.screenshot({ path: join(process.env.TRUSTSPAN_CBOM_IMPORT_SCREENSHOTS, 'cyclonedx-selection-' + width + '.png') });
+    }
+  }
+  await stageInventory();
+  await importsStatus.getByText('Declaration pending. Confirm required paths to save.', { exact: true }).waitFor();
+  const importedCertificate = await saveInventory();
+  assert.notEqual(importedCertificate.version, federationSetup.version);
+  assert.deepEqual(importedCertificate.cbomDeclarations.map(({ path, bomSha256 }) => [path, bomSha256]),
+    [[edges[0].id, hash(certificateBom)]]);
+  await loadInventory(keyBom, 'checkout-key.cdx.json');
+  await stageInventory();
+  const importedBoth = await saveInventory();
+  assert.notEqual(importedBoth.version, importedCertificate.version);
+  assert.deepEqual(importedBoth.cbomDeclarations.map(item => item.bomSha256), [hash(certificateBom), hash(keyBom)].sort());
+
+  const staleImport = await send('operator', 'confirm', { ...confirm, cbomImportReview: {
+    revision: importedCertificate.version, keep: [], add: [],
+  } });
+  assert.equal(staleImport.status, 409);
+  assert.match(await staleImport.text(), /Workflow changed; reload before reviewing CycloneDX imports/);
+
+  const declaredCbomPending = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download workflow CBOM evidence' }).first().click();
+  const declaredCbom = JSON.parse(readFileSync(await (await declaredCbomPending).path(), 'utf8'));
+  const declaredCoverage = verifyWorkflowCbomEvidence(declaredCbom, timedHealthScope);
+  const declaredPair = declaredCoverage.pairs.find(pair => pair.path === edges[0].id);
+  assert.equal(declaredPair.tlsCoverage, 'unknown');
+  assert.equal(declaredPair.tlsServerKeyCoverage, 'unknown');
+  assert.deepEqual(declaredPair.cbomDeclarations.map(item => item.bomSha256), [hash(certificateBom), hash(keyBom)].sort());
+  if (process.env.TRUSTSPAN_CBOM_IMPORT_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_CBOM_IMPORT_SCREENSHOTS, 'workflow-cbom-evidence.json'), JSON.stringify(declaredCbom) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_CBOM_IMPORT_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
+    await importForm.screenshot({ path: join(process.env.TRUSTSPAN_CBOM_IMPORT_SCREENSHOTS, 'cyclonedx-saved-1440.png') });
+  }
+
+  await importForm.getByRole('checkbox', { name: new RegExp(hash(certificateBom).slice(0, 12)) }).uncheck();
+  const keptKey = await saveInventory();
+  assert.deepEqual(keptKey.cbomDeclarations.map(item => item.bomSha256), [hash(keyBom)]);
+  console.log('Chrome verified scoped CycloneDX import, signed offline coverage, stale revision rejection, and removal of a declaration.');
   console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();
