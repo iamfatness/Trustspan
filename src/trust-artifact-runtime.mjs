@@ -35,16 +35,20 @@ export function createArtifactWorkflowVerifier(scope, binding, { decisionKey, te
       source: telemetrySource, profile: 'artifact', observedAt, coverage: 'complete', events };
     return signTelemetry({ ...batch, batchSha256: hash(batch) }, telemetryKey);
   };
-  const verify = async ({ filename, manifest, commit, operationSha256 }) => {
+  const verify = async ({ filename, manifest, commit, operationSha256, purpose = 'operation' }) => {
     assert.match(operationSha256, sha256, 'Use the workflow operation reference');
+    assert.ok(['operation', 'retirement'].includes(purpose), 'Choose an operation or retirement observation');
     const result = await inspectArtifact(filename, manifest, commit, scope.artifactPolicy);
     const observedAt = new Date(now()).toISOString();
-    const eventSha256 = hash({ binding, operationSha256, observedAt, commit, result });
+    const eventSha256 = hash({ binding, operationSha256, observedAt, commit, result, ...(purpose === 'retirement' && { purpose }) });
     const reason = reasons[result.reason];
-    const authorized = result.status === 'accepted';
-    const evidence = signDecision({ ...binding, profile: 'artifact-signature', operationSha256, eventSha256, observedAt,
-      purpose: 'operation', result: result.status, reason: reason.verifier, artifactSha256: result.artifactSha256,
-      credentialSha256: result.signer ?? unknownArtifactSignerSha256, issuerSha256: null, audienceSha256: null }, decisionKey);
+    const inconclusive = purpose === 'retirement' && result.status !== 'accepted' && result.reason !== 'retired-signer';
+    const authorized = purpose === 'operation' && result.status === 'accepted';
+    const evidence = signDecision({ ...binding, profile: 'artifact-signature', operationSha256, eventSha256, observedAt, purpose,
+      result: inconclusive ? 'unverified' : result.status, reason: inconclusive ? 'challenge-inconclusive' : reason.verifier,
+      artifactSha256: result.artifactSha256, credentialSha256: result.signer ?? unknownArtifactSignerSha256,
+      issuerSha256: null, audienceSha256: null }, decisionKey);
+    if (purpose === 'retirement') return { authorized, evidence };
     const telemetry = signBatch(observedAt, [{ id: eventSha256, at: observedAt, operationSha256,
       outcome: authorized ? 'passed' : 'failed', reason: reason.runtime, algorithm: result.signer ? 'ed25519' : null,
       lifetimeSeconds: null }]);

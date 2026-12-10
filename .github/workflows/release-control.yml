@@ -284,7 +284,7 @@ jobs:
         run: |
           node test/control/emergency-rotation.mjs
           node test/control/verify-recovery-scenarios.mjs "$RUNNER_TEMP/recovery-scenarios" "$GITHUB_SHA" \
-            --require-signed-cbom --require-short-renewal --require-renewal-routing --require-renewal-probe-receipts --require-artifact-impact --require-artifact-incident-context --require-artifact-runtime --require-artifact-signer-lookup --require-artifact-runtime-signer-lookup --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change --require-ca-retirement-controls --require-latest-transition-rollout --require-recorded-dispatch-holds --require-rollout-probe-receipts --require-consumer-receipt-chronology --require-retirement-receipt-timing --require-recorded-completion-holds --require-rollout-first-use
+            --require-signed-cbom --require-short-renewal --require-renewal-routing --require-renewal-probe-receipts --require-artifact-impact --require-artifact-incident-context --require-artifact-runtime --require-artifact-signer-lookup --require-artifact-runtime-signer-lookup --require-artifact-runtime-retirement --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-monitoring-policy-change --require-ca-retirement-controls --require-latest-transition-rollout --require-recorded-dispatch-holds --require-rollout-probe-receipts --require-consumer-receipt-chronology --require-retirement-receipt-timing --require-recorded-completion-holds --require-rollout-first-use
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-recovery-scenarios
