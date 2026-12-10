@@ -505,7 +505,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           reached + (reached === 1 ? ' workflow entry reached' : ' workflow entries reached'), 'meta');
       }
       if (!results.length) {
-        const material = { certificate: 'certificate', issuer: 'issuer', audience: 'audience', credential: 'key' };
+        const material = { certificate: 'certificate', issuer: 'issuer', audience: 'audience', credential: 'key', algorithm: 'algorithm' };
         node(output, 'p', 'No workflows matched this ' + material[selectedSubject.kind] + ' in the search.');
       }
       if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
@@ -624,7 +624,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         output.replaceChildren();
         const input = await queryInput();
         if (request !== requestVersion || current !== generation) return;
-        const report = await api('graph-impact', { ...input, scope: 'target', direction: 'consumers', action: 'revoke' });
+        const report = await api('graph-impact', { action: 'revoke', ...input, scope: 'target', direction: 'consumers' });
         if (request === requestVersion && current === generation) displayReport(output, report);
       }, { pending, success: '' });
     }
@@ -673,6 +673,17 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(claim)));
         return { [parameter]: Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') };
       };
+    });
+    targetLookup('Find a cryptographic algorithm', 'Trace algorithm consumers', 'Tracing algorithm consumers…', form => {
+      const purpose = field(form, 'Algorithm purpose', { choices: [
+        ['key-establishment', 'TLS key establishment'], ['certificate-signature', 'TLS certificate signature'],
+        ['server-public-key', 'TLS server public key'], ['cipher-suite', 'TLS cipher suite'],
+        ['ssh-key-establishment', 'SSH key exchange'], ['token-signature', 'Token signing algorithm'],
+      ], value: 'key-establishment' });
+      const value = field(form, 'Algorithm', { hint: 'Enter the observed name or identifier, such as X25519MLKEM768, a certificate signature OID, or rsa:2048.' });
+      value.spellcheck = false;
+      value.autocomplete = 'off';
+      return () => ({ algorithmRef: purpose.value + ':' + value.value.trim(), action: 'change-policy' });
     });
     if (!workflows.length) {
       node(block, 'p', 'Confirm a workflow to trace its trust relationships.');

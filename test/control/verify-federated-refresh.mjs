@@ -11,7 +11,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
 const supportedFlags = ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom', '--require-signature-transition',
   '--require-target-signature-coverage', '--require-federated-issuer-impact', '--require-retired-credential-impact',
-  '--require-federated-audience-impact', '--require-verifier-transition-outcomes', '--require-gateway-telemetry', '--require-federation-lookup'];
+  '--require-federated-audience-impact', '--require-verifier-transition-outcomes', '--require-gateway-telemetry', '--require-federation-lookup', '--require-algorithm-lookup'];
 assert.ok(file && flags.every(flag => supportedFlags.includes(flag)),
   'Usage: node test/control/verify-federated-refresh.mjs evidence.json source-commit ' + supportedFlags.map(flag => '[' + flag + ']').join(' '));
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
@@ -217,6 +217,19 @@ if (includesSignatureTransition) {
   assert.equal(review.readiness.aggregate.meetsTarget, true);
   assert.equal(review.readiness.status, 'hold');
   assert.deepEqual(review.readiness.cohorts.find(cohort => cohort.path === control).reasons, ['below-adoption-target']);
+}
+const tokenLookup = fixture.exactTokenAlgorithmLookup;
+if (flags.includes('--require-algorithm-lookup')) assert.ok(tokenLookup, 'Missing signed token signing algorithm lookup');
+if (tokenLookup) {
+  const unknown = verifyTrustExport(tokenLookup.stale, 'trust-target-graph-impact', scope);
+  const resolved = verifyTrustExport(tokenLookup.resolved, 'trust-target-graph-impact', scope);
+  assert.equal(unknown.subject.ref, 'token-signature:es256');
+  assert.equal(unknown.coverageProtocol, 'token-signature');
+  assert.equal(resolved.subject.ref, unknown.subject.ref);
+  assert.deepEqual(unknown.coverageWorkflows.flatMap(item => item.gaps.map(gap => gap.path)).sort(),
+    [affected, fixture.targetSignatureImpact.alternatePath].sort());
+  assert.equal(resolved.affectedWorkflows, 1);
+  assert.deepEqual(resolved.coverageWorkflows, []);
 }
 const issuerImpact = fixture.issuerImpact;
 if (flags.includes('--require-federated-issuer-impact')) assert.ok(issuerImpact, 'Missing target-wide federated issuer impact');
@@ -492,6 +505,7 @@ console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.
   ...(includesSignatureImpact && { tokenSignatureImpactVerified: true }),
   ...(targetSignature && { targetSignatureCoverageVerified: true }),
   ...(issuerImpact && { federatedIssuerImpactVerified: true }),
+  ...(tokenLookup && { tokenAlgorithmLookupVerified: true }),
   ...(federationLookup && { federationLookupVerified: true }),
   ...(retiredImpact && { retiredCredentialImpactVerified: true }),
   ...(audienceImpact && { federatedAudienceImpactVerified: true }),

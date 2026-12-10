@@ -355,6 +355,12 @@ try {
   const staleTargetSignature = targetSignatureQuery();
   assert.equal(staleTargetSignature.coverageProtocol, 'token-signature');
   const staleTargetReview = verifyTrustExport(staleTargetSignature.evidence, 'trust-target-graph-impact', scope, new Map(), clock);
+  const directAlgorithm = algorithmRef => trust.graph.report(target, null,
+    { algorithmRef, direction: 'consumers', action: 'change-policy', scope: 'target' }, clock).evidence;
+  const exactStaleToken = directAlgorithm('token-signature:es256');
+  const staleToken = verifyTrustExport(exactStaleToken, 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.equal(staleToken.subject.ref, 'token-signature:es256');
+  assert.deepEqual(staleToken.coverageWorkflows, staleTargetReview.coverageWorkflows);
   assert.equal(staleTargetReview.scanned, 2);
   assert.equal(staleTargetReview.matched, 1);
   const checkoutSignatureGap = staleTargetReview.coverageWorkflows.find(item => item.workflow === target).gaps[0];
@@ -503,6 +509,11 @@ try {
   const resolvedTargetReview = verifyTrustExport(resolvedTargetSignature.evidence, 'trust-target-graph-impact', scope, new Map(), clock);
   assert.equal(resolvedTargetReview.matched, 1);
   assert.deepEqual(resolvedTargetReview.coverageWorkflows, []);
+  const exactResolvedToken = directAlgorithm('token-signature:ES256');
+  const resolvedToken = verifyTrustExport(exactResolvedToken, 'trust-target-graph-impact', scope, new Map(), clock);
+  assert.equal(resolvedToken.matched, 1);
+  assert.equal(resolvedToken.affectedWorkflows, 1);
+  assert.deepEqual(resolvedToken.coverageWorkflows, []);
   const returnsGraph = trust.graph.view(target, 'returns', clock);
   const differentSignature = returnsGraph.nodes.find(node => node.kind === 'algorithm' && node.ref === 'token-signature:RS256');
   const returnsImpact = trust.graph.report(target, 'returns', { ...query, revision: returnsGraph.revision, subject: differentSignature.id }, clock);
@@ -672,6 +683,7 @@ try {
       baseline, stale, awaitingOutcome, awaitingRetirement, recovered: report, staleSignatureImpact, recoveredSignatureImpact,
       targetSignatureImpact: { stale: staleTargetSignature.evidence, resolved: resolvedTargetSignature.evidence,
         alternate: returnsImpact.evidence, alternatePath: returnsPath.id, alternateObserver: returnsObserver.id },
+      exactTokenAlgorithmLookup: { stale: exactStaleToken, resolved: exactResolvedToken },
       issuerImpact: { configured: initialIssuer.evidence, stale: staleIssuer.evidence, control: controlIssuerImpact.evidence,
         awaitingOutcome: awaitingIssuer.evidence, confirmed: resolvedIssuer.evidence, returnsPath: returnsPath.id, returnsObserver: returnsObserver.id,
         unpinned: unpinnedIssuer.evidence, differentiated: differentiatedIssuer.evidence, settlement: settlementIssuer.evidence },
