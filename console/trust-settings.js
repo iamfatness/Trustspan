@@ -563,7 +563,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           'token-signature': 'Unknown token signature coverage', 'tls-server-key': 'Unknown HTTPS server key coverage',
           ssh: 'Unknown SSH coverage', 'delegated-identity': 'Unknown delegated identity coverage',
           'monitoring-policy': 'Unknown policy coverage', 'consumer-material': 'Unknown trust-store coverage',
-          'federated-credential': 'Unknown federated key coverage', 'installed-artifact-signer': 'Unknown installed artifact coverage' };
+          'federated-credential': 'Unknown federated key coverage', 'installed-artifact-signer': 'Unknown installed artifact coverage',
+          'webhook-signer': 'Unknown webhook signing coverage' };
         const coverageTitle = coverageTitles[report.coverageProtocol] ??
           (report.subject?.kind === 'certificate' ? 'Unknown certificate coverage' : null);
         node(output, 'h4', coverageTitle ?? (hasConsumerGaps ? 'Unknown trust coverage' : 'Unknown TLS coverage'));
@@ -598,7 +599,22 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           }
         }
       }
-      if (report.retirementControls?.length) {
+      if (report.webhookSigners?.length) {
+        node(output, 'h4', 'Webhook signing evidence');
+        for (const workflow of report.webhookSigners) {
+          const details = node(output, 'details', '', 'trust-draft');
+          node(details, 'summary', workflow.name);
+          const list = node(details, 'ul', '', 'trust-paths');
+          for (const binding of workflow.bindings) {
+            const row = node(list, 'li', '', 'trust-path');
+            node(row, 'strong', [binding.verifier, binding.vantage ?? 'Default observer', binding.owner?.name].filter(Boolean).join(' · '));
+            node(row, 'p', ['Accepted use ' + words(binding.accepted), binding.attempt && 'Verifier decision ' + words(binding.attempt.status),
+              binding.retirement && 'Retirement check ' + words(binding.retirement),
+              binding.applicationOutcome && 'Application outcome ' + words(binding.applicationOutcome.status)].filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      if (report.retirementControls?.length && !report.webhookSigners) {
         node(output, 'h4', 'Retired credential checks');
         const statuses = { rejected: 'Rejection verified', 'still-accepted': 'Still accepted', unknown: 'Unknown' };
         for (const group of report.retirementControls) {
@@ -701,6 +717,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       hint: 'Enter the 64-character SHA-256 digest of a CA bundle or public-key pin.', material: 'trust material' });
     fingerprintSearch({ title: 'Find a federated signing key', label: 'Federated key thumbprint', parameter: 'federatedCredentialSha256',
       hint: 'Enter the 64-character hexadecimal JWK thumbprint.', material: 'key' });
+    fingerprintSearch({ title: 'Find a webhook signing key', label: 'Webhook signing key fingerprint', parameter: 'webhookSignerSha256',
+      hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.', material: 'webhook signer' });
     fingerprintSearch({ title: 'Find an installed artifact signer', label: 'Artifact signing key fingerprint', parameter: 'artifactSignerSha256',
       hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.', material: 'artifact signer' });
     targetLookup('Find a federated issuer or audience', 'Trace verifier consumers', 'Tracing verifier consumers…', form => {

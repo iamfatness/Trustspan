@@ -369,9 +369,11 @@ const issuerPurpose = 'federated-issuer';
 const audiencePurpose = 'federated-audience';
 const federatedCredentialPurpose = 'federated-credential';
 const artifactSignerPurpose = 'installed-artifact-signer';
+const webhookSignerPurpose = 'webhook-signer';
 const coverageProtocols = { [sshKeyExchangePurpose]: 'ssh', [tokenSignaturePurpose]: tokenSignaturePurpose,
   [issuerPurpose]: issuerPurpose, [audiencePurpose]: audiencePurpose, [serverKeyPurpose]: serverKeyPurpose,
   [federatedCredentialPurpose]: federatedCredentialPurpose, [artifactSignerPurpose]: artifactSignerPurpose,
+  [webhookSignerPurpose]: webhookSignerPurpose,
   'delegated-actor': 'delegated-identity', 'delegated-principal': 'delegated-identity' };
 const delegatedRoles = {
   'delegated-actor': { field: 'actorSha256', relation: 'authenticates-with' },
@@ -498,6 +500,114 @@ function federatedCredentialCoverage(graph, subject, scope, suppliedCache) {
   return { bindings, gaps };
 }
 
+function webhookSignerPaths(health) {
+  return health.paths.filter(item => health.requiredDecisions?.[item.path.id]?.profile === 'signed-webhook').map(item => {
+    const { id, from, to } = item.path;
+    const rule = health.requiredDecisions[id];
+    return { path: id, fromRef: from.id, toRef: to.id, verifier: rule.source, retired: rule.retiredCredentialSha256,
+      observers: pathChecks(item).map(check => check.vantage ?? null) };
+  });
+}
+
+function webhookSignerCoverage(graph, subject, scope, build) {
+  const lookup = graph.webhookSignerLookup;
+  requireShape(lookup, ['fingerprint', 'healthSha256', 'paths']);
+  assert.match(lookup.fingerprint, sha256);
+  assert.ok(Array.isArray(lookup.paths) && new Set(lookup.paths.map(row => row.path)).size === lookup.paths.length);
+  let health;
+  if (graph.policy) {
+    const document = graph.documents?.[lookup.healthSha256];
+    assert.ok(document && hash(document) === lookup.healthSha256, 'Signed webhook workflow health is missing or mismatched');
+    verifyWorkflowCoverage(document, scope, Date.parse(graph.at));
+    health = openSignedEnvelope(document, 'workflow-health', [scope.coordinator]).payload;
+    assert.deepEqual([health.workflow, health.version, health.policy, health.since, health.at],
+      [graph.workflow, graph.version, graph.policy, graph.monitoringSince, graph.at],
+      'Webhook signer health differs from the graph checkpoint');
+    if (build) assert.deepEqual(health.coordinatorBuild, build, 'Webhook signer health differs from the coordinator build');
+    assert.deepEqual(lookup.paths, webhookSignerPaths(health), 'Webhook signer scope differs from the signed workflow paths');
+  } else {
+    assert.equal(lookup.healthSha256, null, 'Webhook signer health requires active monitoring');
+  }
+  const nodes = new Map(graph.nodes.map(node => [node.id, node]));
+  const observations = new Map((health?.paths ?? []).map(item => [item.path.id, item]));
+  const expected = new Map([...observations.values()].flatMap(item =>
+    pathChecks(item).map(check => [hash({ path: item.path.id, vantage: check.vantage ?? null }), check])));
+  for (const edge of graph.edges) {
+    for (const source of edge.sources) {
+      const operation = source.kind === 'verifier' && source.rule?.profile === 'signed-webhook';
+      const control = source.kind === 'retired-credential-check' && graph.retirementEnrollments?.[source.path]?.rule.profile === 'signed-webhook';
+      if (!operation && !control) continue;
+      const check = expected.get(hash({ path: source.path, vantage: source.vantage }));
+      const record = check?.decisions?.find(item => item.purpose === (operation ? 'operation' : source.purpose));
+      assert.ok(check?.evidence && record?.evidence, 'Webhook signer relationship has no signed decision at the graph cutoff');
+      assert.deepEqual([source.probe, source.reference, graph.workflowEvidenceReceiptTimes[source.reference]],
+        [hash(check.evidence), hash(record.evidence), record.receivedAt], 'Webhook signer relationship differs from the signed workflow health');
+    }
+  }
+  const controls = new Map(credentialRetirementChecks(graph, { direction: 'consumers' }, subject)
+    .map(item => [hash({ path: item.path, vantage: item.vantage }), item]));
+  const bindings = lookup.paths.flatMap(enrollment => {
+    requireShape(enrollment, ['path', 'fromRef', 'toRef', 'verifier', 'retired', 'observers']);
+    const { path, fromRef, toRef, verifier, retired, observers } = enrollment;
+    assert.match(verifier, identifier);
+    assert.ok(retired === null || sha256.test(retired));
+    assert.ok(path === hash({ from: fromRef, to: toRef }) && graph.workflowPathReview.required.includes(path),
+      'Webhook signer scope is outside the required workflow paths');
+    assert.ok(Array.isArray(observers) && observers.length > 0 && new Set(observers).size === observers.length &&
+      observers.every(id => id === null || identifier.test(id)));
+    const node = nodes.get(nodeId(added('service', toRef)));
+    const pathHealth = observations.get(path);
+    return observers.map(vantage => {
+      const check = pathHealth && pathChecks(pathHealth).find(item => (item.vantage ?? null) === vantage);
+      const operation = check?.decisions?.find(item => item.purpose === 'operation');
+      const event = operation?.decision;
+      const fresh = check?.evidence && typeof check.probeReceivedAt === 'string' && check.expiresAt > graph.at;
+      const received = fresh && typeof operation?.receivedAt === 'string' && operation.expiresAt > graph.at;
+      const current = received && operation.status === 'accepted';
+      const signer = received && event?.credentialSha256 === subject.ref && (current || Boolean(event.issuerSha256 && event.audienceSha256));
+      if (current && signer && !graph.truncated) {
+        const reference = hash(operation.evidence);
+        assert.ok(graph.edges.some(edge => edge.to === subject.id && webhookSignerSources(edge, graph, subject).some(source =>
+          source.path === path && source.vantage === vantage && source.reference === reference &&
+          source.probe === hash(check.evidence))), 'Graph omitted the signed accepted webhook decision');
+        assert.equal(graph.workflowEvidenceReceiptTimes[reference], operation.receivedAt, 'Webhook decision receipt differs at the cutoff');
+        assert.equal(graph.workflowEvidenceReceiptTimes[hash(check.evidence)], check.probeReceivedAt, 'Webhook probe receipt differs at the cutoff');
+      }
+      const control = controls.get(hash({ path, vantage }));
+      const declaredRetired = retired === subject.ref;
+      if (declaredRetired && !graph.truncated) {
+        assert.ok(graph.edges.some(edge => webhookSignerSources(edge, graph, subject).some(source =>
+          source.kind === 'credential-retirement-enrollment' && source.path === path)), 'Graph omitted the enrolled webhook retirement control');
+      }
+      const retirementRecord = check?.decisions?.find(item => item.purpose === 'retirement');
+      if (declaredRetired && fresh && retirementRecord?.status === 'rejected' && typeof retirementRecord.receivedAt === 'string' &&
+          control?.status !== 'still-accepted' && !graph.truncated) {
+        assert.equal(control?.status, 'rejected', 'Graph omitted the signed webhook retirement rejection');
+        assert.equal(control.evidenceSha256, hash(retirementRecord.evidence), 'Webhook retirement decision differs from workflow health');
+        assert.equal(graph.workflowEvidenceReceiptTimes[control.evidenceSha256], retirementRecord.receivedAt,
+          'Webhook retirement receipt differs at the cutoff');
+      }
+      const retiredStatus = control?.evidenceSha256 && typeof graph.workflowEvidenceReceiptTimes?.[control.evidenceSha256] === 'string'
+        ? control.status : 'unknown';
+      return { node: node?.id ?? null, path, vantage, verifier, owner: pathHealth?.owner ?? node?.owner ?? graph.owner,
+        ownerSource: pathHealth?.ownerSource ?? (node?.owner ? 'path' : 'workflow-fallback'),
+        accepted: current ? signer ? 'matched' : 'different-key' : 'unknown',
+        attempt: signer ? { status: operation.status, reason: event.reason, operationSha256: event.operationSha256,
+          evidenceSha256: hash(operation.evidence), receivedAt: operation.receivedAt } : null,
+        applicationOutcome: signer && check.outcome ? { status: check.outcome.status,
+          evidenceSha256: check.outcome.evidence ? hash(check.outcome.evidence) : null,
+          receivedAt: check.outcome.receivedAt ?? null } : null,
+        retirement: declaredRetired ? retiredStatus : null, retirementEvidenceSha256: control?.evidenceSha256 ?? null };
+    });
+  });
+  const gaps = bindings.flatMap(row => {
+    if (row.accepted === 'unknown') return [{ ...row, reason: 'No current accepted webhook signing decision' }];
+    if (row.retirement === 'unknown') return [{ ...row, reason: 'No current conclusive webhook retirement check' }];
+    return [];
+  });
+  return { bindings, gaps };
+}
+
 function federationBindings(graph, input, subject, scope) {
   if (input.direction !== 'consumers' || graph.federatedAudienceEvidence !== true) return [];
   const field = subject.kind === 'issuer' ? 'issuerSha256' : subject.kind === 'audience' ? 'audienceSha256' : null;
@@ -554,7 +664,9 @@ function credentialControlStatus(decision, purpose, current) {
 }
 
 function credentialRetirementChecks(graph, input, subject) {
-  if (input.direction !== 'consumers' || subject.kind !== 'credential' || !graph.retirementEnrollments) return [];
+  if (input.direction !== 'consumers' || subject.kind !== 'credential' || subject.purpose === artifactSignerPurpose || !graph.retirementEnrollments) return [];
+  const profile = subject.purpose === webhookSignerPurpose ? 'signed-webhook' :
+    subject.purpose === federatedCredentialPurpose ? 'federated-session' : null;
   const services = new Map(graph.nodes.filter(node => node.kind === 'service').map(node => [node.ref, node]));
   const evidence = new Map();
   for (const edge of graph.edges.filter(edge => edge.to === subject.id && edge.relation === 'trusts')) {
@@ -566,7 +678,7 @@ function credentialRetirementChecks(graph, input, subject) {
     }
   }
   return Object.entries(graph.retirementEnrollments).flatMap(([path, { rule, toRef, locations }]) => {
-    if (rule.retiredCredentialSha256 !== subject.ref) return [];
+    if (rule.retiredCredentialSha256 !== subject.ref || profile && rule.profile !== profile) return [];
     const service = services.get(toRef);
     return (locations?.map(location => location.id) ?? [null]).map(vantage => {
       const proof = evidence.get(hash({ path, vantage }));
@@ -847,6 +959,7 @@ const fingerprintSubjects = {
   audienceSha256: { kind: 'audience', name: 'Token audience', purpose: audiencePurpose },
   federatedCredentialSha256: { kind: 'credential', name: 'Federated signing key', purpose: federatedCredentialPurpose },
   artifactSignerSha256: { kind: 'credential', name: 'Installed artifact signing key', purpose: artifactSignerPurpose },
+  webhookSignerSha256: { kind: 'credential', name: 'Webhook signing key', purpose: webhookSignerPurpose },
   actorSha256: { kind: 'workload', name: 'Delegated agent', purpose: 'delegated-actor' },
   principalSha256: { kind: 'service-account', name: 'Represented principal', purpose: 'delegated-principal' },
 };
@@ -932,6 +1045,16 @@ function federatedCredentialSources(edge, graph, subject) {
   });
 }
 
+function webhookSignerSources(edge, graph, subject) {
+  if (edge.to !== subject.id || edge.relation !== 'trusts') return [];
+  return edge.sources.filter(source => source.kind === 'verifier' ?
+    source.rule?.profile === 'signed-webhook' && source.status === 'observed' &&
+      typeof graph.workflowEvidenceReceiptTimes?.[source.reference] === 'string' :
+    (source.kind === 'credential-retirement-enrollment' || source.kind === 'retired-credential-check') &&
+      graph.retirementEnrollments?.[source.path]?.rule.profile === 'signed-webhook' &&
+      (source.status !== 'observed' || typeof graph.workflowEvidenceReceiptTimes?.[source.reference] === 'string'));
+}
+
 function artifactSignerSources(edge, subject) {
   return edge.to === subject.id && edge.relation === 'authenticates-with' ?
     edge.sources.filter(source => source.kind === 'artifact-deployment') : [];
@@ -939,6 +1062,7 @@ function artifactSignerSources(edge, subject) {
 
 function exactTargetMatch(graph, subject) {
   if (subject.purpose === artifactSignerPurpose) return graph.edges.some(edge => artifactSignerSources(edge, subject).length);
+  if (subject.purpose === webhookSignerPurpose) return graph.edges.some(edge => webhookSignerSources(edge, graph, subject).length);
   if (subject.purpose === federatedCredentialPurpose) return graph.edges.some(edge => federatedCredentialSources(edge, graph, subject).length);
   if (subject.kind === 'consumer-digest') return matchingConsumerMaterials(graph, subject.ref).length > 0;
   if (subject.kind === 'policy') return graph.policy === subject.ref;
@@ -965,7 +1089,8 @@ function targetWorkflowInput(input, graph, exactSubject) {
     ...(exactSubject.kind === 'algorithm' ? { algorithmRef: exactSubject.ref } :
       exactSubject.kind === 'consumer-digest' ? { consumerDigestSha256: exactSubject.ref } :
       exactSubject.purpose === federatedCredentialPurpose ? { federatedCredentialSha256: exactSubject.ref } :
-      exactSubject.purpose === artifactSignerPurpose ? { artifactSignerSha256: exactSubject.ref } : { subject: exactSubject.id }),
+      exactSubject.purpose === artifactSignerPurpose ? { artifactSignerSha256: exactSubject.ref } :
+      exactSubject.purpose === webhookSignerPurpose ? { webhookSignerSha256: exactSubject.ref } : { subject: exactSubject.id }),
     ...(Object.hasOwn(delegatedRoles, exactSubject.purpose) && { identityRole: exactSubject.purpose }) };
 }
 
@@ -1145,7 +1270,8 @@ export class TrustGraph {
   }
 
   view(target, id, now = Date.now(), includeEvidence = false, state = this.#targetState(target, now),
-    { certificateFingerprint, policyFingerprint, federatedCredentialFingerprint, artifactSignerFingerprint, consumerMaterialSearch = false } = {}) {
+    { certificateFingerprint, policyFingerprint, federatedCredentialFingerprint, artifactSignerFingerprint, webhookSignerFingerprint,
+      consumerMaterialSearch = false } = {}) {
     const scope = this.trust.scope(target);
     const { topology, discoveryHealth } = state;
     const workflow = state.workflows.find(item => item.id === id);
@@ -1530,7 +1656,15 @@ export class TrustGraph {
     const hiddenRequired = (topology.corrections ?? []).filter(({ kind, value }) => kind === 'path' && value.workflow === id && value.hidden)
       .map(({ value }) => hash({ from: value.from, to: value.to })).filter(path => required.has(path)).sort();
     const workflowPathReview = { required: [...required].sort(), reviewed: reviewedWorkflowPaths(workflow), hiddenRequired };
-    const retained = new Set([federatedCredentialLookup?.reportSha256, artifactSignerLookup?.healthSha256,
+    const webhookSignerLookup = webhookSignerFingerprint !== undefined && {
+      fingerprint: webhookSignerFingerprint, paths: webhookSignerPaths(workflow.health), healthSha256: null,
+    };
+    if (webhookSignerLookup && workflow.policy) {
+      const document = this.trust.healthReport(target, id, now);
+      webhookSignerLookup.healthSha256 = hash(document);
+      proof.set(webhookSignerLookup.healthSha256, document);
+    }
+    const retained = new Set([federatedCredentialLookup?.reportSha256, artifactSignerLookup?.healthSha256, webhookSignerLookup?.healthSha256,
       ...(artifactSignerLookup?.receipts ?? []), ...sources.flatMap(source => [source.receipt, source.completeReceipt]),
       ...selected.flatMap(edge => edge.sources.flatMap(source => [source.reference, source.probe]))]);
     const receiptTimes = Object.fromEntries([...workflowEvidenceReceiptTimes].filter(([reference]) => retained.has(reference)));
@@ -1540,6 +1674,7 @@ export class TrustGraph {
       ...(policyLookup && { policyLookup }),
       ...(federatedCredentialLookup && { federatedCredentialLookup }),
       ...(artifactSignerLookup && { artifactSignerLookup }),
+      ...(webhookSignerLookup && { webhookSignerLookup }),
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
       ...(Object.keys(httpsLocations).length && { requiredHttpsLocations: httpsLocations, tlsServerKeyEvidence: true }),
       ...(Object.keys(ldapsLocations).length && { requiredLdapsLocations: ldapsLocations }),
@@ -1629,6 +1764,7 @@ export class TrustGraph {
         ...(exactSubject?.kind === 'policy' && { policyFingerprint: exactSubject.ref }),
         ...(exactSubject?.purpose === federatedCredentialPurpose && { federatedCredentialFingerprint: exactSubject.ref }),
         ...(exactSubject?.purpose === artifactSignerPurpose && { artifactSignerFingerprint: exactSubject.ref }),
+        ...(exactSubject?.purpose === webhookSignerPurpose && { webhookSignerFingerprint: exactSubject.ref }),
         consumerMaterialSearch: exactSubject?.kind === 'consumer-digest',
       });
       truncated ||= candidate.truncated;
@@ -1655,12 +1791,14 @@ export class TrustGraph {
         revision: graph.revision, owner: graph.owner, nodes: graph.nodes, gaps });
     };
     const policyEvaluations = [];
-    const federatedCredentials = [];
+    const credentialBindings = [];
+    const credentialField = subject?.purpose === webhookSignerPurpose ? 'webhookSigners' : 'federatedCredentials';
     function credentialScope(graph) {
+      if (subject?.purpose === webhookSignerPurpose) return webhookSignerCoverage(graph, subject, scope, coordinatorBuild);
       return subject?.purpose === federatedCredentialPurpose ? federatedCredentialCoverage(graph, subject, scope) : null;
     }
     function includeCredentialScope(graph, coverage) {
-      if (coverage?.bindings.length) federatedCredentials.push({ workflow: graph.workflow, name: graph.name, bindings: coverage.bindings });
+      if (coverage?.bindings.length) credentialBindings.push({ workflow: graph.workflow, name: graph.name, bindings: coverage.bindings });
     }
     for (const { graph } of records) {
       const policy = subject?.kind === 'policy' ? policyLookupEvidence(graph, scope) : null;
@@ -1718,7 +1856,7 @@ export class TrustGraph {
     ...(federation.length && { federation }),
     ...(delegation.length && { delegation }),
     ...(policyEvaluations.length && { policyEvaluations }),
-    ...(federatedCredentials.length && { federatedCredentials }),
+    ...(credentialBindings.length && { [credentialField]: credentialBindings }),
     evidence: seal(payload, scope.privateKey) };
   }
 }
@@ -1783,7 +1921,8 @@ export function verifyTargetGraphImpact(payload, scope) {
   const subject = exactSubject ?? withTlsServerKey(verifyTlsCertificateRoles(payload, baseCoverage, payload.records), payload.records);
   const coverageProtocol = graphCoverageProtocol(subject);
   const policyEvaluations = [];
-  const federatedCredentials = [];
+  const credentialBindings = [];
+  const credentialField = subject?.purpose === webhookSignerPurpose ? 'webhookSigners' : 'federatedCredentials';
   if (Object.hasOwn(payload, 'includeConsumerCoverage')) assert.ok(payload.includeConsumerCoverage === true && subject?.consumer,
     'Consumer coverage requires a supported trust material query');
   if (Object.hasOwn(payload, 'coverageRecords')) assert.ok(subject, 'Coverage-only records require a supported trust query');
@@ -1794,6 +1933,10 @@ export function verifyTargetGraphImpact(payload, scope) {
     if (exactSubject?.purpose === federatedCredentialPurpose || Object.hasOwn(item.graph, 'federatedCredentialLookup')) {
       assert.ok(exactSubject?.purpose === federatedCredentialPurpose && item.graph.federatedCredentialLookup?.fingerprint === exactSubject.ref,
         'Workflow verifier cache scope differs from the target credential query');
+    }
+    if (exactSubject?.purpose === webhookSignerPurpose || Object.hasOwn(item.graph, 'webhookSignerLookup')) {
+      assert.ok(exactSubject?.purpose === webhookSignerPurpose && item.graph.webhookSignerLookup?.fingerprint === exactSubject.ref,
+        'Workflow webhook signer scope differs from the target query');
     }
     if (exactSubject?.purpose === artifactSignerPurpose || Object.hasOwn(item.graph, 'artifactSignerLookup')) {
       assert.ok(exactSubject?.purpose === artifactSignerPurpose && item.graph.artifactSignerLookup?.fingerprint === exactSubject.ref,
@@ -1824,7 +1967,7 @@ export function verifyTargetGraphImpact(payload, scope) {
   }
   function recordCoverage(graph, policy, credential) {
     if (policy?.evaluation) policyEvaluations.push(policy.evaluation);
-    if (credential?.bindings.length) federatedCredentials.push({ workflow: graph.workflow, name: graph.name, bindings: credential.bindings });
+    if (credential?.bindings.length) credentialBindings.push({ workflow: graph.workflow, name: graph.name, bindings: credential.bindings });
     const gaps = policy?.gaps ?? credential?.gaps ?? targetCoverageGaps(graph, subject, scope);
     if (gaps.length) coverageWorkflows.push({ workflow: graph.workflow, name: graph.name,
       revision: graph.revision, owner: graph.owner, gaps });
@@ -1843,12 +1986,12 @@ export function verifyTargetGraphImpact(payload, scope) {
     observedAlternatives.push(...valid.observedAlternatives.map(alternative => ({
       workflow: valid.workflow, revision: valid.revision, ...alternative,
     })));
-    recordCoverage(item.graph, valid.policyCoverage, valid.federatedCredentialCoverage);
+    recordCoverage(item.graph, valid.policyCoverage, valid.webhookSignerCoverage ?? valid.federatedCredentialCoverage);
   }
   for (const item of coverageRecords) {
     assert.deepEqual(item.input, { revision: item.graph.revision, subject: item.graph.root, direction: 'dependencies', action: payload.input.action });
     const valid = verifyRecord(item);
-    const gaps = recordCoverage(item.graph, valid.policyCoverage, valid.federatedCredentialCoverage);
+    const gaps = recordCoverage(item.graph, valid.policyCoverage, valid.webhookSignerCoverage ?? valid.federatedCredentialCoverage);
     if (exactSubject) {
       assert.ok(!exactTargetMatch(item.graph, exactSubject), 'A target dependency was classified as a nonmatch');
     } else {
@@ -1870,7 +2013,7 @@ export function verifyTargetGraphImpact(payload, scope) {
     ...(federation.length && { federation }),
     ...(delegation.length && { delegation }),
     ...(policyEvaluations.length && { policyEvaluations }),
-    ...(federatedCredentials.length && { federatedCredentials }),
+    ...(credentialBindings.length && { [credentialField]: credentialBindings }),
     truncated: payload.truncated, at: payload.at, ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }),
     ...(coordinatorBuild && { coordinatorBuild }) };
 }
@@ -2840,8 +2983,13 @@ export function verifyGraphImpact(payload, scope) {
     ...(graph.discoveryHealth && { discoveryCoverage: graph.discoveryHealth.coverage }),
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }),
     ...(coordinatorBuild && { coordinatorBuild }), ...(policyCoverage && { policyCoverage }),
+    ...(graph.webhookSignerLookup && { webhookSignerCoverage: webhookSignerCoverage(graph, {
+      kind: 'credential', purpose: webhookSignerPurpose, ref: graph.webhookSignerLookup.fingerprint,
+      id: nodeId(added('credential', graph.webhookSignerLookup.fingerprint)),
+    }, scope, coordinatorBuild) }),
     ...(cacheLookup && { federatedCredentialCoverage: federatedCredentialCoverage(graph, {
-      kind: 'credential', ref: cacheLookup.fingerprint, id: nodeId(added('credential', cacheLookup.fingerprint)),
+      kind: 'credential', purpose: federatedCredentialPurpose, ref: cacheLookup.fingerprint,
+      id: nodeId(added('credential', cacheLookup.fingerprint)),
     }, scope, federatedCache) }) };
 }
 
@@ -2850,7 +2998,7 @@ export function traverseGraph(graph, input) {
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   let subject;
   let starts;
-  const exactSigningKey = ['federatedCredentialSha256', 'artifactSignerSha256'].find(field => Object.hasOwn(input, field));
+  const exactSigningKey = ['federatedCredentialSha256', 'artifactSignerSha256', 'webhookSignerSha256'].find(field => Object.hasOwn(input, field));
   if (exactSigningKey) {
     assert.ok(input.direction === 'consumers' && !Object.hasOwn(input, 'subject'), 'Trace consumers from a signing-key fingerprint');
     subject = exactTargetSubject({ scope: 'target', direction: input.direction, action: input.action,
@@ -2906,11 +3054,15 @@ export function traverseGraph(graph, input) {
       if (starts.has(state.id) && ((identity && !delegatedIdentityEdge(edge, identity)) ||
         (subject.kind === 'consumer-digest' && !consumerMaterialEdge(edge, nodes, subject.ref)))) continue;
       const artifactStart = starts.has(state.id) && subject.purpose === artifactSignerPurpose;
+      const webhookStart = starts.has(state.id) && subject.purpose === webhookSignerPurpose;
       let sources = edge.sources;
       if (starts.has(state.id) && subject.purpose === federatedCredentialPurpose) sources = federatedCredentialSources(edge, graph, subject);
       if (artifactStart) sources = artifactSignerSources(edge, subject);
+      if (webhookStart) sources = webhookSignerSources(edge, graph, subject);
       if (state.artifactReceipts) sources = edge.relation === 'runs' ?
         sources.filter(source => source.kind === 'artifact-deployment' && state.artifactReceipts.has(source.reference)) : [];
+      if (state.webhookReceipts) sources = edge.relation === 'verifies-with' ?
+        sources.filter(source => source.kind === 'verifier' && state.webhookReceipts.has(source.reference)) : [];
       if (!sources.length) continue;
       const id = reverse ? edge.from : edge.to;
       if (seen.has(id)) continue;
@@ -2919,7 +3071,8 @@ export function traverseGraph(graph, input) {
         sources.some(source => source.status === 'declared') ? 1 : 2;
       const status = (nodes.get(id).kind === 'partner' || nodes.get(state.id).kind === 'partner') && edgeLevel !== 0 ? 2 : edgeLevel;
       queue.push({ id, level: Math.max(state.level, status), route: [...state.route, edge.id],
-        ...(artifactStart && { artifactReceipts: new Set(sources.map(source => source.reference)) }) });
+        ...(artifactStart && { artifactReceipts: new Set(sources.map(source => source.reference)) }),
+        ...(webhookStart && nodes.get(id).kind === 'verifier' && { webhookReceipts: new Set(sources.map(source => source.reference)) }) });
     }
   }
   for (const edge of graph.edges) {

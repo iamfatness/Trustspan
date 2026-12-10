@@ -12,6 +12,7 @@ import { digest, evidenceKeyId, openSignedEnvelope, seal, target } from '../src/
 import { accessSessionKind } from '../src/release-identity.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
+import { TrustGraph } from '../src/trust-graph.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
@@ -25,6 +26,7 @@ const endpointId = 'ep_checkout';
 const issuerSha256 = hash('fixture-order-publisher');
 const audienceSha256 = hash(endpointId);
 const retiredCredentialSha256 = evidenceKeyId(predecessor.publicKey);
+const activeCredentialSha256 = evidenceKeyId(active.publicKey);
 const policy = hash('Fixture webhook retirement policy');
 const telemetrySource = 'webhook-gateway-runtime';
 const manifest = { schemaVersion: 1, environment: 'stage', targetId: workflow, topology: 'operator-runner',
@@ -79,7 +81,14 @@ try {
     path.id = stageWorkflow.affected;
   }
   const snapshotHash = stage ? (await requestStage('reviewer', stageBase)).snapshotHash :
-    hash(trust.discover(targetId, { workflows: [{ id: workflow, name: 'Partner intake', entry: orders, edges: [path] }] }, clock));
+    hash(trust.discover(targetId, { workflows: [{ id: workflow, name: 'Partner intake', entry: orders, edges: [path] }],
+      services: [orders], unmatched: [] }, clock));
+  const graph = !stage && new TrustGraph(trust, { map: () => trust.snapshot(targetId) });
+  const lookup = async webhookSignerSha256 => {
+    const input = { scope: 'target', direction: 'consumers', action: 'revoke', webhookSignerSha256 };
+    return (stage ? await requestStage('reviewer', '/trust-settings/' + targetId + '/graph-impact', input) :
+      graph.report(targetId, null, input, clock)).evidence;
+  };
   const decision = { profile: 'signed-webhook', action: 'receive-order', source: 'order-webhook-verifier', signer: evidenceKeyId(decisionKey),
     issuerSha256, audienceSha256, retiredCredentialSha256 };
   const outcome = { assertion: 'order-recorded', source: 'order-inbox', provenance: 'application' };
@@ -189,11 +198,13 @@ try {
   const report = async () => (stage ? await stageAction('reviewer', 'runtime-report?includeWindowReceipts=true') :
     trust.runtimeReport(targetId, workflow, clock, { includeWindowReceipts: true })).evidence;
   const unpackHealth = document => openSignedEnvelope(document, 'workflow-health', [scope.coordinator]).payload;
+  const signerLookups = { unobserved: await lookup(activeCredentialSha256) };
   const baselineOperation = await submit('before', 202, { keys: [predecessor, active] });
   await submit('before', 403, { id: 'msg_retire_initial', keys: [predecessor], route: '/retirement' });
   await acknowledge(baselineOperation, true);
   const baseline = await health();
   assert.equal(unpackHealth(baseline).paths[0].status, 'healthy');
+  signerLookups.baseline = await lookup(activeCredentialSha256);
 
   inbox.close();
   inbox = new DatabaseSync(appPath);
@@ -211,9 +222,11 @@ try {
   await acknowledge(future, false);
   const retired = await submit('retired', 403, { keys: [predecessor] });
   await acknowledge(retired, false);
+  signerLookups.denied = await lookup(retiredCredentialSha256);
   inboxUnavailable = true;
   await submit('inbox_unavailable', 403);
   inboxUnavailable = false;
+  signerLookups.inboxUnavailable = await lookup(activeCredentialSha256);
   const degraded = await report();
   const result = verifyTrustExport(degraded, 'trust-runtime-report', scope, new Map(), clock);
   assert.deepEqual(result.operationLinks.filter(link => link.verifierResult === null).map(link => link.operationSha256),
@@ -225,22 +238,34 @@ try {
   await submit('recovered', 403, { id: 'msg_retire_expired', keys: [predecessor], route: '/retirement', skew: -121 });
   const unverifiedRetirement = await health();
   assert.equal(unpackHealth(unverifiedRetirement).paths[0].decisions[1].status, 'unverified');
+  signerLookups.inconclusive = await lookup(retiredCredentialSha256);
   await submit('recovered', 403, { id: 'msg_retire_final', keys: [predecessor], route: '/retirement' });
   const pending = await health();
   assert.equal(unpackHealth(pending).incident.open, true);
   assert.equal(unpackHealth(pending).paths[0].outcome.status, 'missing');
+  signerLookups.pendingActive = await lookup(activeCredentialSha256);
+  signerLookups.pendingRetired = await lookup(retiredCredentialSha256);
   await acknowledge(finalOperation, true);
   const recovery = stage ? await stageAction('reviewer', 'incident-export?id=' + incident.id) :
     trust.exportIncident(targetId, workflow, incident.id, clock);
   assert.equal(verifyTrustExport(recovery, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
   assert.equal(inbox.prepare('SELECT COUNT(*) AS count FROM delivery').get().count, 2);
   const recovered = await report();
+  signerLookups.recovered = await lookup(activeCredentialSha256);
+  signerLookups.absent = await lookup(hash('Unseen webhook signing key'));
+  if (!stage) {
+    const modified = openSignedEnvelope(signerLookups.pendingActive, 'trust-target-graph-impact', [scope.coordinator]).payload;
+    const activeGraph = modified.records[0].graph;
+    delete activeGraph.documents[activeGraph.webhookSignerLookup.healthSha256];
+    assert.throws(() => verifyTrustExport(seal(modified, coordinator.privateKey), 'trust-target-graph-impact', scope, new Map(), clock),
+      /Signed webhook workflow health is missing/);
+  }
   assert.ok(!JSON.stringify(openSignedEnvelope(recovered, 'trust-runtime-report', [scope.coordinator]).payload).includes('private-order-payload'));
 
   if (process.env.TRUSTSPAN_WEBHOOK_EVIDENCE) {
     const sourceRevision = process.env.GITHUB_SHA ?? 'd'.repeat(40);
     const checkpoints = { schemaVersion: 1, workflow, policy, version, path: path.id, telemetrySource,
-      baseline, degraded, unverifiedRetirement, pending, recovery, recovered };
+      baseline, degraded, unverifiedRetirement, pending, recovery, recovered, signerLookups };
     let packet;
     if (stage) {
       const session = await requestStage('reviewer', '/session/evidence?target=' + targetId);

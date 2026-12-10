@@ -4558,6 +4558,31 @@ try {
     assert.ok(await freshnessCard.evaluate(element => element.scrollWidth <= element.clientWidth));
   }
   console.log('Chrome verified the expired observer, support group, and probe cutoff against downloaded signed health.');
+  await openView(page, 'Trust setup');
+  await settingsView.selectOption('graph');
+  await page.getByRole('heading', { name: 'Directed trust graph' }).waitFor();
+  const webhookLookup = page.getByText('Find a webhook signing key', { exact: true });
+  await webhookLookup.press('Enter');
+  const webhookSearch = webhookLookup.locator('..');
+  const retiredPublisher = ledgerVerifier.retiredCredentialSha256;
+  await webhookSearch.getByLabel('Webhook signing key fingerprint', { exact: true }).fill(retiredPublisher.toUpperCase());
+  const webhookRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/graph-impact'));
+  await webhookSearch.getByRole('button', { name: 'Trace webhook signer consumers', exact: true }).click();
+  assert.deepEqual((await webhookRequest).postDataJSON(), {
+    webhookSignerSha256: retiredPublisher, action: 'revoke', scope: 'target', direction: 'consumers',
+  });
+  const webhookEvidence = webhookSearch.getByRole('heading', { name: 'Webhook signing evidence', exact: true }).locator('..');
+  await webhookEvidence.locator('summary').getByText('Checkout observer freshness', { exact: true }).press('Enter');
+  await webhookEvidence.getByText(/Accepted use Unknown · Retirement check Unknown/i).waitFor();
+  await webhookEvidence.getByText(/coverage-order-verifier · Default observer · Ledger support/).waitFor();
+  const webhookDownload = page.waitForEvent('download');
+  await webhookSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+  const webhookProof = verifyTrustExport(JSON.parse(readFileSync(await (await webhookDownload).path(), 'utf8')), 'trust-target-graph-impact', scope);
+  assert.equal(webhookProof.subject.ref, retiredPublisher);
+  const [publisherScope] = webhookProof.webhookSigners.find(item => item.workflow === coverageWorkflow).bindings;
+  assert.deepEqual([publisherScope.path, publisherScope.owner.id, publisherScope.accepted, publisherScope.retirement],
+    [ledgerPath.id, 'coverage-ledger-support', 'unknown', 'unknown']);
+  console.log('Chrome verified exact webhook signer lookup, scoped Unknowns, and the signed download.');
   console.log('Chrome verified optional adapter path review and removal, trust and source enrollment, advisory review, owner notification, graph queries, audience enrollment, issuer actions, signed reports, planned rollout destination bindings, HTTPS CA control approval, and emergency approval.');
 } finally {
   await browser?.close();
