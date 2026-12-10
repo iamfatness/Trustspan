@@ -276,15 +276,19 @@ try {
     const notice = await requestStage('operator', risk + '?operation=notify', {
       advisory: reviewed.advisory.id, revision: reviewed.revision, workflow });
     const deadline = Date.now() + 20_000;
+    let delivery;
     do {
       const document = await requestStage('reviewer', risk + '?notification=' + notice.id);
-      if (verifyRiskNotification(document, scope).status === 'delivered') {
+      delivery = verifyRiskNotification(document, scope);
+      if (delivery.status === 'delivered') {
         advisoryDispatch = { document };
         break;
       }
       await delay(250);
     } while (Date.now() < deadline);
-    assert.ok(advisoryDispatch, 'Installed coordinator did not deliver the webhook signature advisory');
+    assert.ok(advisoryDispatch, 'Installed webhook advisory delivery status ' + JSON.stringify({
+      status: delivery.status, hold: delivery.delivery.hold?.reason, routes: delivery.delivery.routes,
+    }));
   }
   if (process.env.TRUSTSPAN_WEBHOOK_EVIDENCE) {
     const sourceRevision = process.env.GITHUB_SHA ?? 'd'.repeat(40);
