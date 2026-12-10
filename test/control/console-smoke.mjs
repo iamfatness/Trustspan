@@ -1844,6 +1844,69 @@ try {
   assert.equal(enrolled.workflows[0].consumers[0].declaredDigest, consoleBundle.digest);
   assert.deepEqual(enrolled.workflows[0].consumers[0].declaredBundle, consoleBundle);
   assert.equal(enrolled.workflows[0].telemetry[0].source, 'edge-listener');
+  await openView(page, 'Trust setup');
+  await settingsView.selectOption('graph');
+  const identityLookup = page.getByText('Find a delegated identity', { exact: true });
+  await identityLookup.press('Enter');
+  const identitySearch = identityLookup.locator('..');
+  const lookupRole = identitySearch.getByLabel('Identity role', { exact: true });
+  const identityDigest = identitySearch.getByLabel('Identity digest', { exact: true });
+  const identityTrace = identitySearch.getByRole('button', { name: 'Trace identity consumers', exact: true });
+  const downloadIdentityLookup = async () => {
+    const pending = page.waitForEvent('download');
+    await identitySearch.getByRole('button', { name: 'Download signed graph report' }).click();
+    return JSON.parse(readFileSync(await (await pending).path(), 'utf8'));
+  };
+  await identityDigest.fill(delegatedActor.toUpperCase());
+  await identityDigest.press('Enter');
+  const identityCoverage = identitySearch.getByRole('heading', { name: 'Unknown delegated identity coverage' });
+  await identityCoverage.waitFor();
+  const identityResult = identityCoverage.locator('..');
+  const bindingsHeading = identityResult.getByRole('heading', { name: 'Agent and principal bindings' });
+  const identityBindings = bindingsHeading.locator('xpath=following-sibling::details[1]');
+  await identityBindings.locator('summary').press('Enter');
+  const operationsOwner = 'Payments support';
+  await identityBindings.getByText('Enrolled agent ' + delegatedActor.slice(0, 12) + ' · Enrolled principal ' +
+    delegatedPrincipal.slice(0, 12) + ' · ' + operationsOwner, { exact: true }).first().waitFor({ state: 'visible' });
+  const agentLookupEvidence = await downloadIdentityLookup();
+  const agentLookupReview = verifyTrustExport(agentLookupEvidence, 'trust-target-graph-impact', scope);
+  assert.equal(agentLookupReview.subject.kind, 'workload');
+  assert.equal(agentLookupReview.subject.ref, delegatedActor);
+  assert.deepEqual(agentLookupReview.delegation[0].bindings.map(row => [row.vantage, row.owner.name, row.status]),
+    [['east-client', operationsOwner, 'unknown'], ['west-client', operationsOwner, 'unknown']]);
+  const previousViewport = page.viewportSize();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS) {
+      await identitySearch.locator('form').screenshot({ path: join(process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS, 'delegated-lookup-' + width + '.png') });
+      await identityResult.screenshot({ path: join(process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS, 'delegated-coverage-' + width + '.png') });
+    }
+  }
+  await page.setViewportSize(previousViewport);
+  await lookupRole.selectOption('principalSha256');
+  assert.equal(await identityCoverage.count(), 0);
+  await identityTrace.click();
+  await identitySearch.getByText('No workflows matched this principal in the search.', { exact: true }).waitFor();
+  const noPrincipalEvidence = await downloadIdentityLookup();
+  const noPrincipal = verifyTrustExport(noPrincipalEvidence, 'trust-target-graph-impact', scope);
+  assert.equal(noPrincipal.subject.ref, delegatedActor);
+  assert.equal(noPrincipal.matched, 0);
+  await identityDigest.fill(delegatedPrincipal);
+  await identityTrace.click();
+  await identityCoverage.waitFor();
+  const principalLookupEvidence = await downloadIdentityLookup();
+  const principalLookupReview = verifyTrustExport(principalLookupEvidence, 'trust-target-graph-impact', scope);
+  assert.equal(principalLookupReview.subject.kind, 'service-account');
+  assert.equal(principalLookupReview.subject.ref, delegatedPrincipal);
+  assert.equal(principalLookupReview.matched, 1);
+  if (process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS) {
+    writeFileSync(join(process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS, 'agent-impact.json'), JSON.stringify(agentLookupEvidence) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS, 'principal-impact.json'), JSON.stringify(principalLookupEvidence) + '\n');
+    writeFileSync(join(process.env.TRUSTSPAN_DELEGATED_LOOKUP_SCREENSHOTS, 'verification.json'), JSON.stringify(verification) + '\n');
+  }
+  await openView(page, 'Trust health');
+  console.log('Chrome verified role-specific delegated identity search, attributed Unknown observers, and signed agent and principal reports.');
   const nextDigest = hash('fixture successor bundle');
   for (const [stage, digest, source] of [['issued', nextDigest, issuingObserver], ['distributed', nextDigest, distributionObserver],
     ['loaded', consoleBundle.digest, runtimeObserver]]) {
