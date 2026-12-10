@@ -6,6 +6,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
+import { importCbomDeclarations } from '../../src/trust-cbom-import.mjs';
 import { verifyWorkflowCoverage } from '../../src/trust-workflow-coverage.mjs';
 import { assertPilotApprovedDestinations, createPilotReviewBundle, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
@@ -93,6 +94,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
         ...(report.pendingGraph && { pendingGraph: report.pendingGraph }),
         ...(report.dependencyGraph && { dependencyGraph: report.dependencyGraph }),
         ...(report.signedCbom && { signedCbom: report.signedCbom }),
+        ...(Object.hasOwn(report, 'cbomImport') && { cbomImport: report.cbomImport }),
         ...(report.traceOutageGraph && { traceOutageGraph: report.traceOutageGraph }),
         ...(report.partnerConsumerImpact && { partnerConsumerImpact: report.partnerConsumerImpact }),
         ...(report.pilotEnrollment && { pilotEnrollment: report.pilotEnrollment }),
@@ -213,6 +215,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
   }
   let workflowCbomVerified = false;
   let boundCbomVerified = false;
+  let cbomImportVerified = false;
   if (report.signedCbom) {
     const coverage = verifyCbomCoverage(report.signedCbom, report.missingObserver, scope);
     assert.equal(coverage.workflowRevision, manifest.version);
@@ -229,7 +232,40 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     assert.equal(partner.supportGroup, manifest.supportGroup);
     assert.equal(partner.tlsCoverage, 'observed');
     assert.equal(partner.certificateSha256, path(gap, 'partner').identitySha256);
+    if (Object.hasOwn(report, 'cbomImport')) {
+      assert.ok(binding && boundCbomVerified && workflowCbomVerified && report.baselineHealth && report.pilotEnrollment,
+        'The CycloneDX import needs a signed pilot baseline and bound workflow inventory');
+      const declarations = importCbomDeclarations([report.cbomImport], new Set([manifest.paths.internal]));
+      const [declaration] = declarations;
+      const { payload: baseline } = openSignedEnvelope(report.baselineHealth, 'workflow-health', [scope.coordinator]);
+      const baselineInternal = path(baseline, 'internal');
+      assert.deepEqual(declaration.assets, [
+        { kind: 'certificate', digest: baselineInternal.identitySha256 },
+        { kind: 'public-key', digest: baselineInternal.transport?.publicKeySha256 },
+      ], 'The imported selection differs from the intake certificate and key observed at baseline');
+      for (const snapshot of [baseline, failed, denied, waiting, gap]) {
+        assert.deepEqual(snapshot.cbomDeclarations, declarations, 'Workflow health retained a different CycloneDX declaration');
+      }
+      const [fromRef, toRef] = scenario.paths.internal;
+      for (const document of [report.pilotBaselineGraph, report.pendingGraph, report.dependencyGraph, report.partnerConsumerImpact]) {
+        assert.ok(document, 'Missing one of the pilot graphs carrying the CycloneDX declaration');
+        const { payload: { graph } } = openSignedEnvelope(document, 'trust-graph-impact', [scope.coordinator]);
+        assert.deepEqual(graph.cbomImports?.declarations, [{ ...declaration, fromRef, toRef }],
+          'The CycloneDX declaration in the graph differs from the selected source components');
+      }
+      assert.deepEqual(coverage.pairs.filter(pair => pair.cbomDeclarations), [internal]);
+      assert.equal(internal.tlsServerKeyCoverage, 'unknown');
+      assert.equal(internal.tlsServerKeyRef, undefined);
+      assert.deepEqual(internal.cbomDeclarations.map(({ bomSha256, references }) => [bomSha256, references.length]),
+        [[declaration.bomSha256, declaration.assets.length]]);
+      const control = coverage.pairs.find(pair => pair.path === manifest.paths.control);
+      assert.equal(control.tlsServerKeyCoverage, 'observed');
+      assert.equal(control.certificateSha256, baselineInternal.identitySha256);
+      assert.equal(control.transport.publicKeySha256, baselineInternal.transport.publicKeySha256);
+      cbomImportVerified = true;
+    }
   }
+  if (Object.hasOwn(report, 'cbomImport')) assert.ok(cbomImportVerified, 'Missing signed pilot CycloneDX import coverage');
   if (report.traceOutageGraph) {
     verifyTrustExport(report.traceOutageGraph, 'trust-graph-impact', scope);
     const { payload: { graph, input } } = openSignedEnvelope(report.traceOutageGraph, 'trust-graph-impact', [scope.coordinator]);
@@ -420,6 +456,7 @@ export function verifyPartnerOutage(report, source, requireBinding = false) {
     ...(report.signedCbom && { cbomCoverageVerified: true }),
     ...(workflowCbomVerified && { workflowCbomVerified }),
     ...(boundCbomVerified && { boundCbomVerified }),
+    ...(cbomImportVerified && { cbomImportVerified }),
     ...(report.traceOutageGraph && { traceOutageVerified: true }),
     ...(report.partnerConsumerImpact && pilotReviewVerified && { certificateImpactVerified: true }),
     ...(pilotReviewVerified && { pilotReviewVerified }),
@@ -447,10 +484,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     '--require-pilot-bundle', '--require-approved-destinations', '--require-pilot-ci-ownership', '--require-authorized-pilot-order',
     '--require-coordinator-build', '--require-pilot-incident-window', '--require-control-outcome', '--require-preflight-capture',
     '--require-connector-origins', '--require-partner-relationship', '--require-pilot-export-builds', '--require-workflow-cbom', '--require-bound-cbom',
-    '--require-bound-https-endpoints', '--require-probe-receipt-timing', '--require-transport-confirmation', '--require-cbom-probe-receipts',
+    '--require-bound-https-endpoints', '--require-probe-receipt-timing', '--require-transport-confirmation', '--require-cbom-probe-receipts', '--require-cbom-import',
     '--require-discovery-checkpoints', '--require-order-receipt-window', '--require-native-webhook-receipts', '--require-webhook-receipt-timing'];
   assert.ok(report && flags.every(flag => ['--require-binding', '--require-graph', ...pilotFlags].includes(flag)),
-    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints] [--require-probe-receipt-timing] [--require-transport-confirmation] [--require-cbom-probe-receipts] [--require-discovery-checkpoints] [--require-order-receipt-window] [--require-native-webhook-receipts] [--require-webhook-receipt-timing]');
+    'Usage: node test/control/verify-partner-outage.mjs report.json [source-commit] [--require-coordinator-build] [--require-pilot-incident-window] [--require-control-outcome] [--require-preflight-capture] [--require-connector-origins] [--require-partner-relationship] [--require-pilot-export-builds] [--require-workflow-cbom] [--require-bound-cbom] [--require-bound-https-endpoints] [--require-probe-receipt-timing] [--require-transport-confirmation] [--require-cbom-probe-receipts] [--require-cbom-import] [--require-discovery-checkpoints] [--require-order-receipt-window] [--require-native-webhook-receipts] [--require-webhook-receipt-timing]');
   const evidence = JSON.parse(readFileSync(report, 'utf8'));
   const requirePilotEvidence = flags.some(flag => pilotFlags.includes(flag));
   if (flags.includes('--require-graph') || requirePilotEvidence) {
@@ -464,6 +501,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   if (flags.includes('--require-order-receipt-window')) assert.ok(result.orderReceiptWindowVerified, 'Missing verified pilot order receipt window');
   if (flags.includes('--require-workflow-cbom')) assert.ok(result.workflowCbomVerified, 'Missing workflow-scoped CBOM');
   if (flags.includes('--require-bound-cbom')) assert.ok(result.boundCbomVerified, 'Missing CBOM bound to the signed workflow health');
+  if (flags.includes('--require-cbom-import')) assert.ok(result.cbomImportVerified, 'Missing verified pilot CycloneDX declaration');
   if (flags.includes('--require-bound-https-endpoints')) assert.ok(result.httpsEndpointsVerified, 'Missing approved HTTPS endpoints for the pilot');
   const requireControlOutcome = flags.includes('--require-control-outcome');
   if (requireControlOutcome) {
