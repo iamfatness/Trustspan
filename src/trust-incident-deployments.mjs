@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { verifyReleaseExport } from './release-journal.mjs';
 import { hash, requireShape } from './release-state.mjs';
+import { unknownArtifactSignerSha256 } from './trust-decisions.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 
 export const incidentDeploymentLimit = 8;
@@ -27,13 +28,17 @@ function linkArtifactDecision(incident, deployment, path, version, maxAgeSeconds
       if (!decision?.evidence || !['accepted', 'denied', 'policy-violation'].includes(decision.status) ||
           decision.decision.profile !== 'artifact-signature' || decision.decision.artifactSha256 !== deployment.artifactSha256 ||
           !decision.receivedAt || decision.receivedAt > event.at) continue;
+      const { credentialSha256, artifactSignatureAlgorithm } = decision.decision;
+      if (credentialSha256 === unknownArtifactSignerSha256 ||
+          (artifactSignatureAlgorithm && credentialSha256 !== deployment.publisherSha256)) continue;
       const installed = deployment.observations.findLast(observation =>
         observation.receivedAt <= event.at && observation.observedAt <= decision.observedAt);
       if (installed?.status !== 'verified' ||
           Date.parse(decision.observedAt) - Date.parse(installed.observedAt) >= maxAgeSeconds * 1000) continue;
       return { installedAt: installed.observedAt, decisionAt: decision.observedAt, checkpointAt: event.at,
         observer: check.vantage ?? null, policy: checkpoint.policy, operationSha256: decision.decision.operationSha256,
-        decision: decision.status, decisionEvidenceSha256: hash(decision.evidence) };
+        decision: decision.status, decisionEvidenceSha256: hash(decision.evidence),
+        ...(artifactSignatureAlgorithm && { publisherSha256: credentialSha256, artifactSignatureAlgorithm }) };
     }
   }
   return null;

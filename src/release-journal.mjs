@@ -46,7 +46,10 @@ export function replay(events, scope, { includeArtifactDeployments = false } = {
       if (event.action === 'receipt' && state.status === 'awaiting-observation') {
         const direction = state.intent.direction;
         const artifact = direction === 'rollback' ? state.artifact.recovery : state.artifact.candidate;
-        artifactDeployments.push({ direction, artifactSha256: artifact.sha256, at: event.at, observations: [] });
+        const publisherSha256 = direction === 'rollback'
+          ? openSignedEnvelope(state.artifactRecoveryAdmission, 'artifact-admission', [scope.artifactPolicy.verifier]).payload.signer
+          : artifact.signer;
+        artifactDeployments.push({ direction, artifactSha256: artifact.sha256, publisherSha256, at: event.at, observations: [] });
       }
       if (event.action === 'observe') {
         artifactDeployments.at(-1).observations.push({ ...state.deployedArtifact, receivedAt: event.at });
