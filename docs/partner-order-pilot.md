@@ -118,11 +118,12 @@ curl -fsS --get -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
   "$TRUSTSPAN_ORIGIN/api/v1/trust-workflows/$TRUSTSPAN_TARGET/$TRUSTSPAN_WORKFLOW/incident-window" > pilot-incident-window.json
 ```
 
-Verify the Phase 1 incident from the five captures, signed incident window, signed enrollment, both preflight results, and reviewed authorization record. The reviewer uses the independently obtained `verification.json` and saves the command output with its inputs.
+Verify the Phase 1 incident with the signed enrollment, workflow captures, incident window, both connector preflights, and reviewed authorization record. Save the signed `baselineRouting` envelope from the baseline capture as `baseline-routing.json`. The reviewer uses the independently obtained `verification.json` and saves the command output with its inputs.
 
 ```sh
 node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
   --require-live-evidence --baseline-graph baseline-graph.json --pending-incident pending-incident.json \
+  --baseline-routing baseline-routing.json \
   --incident-window pilot-incident-window.json --authorization pilot-authorization.pdf \
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json > pilot-review.json
 ```
@@ -142,6 +143,7 @@ For the full handoff, download the post-recovery **Workflow CBOM evidence** pack
 ```sh
 node src/trust-pilot-review.mjs create-bundle approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
   --require-live-evidence --baseline-graph baseline-graph.json --pending-incident pending-incident.json \
+  --baseline-routing baseline-routing.json \
   --incident-window pilot-incident-window.json \
   --authorization pilot-authorization.pdf \
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json \

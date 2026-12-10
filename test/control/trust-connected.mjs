@@ -2609,11 +2609,11 @@ try {
   }
   const liveEnrollmentFile = files('live-enrollment-scope-test.json', liveEnrollment);
   const liveReviewArgs = reviewArgs.map(file => file === enrollmentFile ? liveEnrollmentFile : file);
-  liveReviewArgs.push('--require-live-evidence');
+  liveReviewArgs.push('--require-live-evidence', '--baseline-routing', files('live-baseline-routing.json', liveBaseline.baselineRouting));
   const pendingIncidentArgs = ['--pending-incident', files('pending-incident.json', pendingIncident)];
   for (const [args, error] of [
     [pendingIncidentArgs, /Live pilot verification requires the signed baseline dependency graph/],
-    [baselineGraphArgs, /Live pilot verification requires the signed pending incident response/],
+    [baselineGraphArgs, /requires complete signed notice sequences through pending response and recovery/],
   ]) {
     const result = spawnSync(process.execPath, [...liveReviewArgs, ...args], { encoding: 'utf8' });
     assert.equal(result.status, 2);
@@ -2624,6 +2624,8 @@ try {
     { encoding: 'utf8' }));
   assert.equal(strictLiveReview.baselineGraphVerified, true);
   assert.equal(strictLiveReview.pendingResponseVerified, true);
+  assert.equal(strictLiveReview.routingPreflight.status, 'matched');
+  assert.equal(strictLiveReview.noticeSequenceVerified, true);
   const implicitLiveArgs = pilotReviewArgs.map(file => file === enrollmentFile ? liveEnrollmentFile : file);
   const implicitLiveReview = spawnSync(process.execPath, implicitLiveArgs, { encoding: 'utf8' });
   assert.equal(implicitLiveReview.status, 2);
@@ -2848,8 +2850,8 @@ try {
   assert.deepEqual(pilotReview.incidentMetrics, measures);
   const incidentWithoutOpeningNotice = withoutDeliveryAcceptance(partnerRecovery, 'trust-incident-opened');
   const reviewWithoutOpeningNotice = verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, recovery: incidentWithoutOpeningNotice }, verifying);
-  assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, recovery: incidentWithoutOpeningNotice }, verifying),
-    /requires a confirmed opening notice/);
+  assert.throws(() => verifyPilotReview(liveEnrollment, { ...signedLiveInputs, recovery: incidentWithoutOpeningNotice }, verifying),
+    /Recovery omitted a signed pending destination acceptance/);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.openingNotice, 'unconfirmed');
   assert.equal(reviewWithoutOpeningNotice.responseOperatorsVerified, true);
   assert.equal(reviewWithoutOpeningNotice.incidentMetrics.routingMs, null);
@@ -2894,7 +2896,7 @@ try {
     /Bound CBOM and workflow health have different capture times/);
   assert.throws(() => verifyWorkflowCbomEvidence({ ...inventoryPacket, inventory: unboundCbom }, verifying),
     /Workflow CBOM evidence requires a signed health commitment/);
-  assert.equal(verifyPilotReview(liveEnrollment, { ...liveReviewInputs,
+  assert.equal(verifyPilotReview(liveEnrollment, { ...signedLiveInputs,
     cbomEvidence: { inventory: signedCbom, health: missingObserver },
   }, verifying).cbomCoverage.workflowScoped, true);
   assert.equal(verifiedCbom.required, coverage.requiredPairs);
@@ -2906,7 +2908,7 @@ try {
   const { payload: targetInventory } = openSignedEnvelope(targetCbom, 'trust-cbom', [verifying.coordinator]);
   assert.ok(targetInventory.bom.services.length > verifiedCbom.required);
   assert.deepEqual(verifyCbomCoverage(targetCbom, missingObserver, verifying).pairs, coverage.pairs);
-  assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs,
+  assert.throws(() => verifyPilotReview(liveEnrollment, { ...signedLiveInputs,
     cbomEvidence: { inventory: targetCbom, health: missingObserver },
   }, verifying), /Live pilot review requires a workflow-scoped CBOM/);
   const scopeProperty = portableInventory.bom.metadata.properties.find(item => item.name === 'trustspan:workflow-scope');
@@ -3038,7 +3040,7 @@ try {
     }
     const { payload: { coordinatorBuild: unusedBuild, ...withoutBuild } } = openSignedEnvelope(pendingGraph, 'trust-graph-impact',
       [verifying.coordinator]);
-    assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, pendingGraph: seal(withoutBuild, coordinator.privateKey) }, verifying),
+    assert.throws(() => verifyPilotReview(liveEnrollment, { ...signedLiveInputs, pendingGraph: seal(withoutBuild, coordinator.privateKey) }, verifying),
       /pending-dependencies differs from the approved coordinator build/);
   }
   assert.equal(bundleReview.incidentWindow.evidenceSha256, hash(pilotWindow));
@@ -3112,13 +3114,15 @@ try {
   const liveBundle = spawnSync(process.execPath, [...bundleReviewArgs, '--require-live-evidence'], { encoding: 'utf8' });
   assert.equal(liveBundle.status, 2);
   assert.match(liveBundle.stderr, /requires a signed live-customer enrollment/);
-  const completeLiveBundle = { ...automatedBundle, enrollment: liveEnrollment };
+  const completeLiveBundle = { ...automatedBundle, enrollment: liveEnrollment,
+    evidence: { ...automatedBundle.evidence, baselineRouting: liveBaseline.baselineRouting } };
   const completeLiveReview = verifyPilotReviewBundle(completeLiveBundle, verifying, true);
   assert.equal(completeLiveReview.baselineGraphVerified, true);
   assert.equal(completeLiveReview.pendingResponseVerified, true);
   for (const [field, error] of [
     ['baselineGraph', /Live pilot verification requires the signed baseline dependency graph/],
-    ['pendingIncident', /Live pilot verification requires the signed pending incident response/],
+    ['pendingIncident', /requires complete signed notice sequences through pending response and recovery/],
+    ['baselineRouting', /Supply the signed pilot routing preflight/],
   ]) {
     const evidence = { ...completeLiveBundle.evidence };
     delete evidence[field];
@@ -3213,7 +3217,7 @@ try {
   assert.ok(verifyTrustExport(staleReverse, 'trust-graph-impact', verifying).rootAffected);
   assert.throws(() => reviewRecapture(refreshedForward, staleReverse), /Connector discovery snapshot moved backwards during the pilot/);
   const pendingWithoutOrigins = editGraphImpact(pendingGraph, graph => { delete graph.connectorOriginSha256; });
-  assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, pendingGraph: pendingWithoutOrigins }, verifying),
+  assert.throws(() => verifyPilotReview(liveEnrollment, { ...signedLiveInputs, pendingGraph: pendingWithoutOrigins }, verifying),
     /signed pilot graph is missing connector origin digests/);
   const observedPreflights = { dynatrace, serviceNow: { ...serviceNow, links: [controlLink, { ...partnerLink, status: 'observed' }] } };
   const observedEnrollment = approvePilotEnrollment({ ...livePlan, enrollment: noManualPath,
@@ -3230,11 +3234,11 @@ try {
   const currentRelationship = { ...liveReviewInputs, preflights: observedPreflights,
     graph: addCmdbPartner(dependencyGraph, partnerRelationship), pendingGraph: addCmdbPartner(pendingGraph, partnerRelationship),
     baselineGraph: addCmdbPartner(baselineGraph, partnerRelationship) };
-  assert.deepEqual(verifyPilotReview(observedEnrollment, currentRelationship, verifying).partnerRelationship,
+  assert.deepEqual(replayLiveVariant(observedEnrollment, currentRelationship).partnerRelationship,
     { ...partnerRelationship, status: 'observed', provenance: 'servicenow' });
-  assert.throws(() => verifyPilotReview(observedEnrollment, { ...currentRelationship,
+  assert.throws(() => replayLiveVariant(observedEnrollment, { ...currentRelationship,
     pendingGraph: addCmdbPartner(pendingGraph, { ...partnerRelationship, typeId: ciId('incorrect type') }),
-  }, verifying), /missing ServiceNow provenance for the approved partner relationship/);
+  }), /missing ServiceNow provenance for the approved partner relationship/);
   const lateDeclaration = editGraphImpact(dependencyGraph, graph => {
     const { reference } = graphDeclaration(dependencyGraph);
     const source = graph.edges.flatMap(edge => edge.sources).find(item => item.reference === reference);
@@ -3246,7 +3250,7 @@ try {
     source.reference = hash(revised);
     graph.documents[source.reference] = revised;
   });
-  assert.throws(() => verifyPilotReview(liveEnrollment, { ...liveReviewInputs, graph: lateDeclaration }, verifying),
+  assert.throws(() => verifyPilotReview(liveEnrollment, { ...signedLiveInputs, graph: lateDeclaration }, verifying),
     /Declare the partner relationship before the signed baseline/);
   const editReverseImpact = edit => editGraphImpact(partnerConsumerImpact, edit);
   const cappedImpact = editReverseImpact(graph => { graph.truncated = true; });

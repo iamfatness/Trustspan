@@ -808,7 +808,6 @@ export function verifyPilotReview(plan, {
   const requireCurrentOwnership = approval?.requireCurrentOwnership;
   const requireReviewedPaths = approval?.requireReviewedPaths;
   const requireDiscoveryCheckpoints = approval?.requireDiscoveryCheckpoints;
-  if (approval?.requireRoutingPreflight) assert.ok(baselineRouting, 'Supply the signed pilot routing preflight');
   if (live) {
     assertLivePilotInputs(approval, authorization, connectorReview);
     assertConnectorReadiness(connectorReview);
@@ -816,6 +815,7 @@ export function verifyPilotReview(plan, {
   }
   if (requireDiscoveryCheckpoints) assert.ok(baselineGraph, live ? 'Live pilot verification requires the signed baseline dependency graph' :
     'Pilot discovery review requires the signed baseline dependency graph');
+  if (approval?.requireRoutingPreflight) assert.ok(baselineRouting, 'Supply the signed pilot routing preflight');
   assert.equal(Boolean(pendingGraph), enrollment.schemaVersion === 2, 'Pilot enrollment v2 requires a pending dependency graph');
   const { paths } = enrollment;
   const signed = (document, kind) => {
