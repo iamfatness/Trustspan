@@ -18,7 +18,7 @@ function reviewAdvisoryChecks(health, selectors, requireReceiptTiming = false) {
     assert.equal(health.probeReceiptCutoff, true, 'Advisory checkpoint omits signed probe receipts');
   }
   return { ...advisoryChecks(health.paths, selectors, Date.parse(health.at), health.maxAgeSeconds, health.requiredLocations,
-    hasReceiptTiming ? health.since : undefined), hasReceiptTiming };
+    hasReceiptTiming ? health.since : undefined, health.requiredDecisions), hasReceiptTiming };
 }
 
 function reviewDispatches(delivery, { advisory, decision, health, recipients, exportedAt, inDecisionWindow }, scope, now) {
@@ -132,6 +132,8 @@ export function verifyRiskNotification(document, scope, now = Date.now()) {
         if (currentReview.hasReceiptTiming) {
           hold.probeReceiptsChecked = true;
           hold.receiptGaps = currentReview.checks.filter(check => ['unknown', 'outside-window'].includes(check.probeReceiptStatus));
+          const verifierReceiptGaps = currentReview.checks.filter(check => ['missing', 'unknown', 'outside-window'].includes(check.verifierReceiptStatus));
+          if (verifierReceiptGaps.length) hold.verifierReceiptGaps = verifierReceiptGaps;
         }
         const currentId = riskNotificationId(payload.targetSha256, record.revision, current.workflow, current.version,
           current.policy, current.since, currentRecipients);

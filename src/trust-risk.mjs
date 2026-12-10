@@ -4,7 +4,12 @@ import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { sshKeyExchangeName, sshKeyExchangePurpose, sshOperation } from './trust-ssh.mjs';
 
-const purposes = new Set(['key-establishment', 'certificate-signature', 'server-public-key', sshKeyExchangePurpose]);
+const signatureSources = {
+  'artifact-signature': { profile: 'artifact-signature', field: 'artifactSignatureAlgorithm' },
+  'token-signature': { profile: 'federated-session', field: 'tokenSignatureAlgorithm' },
+};
+const purposes = new Set(['key-establishment', 'certificate-signature', 'server-public-key', sshKeyExchangePurpose,
+  ...Object.keys(signatureSources)]);
 const priorities = { routine: 1, planned: 2, urgent: 3 };
 const confidence = { 'coverage-gap': 0, declared: 1, stale: 2, observed: 3 };
 const cirgSource = 'https://cirg.org/statements/1/';
@@ -126,7 +131,34 @@ function businessImpact(value) {
   return { criticality: criticality || 'Unassigned', weight };
 }
 
-export function advisoryChecks(paths, selectors, now, maxAgeSeconds, requiredLocations, receiptWindowStart) {
+function signatureObservation(check, source, at, since) {
+  const record = check.decisions?.find(item => item.purpose === 'operation');
+  const event = record?.decision;
+  const sameOperation = Boolean(check.evidence && record?.evidence && event?.profile === source.profile &&
+    event.operationSha256 === check.operationSha256);
+  const verifierReceivedAt = sameOperation ? record.receivedAt ?? null : null;
+  const verifierReceiptStatus = !sameOperation ? 'missing' : !verifierReceivedAt ? 'unknown' :
+    since && verifierReceivedAt >= since && verifierReceivedAt <= at ? 'verified' : 'outside-window';
+  const usable = sameOperation && event.result === 'accepted' && ['accepted', 'stale'].includes(record.status);
+  return {
+    value: usable ? event[source.field] ?? null : null,
+    fresh: usable && record.status === 'accepted' && record.expiresAt > at,
+    evidence: { verifierReceiptSha256: sameOperation ? hash(record.evidence) : null,
+      verifierObservedAt: sameOperation ? event.observedAt : null, verifierReceivedAt, verifierReceiptStatus,
+      verifierStatus: sameOperation ? record.status : 'missing' },
+  };
+}
+
+function signatureGap(signature) {
+  const reasons = {
+    missing: 'No signed verifier decision for this operation',
+    unknown: 'Verifier decision receipt time unknown',
+    'outside-window': 'Verifier decision received outside the monitoring window',
+  };
+  return reasons[signature.evidence.verifierReceiptStatus];
+}
+
+export function advisoryChecks(paths, selectors, now, maxAgeSeconds, requiredLocations, receiptWindowStart, requiredDecisions) {
   const checkReceipts = receiptWindowStart !== undefined;
   const at = new Date(now).toISOString();
   const checks = [];
@@ -142,19 +174,25 @@ export function advisoryChecks(paths, selectors, now, maxAgeSeconds, requiredLoc
       const receiptGap = checkReceipts && ['unknown', 'outside-window'].includes(probeReceiptStatus);
       for (const selector of selectors) {
         if (selector.purpose === sshKeyExchangePurpose && location?.endpoint?.operation !== sshOperation) continue;
-        const value = algorithms[selector.purpose] ?? null;
+        const source = Object.hasOwn(signatureSources, selector.purpose) ? signatureSources[selector.purpose] : null;
+        if (source && requiredDecisions?.[path.path.id]?.profile !== source.profile) continue;
+        const signature = source && signatureObservation(observation, source, at, receiptWindowStart);
+        const verifierGap = signature && signatureGap(signature);
+        const value = (signature ? signature.value : algorithms[selector.purpose]) ?? null;
         const selection = algorithmFor(selector.purpose, value);
         const matched = outcome(selection, selector);
-        if (fresh && matched === 'other' && !receiptGap) continue;
-        const state = receiptGap || matched !== 'match' ? 'coverage-gap' : fresh ? 'observed' : 'stale';
+        const current = fresh && (!signature || signature.fresh);
+        if (current && matched === 'other' && !receiptGap && !verifierGap) continue;
+        const state = receiptGap || verifierGap || matched !== 'match' ? 'coverage-gap' : current ? 'observed' : 'stale';
         if (state === 'observed' && path.owner?.id) owners.set(path.owner.id, path.owner);
         checks.push({ path: path.path.id, from: path.path.from.name, to: path.path.to.name, location: observation.vantage ?? null,
           purpose: selector.purpose, algorithm: selector.algorithm,
           parameter: matchesAlgorithm(selection, selector.algorithm) ? selection.parameter : null,
           state, detail: receiptGap ? (probeReceiptStatus === 'unknown' ? 'Probe receipt time unknown' : 'Probe received outside the monitoring window') :
-            matched === 'missing-parameters' ? 'Parameter unverified' :
-            state === 'coverage-gap' ? 'Fresh purpose-specific observation unavailable' : value,
+            verifierGap || (matched === 'missing-parameters' ? 'Parameter unverified' :
+              state === 'coverage-gap' ? 'Fresh purpose-specific observation unavailable' : value),
           observedAt: observation.observedAt ?? null, ...(checkReceipts && { probeReceivedAt, probeReceiptStatus }),
+          ...(signature && signature.evidence),
           evidenceSha256: observation.evidence ? hash(observation.evidence) : null,
           owner: path.owner ?? null });
       }
@@ -181,7 +219,8 @@ export function riskDeliveryHold(trust, target, event, now) {
     return hold('workflow-changed');
   }
   const health = trust.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
-  const { recipients } = advisoryChecks(health.paths, event.advisory.selectors, now, workflow.maxAgeSeconds, health.requiredLocations, workflow.monitoringSince);
+  const { recipients } = advisoryChecks(health.paths, event.advisory.selectors, now, workflow.maxAgeSeconds, health.requiredLocations,
+    workflow.monitoringSince, health.requiredDecisions);
   if (!recipients.length) return hold('fresh-match-required');
   const expected = riskNotificationId(trust.scope(target).selected.targetSha256, hash(event.advisory),
     workflow.id, workflow.version, workflow.policy, workflow.monitoringSince, recipients);
@@ -227,7 +266,8 @@ export class RiskRecommendations {
     const { advisory } = record;
     const impact = businessImpact(workflow.entry.ci.criticality);
     const health = this.trust.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince);
-    const { checks, recipients } = advisoryChecks(health.paths, advisory.selectors, now, workflow.maxAgeSeconds, health.requiredLocations, workflow.monitoringSince);
+    const { checks, recipients } = advisoryChecks(health.paths, advisory.selectors, now, workflow.maxAgeSeconds, health.requiredLocations,
+      workflow.monitoringSince, health.requiredDecisions);
     const declarations = [];
     for (const edge of this.graph.settings(target, workflow.id).declared) {
       if (edge.relation !== 'uses-algorithm' || edge.to.kind !== 'algorithm') continue;
