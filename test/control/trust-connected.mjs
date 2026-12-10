@@ -24,7 +24,7 @@ import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { signWorkflowPortfolioReview, verifySignedPortfolioReview } from '../../src/trust-portfolio.mjs';
 import { approveTransitionCriteria, verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
-import { capturePilot, verifyPilotReapproval } from '../../src/trust-pilot-capture.mjs';
+import { capturePilot, verifyPilotBaselineInspection, verifyPilotReapproval } from '../../src/trust-pilot-capture.mjs';
 import { approvePilotEnrollment, assertPilotApprovedDestinations, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
 import { signPilotReviewReceipt, verifyPilotReviewReceipt } from '../../src/trust-pilot-review-receipt.mjs';
 import { incidentBackupRouteId, incidentDestinationFingerprint, isIncidentReceiptNotice } from '../../src/trust-notification-status.mjs';
@@ -1750,6 +1750,17 @@ try {
     routingReviewConfig, files('routing-baseline.json', routingBaseline)], { encoding: 'utf8' }));
   assert.deepEqual(reviewedRoutingBaseline.baseline.routingPreflight.checks.map(check => [check.role, check.status]),
     [['primary', 'matched'], ['backup', 'matched'], ['handoff', 'matched']]);
+  const routingInspection = await capturePilot('inspect-baseline', routingInput, verifying);
+  assert.equal(routingInspection.review.status, 'ready');
+  assert.deepEqual(Object.values(routingInspection.review.checks).map(check => check.status),
+    ['ready', 'ready', 'ready', 'ready', 'not-required']);
+  const inspectionFile = files('routing-inspection.json', routingInspection);
+  const offlineInspection = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-capture.mjs', 'verify-inspection',
+    routingReviewConfig, inspectionFile], { encoding: 'utf8' }));
+  assert.deepEqual(offlineInspection, routingInspection.review);
+  assert.throws(() => verifyPilotBaselineInspection({ ...routingInspection, evidence: { ...routingInspection.evidence, graph: null } },
+    routingInput, verifying), /Pilot inspection differs from the signed evidence and approved enrollment/);
+  assert.equal(countPilotNotices(), noticesBeforeRouting, 'Inspection must not send a notification');
   // Exercise the live approval rules with ephemeral fixture keys. Published artifacts retain their fixture approval.
   const livePlan = { ...pilotPlan, evidenceClass: 'live-customer' };
   const liveEnrollment = approvePilotEnrollment(livePlan, approver.privateKey, verifying,
@@ -1773,6 +1784,32 @@ try {
   } }, approver.privateKey, verifying);
   await assert.rejects(capturePilot('baseline', { ...routingInput, enrollment: approvalWithWrongRouting }, verifying),
     /Pilot routing preflight held: partner-on-call \(endpoint-fingerprint, receiver-signing-key\).*order-operations \(support-group, receiver-signing-key\)/);
+  const heldInspectionInput = { ...routingInput, enrollment: approvalWithWrongRouting };
+  unavailableCmdb = true;
+  try {
+    assert.equal((await setup('discover', 'operator', {})).status, 202);
+    await until('stale discovery before inspection', async () => {
+      const view = await api('');
+      return !view.discovery.refreshing && view.discovery.coverage.reason === 'refresh-failed';
+    });
+    const heldInspection = await capturePilot('inspect-baseline', heldInspectionInput, verifying);
+    assert.equal(heldInspection.review.status, 'hold');
+    const { discovery, routing, graph } = heldInspection.review.checks;
+    assert.equal(discovery.status, 'hold');
+    assert.deepEqual(discovery.issues, [{ stage: 'servicenow-cmdb', reason: 'unavailable' }]);
+    assert.equal(graph.status, 'hold');
+    assert.equal(routing.status, 'hold');
+    assert.deepEqual(routing.routes.filter(check => check.status === 'hold').map(check => check.role), ['primary', 'handoff']);
+    assert.deepEqual(verifyPilotBaselineInspection(heldInspection, heldInspectionInput, verifying), heldInspection.review);
+    assert.equal(countPilotNotices(), noticesBeforeRouting, 'A held inspection must not send a notification');
+  } finally {
+    unavailableCmdb = false;
+  }
+  assert.equal((await setup('discover', 'operator', {})).status, 202);
+  await until('current discovery after inspection', async () => {
+    const view = await api('');
+    return !view.discovery.refreshing && view.discovery.coverage.status === 'current';
+  });
   const freshApproval = approvePilotEnrollment({ ...approvedRoutingPlan, workflowOwner: ciId('different accountable owner') },
     approver.privateKey, verifying, Date.parse(openSignedEnvelope(routingEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys).payload.approvedAt));
   await assert.rejects(capturePilot('pending', { ...routingInput, enrollment: freshApproval }, verifying, {
@@ -2427,6 +2464,7 @@ try {
     packageFile('routing-checkpoints.json', JSON.stringify({ schemaVersion: 1, verification: 'verification.json',
       enrollment: 'routing-enrollment.json', authorization: 'authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' }) + '\n');
     packageFile('routing-baseline.json', JSON.stringify(routingBaseline) + '\n');
+    packageFile('routing-inspection.json', JSON.stringify(routingInspection) + '\n');
     packageFile('routing-pending.json', JSON.stringify(routingPending) + '\n');
     packageFile('held-review-receipt.json', JSON.stringify(heldReviewReceipt) + '\n');
     packageFile('reviewer-public.pem', pilotReviewer.publicKey);

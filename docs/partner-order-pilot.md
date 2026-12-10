@@ -65,6 +65,15 @@ The capture CLI uses the scoped reviewer token and the signed pilot approval. Cr
 }
 ~~~
 
+Inspect readiness before scheduling the controlled failure. The inspection runs the approved discovery, workflow health, dependency graph, routing, and webhook checks that apply. Each check keeps its own result, including signed connector issues and route mismatches. The reviewer can replay the same inspection offline using the signed inputs it retains.
+
+~~~sh
+node src/trust-pilot-capture.mjs inspect-baseline capture-config.json --require-live-evidence --output pilot-inspection.json
+node src/trust-pilot-capture.mjs verify-inspection review-config.json pilot-inspection.json --require-live-evidence
+~~~
+
+Exit status `0` means the applicable checks were ready. Status `1` means at least one check was held or its signed evidence was unavailable, and the command still returns the inspection. Status `2` reports an input or verification error. Capture a fresh signed baseline immediately before starting the controlled failure.
+
 Run each command at its corresponding checkpoint. After verified recovery, capture the final bundle when the agreed internal observer gap is visible and the other required evidence is still current.
 
 ~~~sh
