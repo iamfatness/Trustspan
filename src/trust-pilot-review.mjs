@@ -491,16 +491,20 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'replacesBaselineSha256') ? ['replacesBaselineSha256'] : [])]);
   if (Object.hasOwn(plan, 'requireCurrentOwnership')) assert.equal(plan.requireCurrentOwnership, true, 'Current ownership must be required when specified');
   if (Object.hasOwn(plan, 'requireReviewedPaths')) assert.equal(plan.requireReviewedPaths, true, 'Path review must be required when specified');
+  if (Object.hasOwn(plan, 'requireNoticeSequence')) assert.equal(plan.requireNoticeSequence, true, 'Notice sequencing must be required when specified');
+  if (Object.hasOwn(plan, 'requireRoutingPreflight')) assert.equal(plan.requireRoutingPreflight, true, 'Routing preflight must be required when specified');
   if (plan.evidenceClass === 'live-customer') {
     assert.ok(plan.approvedOrder, 'Live pilot enrollment requires an approved test order and window');
     assert.ok(plan.approvedOrder.failureOperationSha256, 'Live pilot enrollment requires an approved failure operation');
     assert.ok(Object.hasOwn(plan, 'responseOperators'), 'Live pilot approval requires approved response operators');
+    assert.ok(plan.destinations, 'Live pilot approval requires approved notification destinations');
   }
   if (Object.hasOwn(plan, 'requireDiscoveryCheckpoints')) assert.equal(plan.requireDiscoveryCheckpoints, true,
     'Connector discovery checkpoints must be required when specified');
   if (Object.hasOwn(plan, 'requireOrderReceiptWindow')) assert.equal(plan.requireOrderReceiptWindow, true, 'Pilot receipt timing must be required when specified');
   const document = seal({ ...plan, ...(plan.evidenceClass === 'live-customer' && {
     requireCurrentOwnership: true, requireReviewedPaths: true, requireDiscoveryCheckpoints: true, requireOrderReceiptWindow: true,
+    requireRoutingPreflight: true, requireNoticeSequence: true,
   }),
     schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
   openPilotEnrollment(document, scope);

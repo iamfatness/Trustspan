@@ -1748,6 +1748,21 @@ try {
     routingReviewConfig, files('routing-baseline.json', routingBaseline)], { encoding: 'utf8' }));
   assert.deepEqual(reviewedRoutingBaseline.baseline.routingPreflight.checks.map(check => [check.role, check.status]),
     [['primary', 'matched'], ['backup', 'matched'], ['handoff', 'matched']]);
+  // Exercise the live approval rules with ephemeral fixture keys. Published artifacts retain their fixture approval.
+  const livePlan = { ...pilotPlan, evidenceClass: 'live-customer' };
+  const liveEnrollment = approvePilotEnrollment(livePlan, approver.privateKey, verifying,
+    Date.parse(openSignedEnvelope(pilotEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys).payload.approvedAt));
+  const { payload: liveApproval } = openSignedEnvelope(liveEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys);
+  assert.equal(liveApproval.requireRoutingPreflight, true);
+  assert.equal(liveApproval.requireNoticeSequence, true);
+  const liveBaseline = await capturePilot('baseline', { ...routingInput, enrollment: liveEnrollment }, verifying, { requireLive: true });
+  assert.ok(liveBaseline.baselineRouting, 'A new live approval must collect the signed route check without any routing flag in the draft');
+  const { payload: liveRouteCheck } = openSignedEnvelope(liveBaseline.baselineRouting, 'trust-pilot-routing-preflight', [verifying.coordinator]);
+  assert.equal(liveRouteCheck.approvalSha256, hash(liveEnrollment));
+  for (const field of ['requireRoutingPreflight', 'requireNoticeSequence']) {
+    assert.throws(() => approvePilotEnrollment({ ...livePlan, [field]: false }, approver.privateKey, verifying),
+      /must be required when specified/);
+  }
   const approvalWithWrongRouting = approvePilotEnrollment({ ...approvedRoutingPlan, destinations: {
     ...routingDestinations,
     primary: { ...routingDestinations.primary, endpointSha256: hash('other endpoint'), receiptSigner: handoffReceiptSigner },
@@ -2451,11 +2466,17 @@ try {
   assert.ok(recoveredOrder.outcome.observedAt < recoveredOrder.outcome.receivedAt);
   const { payload: { enrollment: approvedPlan, evidenceClass, workflowOwner, authorizationSha256, approvedAt } } =
     openSignedEnvelope(pilotEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys);
-  // Test the stricter live-customer branch with ephemeral fixture keys. The exported packet retains its fixture enrollment.
-  const livePlan = { ...pilotPlan, evidenceClass: 'live-customer',
-    preflightSha256: { dynatrace: hash(pilotPreflights.dynatrace), serviceNow: hash(pilotPreflights.serviceNow) } };
-  const liveEnrollment = approvePilotEnrollment(livePlan, approver.privateKey, verifying, Date.parse(approvedAt));
   const liveReviewInputs = { ...pilotSnapshots, authorization };
+  const signedLiveInputs = { ...liveReviewInputs, pendingIncident, baselineRouting: liveBaseline.baselineRouting };
+  const strictLive = verifyPilotReview(liveEnrollment, signedLiveInputs, verifying);
+  assert.equal(strictLive.routingPreflight.status, 'matched');
+  assert.equal(strictLive.noticeSequenceVerified, true);
+  assert.throws(() => verifyPilotReview(liveEnrollment, { ...signedLiveInputs, baselineRouting: undefined }, verifying),
+    /Supply the signed pilot routing preflight/);
+  assert.throws(() => verifyPilotReview(liveEnrollment, { ...signedLiveInputs, pendingIncident: undefined }, verifying),
+    /requires complete signed notice sequences through pending response and recovery/);
+  const replayLiveVariant = (approval, overrides = {}) => verifyPilotReview(approval, { ...signedLiveInputs, ...overrides,
+    baselineRouting: seal({ ...liveRouteCheck, approvalSha256: hash(approval) }, coordinator.privateKey) }, verifying);
   const { requireOrderReceiptWindow, ...historicPlan } = pilotPlan;
   const narrowOrder = { ...approvedOrder, to: recoveredOrder.outcome.observedAt };
   const narrowPlan = { ...historicPlan, preflightSha256: livePlan.preflightSha256, approvedOrder: narrowOrder };
@@ -2466,7 +2487,7 @@ try {
   const legacyReceiptReview = verifyPilotReview(legacyReceiptWindow, liveReviewInputs, verifying);
   assert.equal(legacyReceiptReview.approvedOrderVerified, true);
   assert.equal(legacyReceiptReview.orderReceiptWindow, undefined);
-  assert.deepEqual(verifyPilotReview(liveEnrollment, liveReviewInputs, verifying).orderReceiptWindow.recovery.application, {
+  assert.deepEqual(strictLive.orderReceiptWindow.recovery.application, {
     observedAt: recoveredOrder.outcome.observedAt, receivedAt: recoveredOrder.outcome.receivedAt, receiptSha256: hash(recoveredOrder.outcome.evidence),
   });
   const missingTiming = openHealth(waitingForOrder);
@@ -2476,6 +2497,11 @@ try {
     /Pending probe receipt is Unknown or outside the approved order window/);
 
   const liveCaptureInput = { ...captureInput, enrollment: liveEnrollment };
+  const { baselineRouting: omittedLiveRouting, ...liveBaselineWithoutRouting } = liveBaseline;
+  await assert.rejects(capturePilot('pending', liveCaptureInput, verifying, {
+    prior: liveBaselineWithoutRouting,
+    fetcher: () => assert.fail('Live capture must check the baseline routing receipt before making requests'),
+  }), /Supply the signed pilot routing preflight/);
   const { baselineGraph: omittedBaselineGraph, pendingIncident: omittedPendingIncident, ...legacyCapture } = pendingCapture;
   for (const [prior, error] of [
     [{ ...legacyCapture, schemaVersion: 1 }, /Live pilot capture requires the signed baseline dependency graph/],
@@ -2493,18 +2519,20 @@ try {
   assert.throws(() => approvePilotEnrollment({ ...livePlan, responseOperators: ['operator', 'operator'] },
     approver.privateKey, verifying, Date.parse(approvedAt)), /distinct coordinator principal IDs/);
   const legacyLiveApproval = seal({ ...legacyLivePlan, schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt }, approver.privateKey);
-  assert.equal(verifyPilotReview(legacyLiveApproval, liveReviewInputs, verifying).responseOperatorsVerified, false);
-  assert.equal(verifyPilotReview(liveEnrollment, liveReviewInputs, verifying).responseOperatorsVerified, true);
+  const archivedLive = verifyPilotReview(legacyLiveApproval, liveReviewInputs, verifying);
+  assert.equal(archivedLive.responseOperatorsVerified, false);
+  assert.equal(archivedLive.routingPreflight, undefined);
+  assert.equal(strictLive.responseOperatorsVerified, true);
   const otherResponseOperators = approvePilotEnrollment({ ...livePlan, responseOperators: ['another-operator'] },
     approver.privateKey, verifying, Date.parse(approvedAt));
-  assert.throws(() => verifyPilotReview(otherResponseOperators, liveReviewInputs, verifying),
+  assert.throws(() => replayLiveVariant(otherResponseOperators),
     /acknowledgment was recorded by an unapproved operator/);
   const { partnerRelationship: unusedRelationship, ...planWithoutRelationship } = livePlan;
   assert.throws(() => approvePilotEnrollment(planWithoutRelationship, approver.privateKey, verifying, Date.parse(approvedAt)),
     /requires a reviewed ServiceNow partner relationship/);
   const noManualPath = { ...livePlan.enrollment, manualDependency: false };
   const manualFlagOmitted = approvePilotEnrollment({ ...livePlan, enrollment: noManualPath }, approver.privateKey, verifying, Date.parse(approvedAt));
-  assert.throws(() => verifyPilotReview(manualFlagOmitted, liveReviewInputs, verifying),
+  assert.throws(() => replayLiveVariant(manualFlagOmitted),
     /unverified ServiceNow partner relationship requires an approved manual dependency/);
   const [controlLink, partnerLink] = serviceNow.links;
   const reversed = { ...partnerRelationship, from: partnerRelationship.to, to: partnerRelationship.from };
@@ -2521,7 +2549,7 @@ try {
     const approval = approvePilotEnrollment({ ...livePlan, partnerRelationship: relationship, enrollment,
       preflightSha256: { dynatrace: hash(dynatrace), serviceNow: hash(preflights.serviceNow) },
     }, approver.privateKey, verifying, Date.parse(approvedAt));
-    assert.throws(() => verifyPilotReview(approval, { ...liveReviewInputs, preflights }, verifying), expected);
+    assert.throws(() => replayLiveVariant(approval, { preflights }), expected);
   }
   const { capture: serviceNowCapture, ...serviceNowWithoutCapture } = serviceNow;
   for (const [report, expected] of [
@@ -2535,17 +2563,17 @@ try {
     const approval = approvePilotEnrollment({ ...livePlan,
       preflightSha256: { dynatrace: hash(dynatrace), serviceNow: hash(report) },
     }, approver.privateKey, verifying, Date.parse(approvedAt));
-    assert.throws(() => verifyPilotReview(approval, { ...liveReviewInputs, preflights }, verifying), expected);
+    assert.throws(() => replayLiveVariant(approval, { preflights }), expected);
   }
   for (const [inputs, expected] of [
-    [{ ...liveReviewInputs, authorization: undefined }, /requires the reviewed authorization and both connector reports/],
-    [{ ...liveReviewInputs, preflights: undefined }, /requires the reviewed authorization and both connector reports/],
-    [{ ...liveReviewInputs, incidentWindow: undefined }, /requires the signed incident window/],
+    [{ ...signedLiveInputs, authorization: undefined }, /requires the reviewed authorization and both connector reports/],
+    [{ ...signedLiveInputs, preflights: undefined }, /requires the reviewed authorization and both connector reports/],
+    [{ ...signedLiveInputs, incidentWindow: undefined }, /requires the signed incident window/],
   ]) assert.throws(() => verifyPilotReview(liveEnrollment, inputs, verifying), expected);
   const emptyAuthorization = Buffer.alloc(0);
   const withoutAuthorizationRecord = approvePilotEnrollment({ ...livePlan, authorizationSha256: digest(emptyAuthorization) },
     approver.privateKey, verifying, Date.parse(approvedAt));
-  assert.throws(() => verifyPilotReview(withoutAuthorizationRecord, { ...liveReviewInputs, authorization: emptyAuthorization }, verifying),
+  assert.throws(() => replayLiveVariant(withoutAuthorizationRecord, { authorization: emptyAuthorization }),
     /Supply a nonempty reviewed pilot authorization record/);
   const liveApprovalWithoutFiles = spawnSync(process.execPath, ['src/trust-pilot-review.mjs', 'approve',
     files('live-approval-draft.json', { ...pilotPlan, evidenceClass: 'live-customer' }), pilotVerification, files('pilot-approver.pem'),

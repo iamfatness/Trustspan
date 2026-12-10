@@ -1336,14 +1336,13 @@ node src/trust-verify.mjs trust-rollout rollout.json east-verification.json west
 
 Prepare the plan before collecting the baseline. Use the confirmed workflow, policy, required path and observer IDs, partner support group, and order acknowledgment assertion. Record the exact directed ServiceNow relationship you reviewed, the accountable workflow owner, the SHA-256 digest of the exact reviewed authorization file, and the approved test order's opaque operation reference and UTC window. Keep the authorization record with its owner for audit. The verifier uses the approver public key pinned in the trusted target verification file.
 
-Set `requireNoticeSequence` to `true` for a pilot on a coordinator that records notice sequences. The approval then requires both the signed pending response and the completed incident to preserve the opening, updates, any reassignment, and recovery in sequence. Include the coordinator principal IDs authorized to acknowledge the incident and record the mitigation in `responseOperators`. The approver signs the list before baseline capture. Offline review matches the signed actors for both actions to this list. [Pilot handoff](partner-order-pilot.md#hand-off-the-offline-review)
+New live-customer approvals require a signed baseline routing check and a complete notice sequence. For a fixture or owned-staging plan, set `requireRoutingPreflight` and `requireNoticeSequence` to `true` to rehearse those gates. Notice sequencing requires the signed pending response and completed incident to preserve the opening, updates, any reassignment, and recovery in sequence. Include the coordinator principal IDs authorized to acknowledge the incident and record the mitigation in `responseOperators`. The approver signs the list before baseline capture. Offline review matches the signed actors for both actions to this list. [Pilot handoff](partner-order-pilot.md#hand-off-the-offline-review)
 
 ```json
 {
   "evidenceClass": "live-customer",
   "workflowOwner": "<workflow owner reference>",
   "responseOperators": ["partner-duty-operator", "partner-backup-operator"],
-  "requireNoticeSequence": true,
   "authorizationSha256": "<reviewed pilot authorization digest>",
   "partnerRelationship": {
     "from": "<gateway CI sys_id>",
