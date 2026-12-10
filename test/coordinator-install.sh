@@ -66,6 +66,7 @@ const receiptSigner = evidenceKeyId(receiver.publicKey);
 const adapter = key();
 const adapterReviewer = process.env.TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE ? key() : null;
 const transitionObserver = process.env.TRUSTSPAN_TRANSITION_EVIDENCE ? key() : null;
+const sshLedgerObserver = process.env.TRUSTSPAN_SSH_EVIDENCE ? key() : null;
 const federationVerifier = process.env.TRUSTSPAN_FEDERATION_EVIDENCE ? key() : null;
 const federationTelemetry = federationVerifier && key();
 const delegatedVerifier = process.env.TRUSTSPAN_DELEGATED_EVIDENCE ? key() : null;
@@ -83,6 +84,7 @@ write('application-signing.key', application.privateKey);
 write('receiver-signing.key', receiver.privateKey);
 write('receiver-verification.pem', receiver.publicKey);
 write('graph-adapter-signing.key', adapter.privateKey);
+if (sshLedgerObserver) write('ssh-ledger-observer.key', sshLedgerObserver.privateKey);
 if (adapterReviewer) write('graph-adapter-reviewer.key', adapterReviewer.privateKey);
 if (webhookVerifier) {
   write('webhook-verifier.key', webhookVerifier.privateKey);
@@ -121,6 +123,7 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
       targetSha256: target(manifest).targetSha256, maxObservationAgeSeconds: 60, maxApprovalAgeSeconds: 60,
       evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey,
         ...(transitionObserver ? [transitionObserver.publicKey] : []), ...(federationVerifier ? [federationVerifier.publicKey, federationTelemetry.publicKey] : []),
+        ...(sshLedgerObserver ? [sshLedgerObserver.publicKey] : []),
         ...(webhookVerifier ? [webhookVerifier.publicKey, webhookTelemetry.publicKey] : []),
         ...(delegatedVerifier ? [delegatedVerifier.publicKey, delegatedControlObserver.publicKey] : []),
         ...manualPinKeys.map(pair => pair.publicKey), receiver.publicKey],
@@ -252,6 +255,21 @@ if [[ -n "${TRUSTSPAN_TRANSITION_EVIDENCE:-}" ]]; then
     curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28790/health | jq -e '.status == "ready"'
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-transition-outcome.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_TRANSITION_EVIDENCE"
     chmod 644 "$TRUSTSPAN_TRANSITION_EVIDENCE"
+  )
+fi
+
+if [[ -n "${TRUSTSPAN_SSH_EVIDENCE:-}" ]]; then
+  (
+    helm install coordinator-ssh "$chart_path" --kube-context "$context" --namespace "$ns" "${base_chart[@]}"
+    wait_for_deployment coordinator-ssh
+    "${kube[@]}" exec -i deployment/coordinator-ssh -- env TRUSTSPAN_SSH_DRILL=1 node --input-type=module \
+      < test/control/seed-federation-workflow.mjs > "$state/ssh-workflow.json"
+    "${kube[@]}" port-forward --address 127.0.0.1 deployment/coordinator-ssh 28792:8788 > "$state/ssh-forward.log" 2>&1 &
+    ssh_forward=$!
+    trap 'kill "$ssh_forward" 2>/dev/null || true; wait "$ssh_forward" 2>/dev/null || true' EXIT
+    curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28792/health | jq -e '.status == "ready"'
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-ssh-algorithm.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_SSH_EVIDENCE"
+    chmod 644 "$TRUSTSPAN_SSH_EVIDENCE"
   )
 fi
 

@@ -15,16 +15,18 @@ try {
   const manualPin = process.env.TRUSTSPAN_MANUAL_PIN_DRILL === '1';
   const webhook = process.env.TRUSTSPAN_WEBHOOK_DRILL === '1';
   const delegated = process.env.TRUSTSPAN_DELEGATED_DRILL === '1';
+  const ssh = process.env.TRUSTSPAN_SSH_DRILL === '1';
   const [workflow, name, service, gateway] = manualPin ? ['manual-pin-checkout', 'Manual pin checkout', 'pin-gateway', 'Checkout gateway'] :
     webhook ? ['partner-webhook', 'Signed webhook checkout', 'webhook-gateway', 'Webhook gateway'] :
     delegated ? ['delegated-checkout', 'Delegated checkout', 'delegated-gateway', 'Delegated checkout gateway'] :
+    ssh ? ['ssh-algorithm-checkout', 'SSH automation checkout', 'automation-gateway', 'SSH automation gateway'] :
     ['federated-checkout', 'Federated checkout', 'federation-gateway', 'Federation gateway'];
   const owner = { id: 'checkout-support', name: 'Checkout support' };
   const entry = { id: service, name: gateway, ci: { id: workflow, owner, support: owner } };
   const ingress = { id: 'entry:' + workflow, name: 'Checkout client', ci: entry.ci };
   const controlOwner = { id: 'control-support', name: 'Control support' };
   const control = { id: 'control-ledger', name: 'Control ledger',
-    ...(delegated && { ci: { id: 'control-ledger', owner: controlOwner, support: controlOwner } }) };
+    ...((delegated || ssh) && { ci: { id: 'control-ledger', owner: controlOwner, support: controlOwner } }) };
   const edge = (from, to, source) => ({ id: hash({ from: from.id, to: to.id }), from, to, sources: [source] });
   const affected = edge(ingress, entry, 'configured-entry');
   const unaffected = edge(entry, control, 'manual');

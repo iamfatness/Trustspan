@@ -1,7 +1,7 @@
 name: Coordinator install and identity
 on:
   pull_request:
-    paths: ['deploy/**', 'fixtures/staging-incident-routing.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/graph-source-adapter.py', 'src/release-identity.mjs', 'src/release-config.mjs', 'src/release-server.mjs', 'src/release-backup.mjs', 'src/release-restore.mjs', 'src/trust-graph*.mjs', 'src/trust-federated-*.mjs', 'src/trust-notification-status.mjs', 'src/trust-risk*.mjs', 'src/trust-operations.mjs', 'src/trust-verify.mjs', 'src/trust-transition-coverage.mjs', 'src/trust-transitions.mjs', 'test/release-identity.mjs', 'test/coordinator-install.sh', 'test/control/coordinator-upgrade.mjs', 'test/control/staging-incident*.mjs', 'test/control/staging-advisory-dispatch.mjs', 'test/control/staging-graph-source.mjs', 'test/control/staging-graph-path-scope.mjs', 'test/control/staging-identity-rotation.mjs', 'test/control/staging-failed-upgrade.sh', 'test/control/staging-monitoring-restore.*', 'test/control/staging-transition-outcome.mjs', 'test/control/staging-federation-refresh.mjs', 'test/control/staging-manual-pin.mjs', 'src/trust-consumer*.mjs', 'src/trust-reload-review.mjs', 'test/control/seed-federation-workflow.mjs', 'test/control/business-transition.mjs', 'test/control/seed-transition-workflow.mjs', 'test/control/seed-upgrade-workflow.mjs', 'test/control/workflow-upgrade.mjs', '.github/workflows/coordinator-install.yml', 'package-lock.json']
+    paths: ['deploy/**', 'fixtures/staging-incident-routing.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/graph-source-adapter.py', 'src/release-identity.mjs', 'src/release-config.mjs', 'src/release-server.mjs', 'src/release-backup.mjs', 'src/release-restore.mjs', 'src/trust-graph*.mjs', 'src/trust-federated-*.mjs', 'src/trust-notification-status.mjs', 'src/trust-risk*.mjs', 'src/trust-operations.mjs', 'src/trust-verify.mjs', 'src/trust-transition-coverage.mjs', 'src/trust-transitions.mjs', 'test/release-identity.mjs', 'test/coordinator-install.sh', 'test/control/coordinator-upgrade.mjs', 'test/control/staging-incident*.mjs', 'test/control/staging-advisory-dispatch.mjs', 'test/control/staging-graph-source.mjs', 'test/control/staging-graph-path-scope.mjs', 'test/control/staging-identity-rotation.mjs', 'test/control/staging-failed-upgrade.sh', 'test/control/staging-monitoring-restore.*', 'test/control/staging-transition-outcome.mjs', 'test/control/staging-federation-refresh.mjs', 'test/control/staging-manual-pin.mjs', 'test/control/staging-ssh-algorithm.mjs', 'src/trust-ssh.mjs', 'src/trust-consumer*.mjs', 'src/trust-reload-review.mjs', 'test/control/seed-federation-workflow.mjs', 'test/control/business-transition.mjs', 'test/control/seed-transition-workflow.mjs', 'test/control/seed-upgrade-workflow.mjs', 'test/control/workflow-upgrade.mjs', '.github/workflows/coordinator-install.yml', 'package-lock.json']
   workflow_dispatch:
 permissions:
   contents: read
@@ -33,10 +33,13 @@ jobs:
           TRUSTSPAN_FAILED_UPGRADE_EVIDENCE: ${{ runner.temp }}/installed-failed-upgrade.json
           TRUSTSPAN_PVC_RESTORE_EVIDENCE: ${{ runner.temp }}/installed-pvc-restore
           TRUSTSPAN_TRANSITION_EVIDENCE: ${{ runner.temp }}/staging-transition-outcome.json
+          TRUSTSPAN_SSH_EVIDENCE: ${{ runner.temp }}/staging-ssh-algorithm.json
           TRUSTSPAN_FEDERATION_EVIDENCE: ${{ runner.temp }}/staging-federation-refresh.json
           TRUSTSPAN_DELEGATED_EVIDENCE: ${{ runner.temp }}/staging-delegated-identity.json
           TRUSTSPAN_MANUAL_PIN_EVIDENCE: ${{ runner.temp }}/staging-manual-pin.json
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server
           go install sigs.k8s.io/kind@v0.33.0
           export PATH="$(go env GOPATH)/bin:$PATH"
           bash test/coordinator-install.sh "$RUNNER_TEMP/trustspan-install"
@@ -58,6 +61,7 @@ jobs:
           node test/control/coordinator-upgrade.mjs verify-rollback "$TRUSTSPAN_FAILED_UPGRADE_EVIDENCE" "$GITHUB_SHA"
           node test/control/staging-monitoring-restore.mjs verify-footprint "$TRUSTSPAN_PVC_RESTORE_EVIDENCE" "$GITHUB_SHA" --require-captures
           node test/control/staging-transition-outcome.mjs verify "$TRUSTSPAN_TRANSITION_EVIDENCE" "$GITHUB_SHA" --require-latest-selection --require-algorithm-lookup
+          sudo unshare --net -- "$(command -v node)" test/control/staging-ssh-algorithm.mjs verify "$TRUSTSPAN_SSH_EVIDENCE" "$GITHUB_SHA"
           node test/control/staging-federation-refresh.mjs verify "$TRUSTSPAN_FEDERATION_EVIDENCE" "$GITHUB_SHA" --require-federation-lookup --require-token-algorithm-lookup
           node test/control/staging-delegated-identity.mjs verify "$TRUSTSPAN_DELEGATED_EVIDENCE" "$GITHUB_SHA"
           node test/control/staging-manual-pin.mjs verify "$TRUSTSPAN_MANUAL_PIN_EVIDENCE" "$GITHUB_SHA" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-target-lookups
@@ -68,6 +72,11 @@ jobs:
           path: |
             ${{ runner.temp }}/staging-manual-pin.json
             ${{ runner.temp }}/staging-manual-pin-public-key.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-ssh-algorithm
+          path: ${{ runner.temp }}/staging-ssh-algorithm.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
