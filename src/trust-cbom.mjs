@@ -13,6 +13,8 @@ const property = (name, value) => ({ name: 'trustspan:' + name, value: String(va
 const conclusiveVerifier = new Set(['accepted', 'denied', 'rejected', 'policy-violation']);
 const workflowScopeProperty = 'trustspan:workflow-scope';
 const declaredAssetsProperty = 'trustspan:workflow-declared-assets';
+export const cbomDeclarationProperty = 'trustspan:cyclonedx-declaration';
+const declaredCbomRef = /^urn:trustspan:declared-cyclonedx-(?:certificate|public-key):[a-f0-9]{64}$/;
 const caBundleProperty = 'trustspan:ca-bundle';
 export const tlsAnchorCoverageProfile = 'tls-trust-anchor-coverage';
 export const tlsAnchorCoverageProperty = 'trustspan:' + tlsAnchorCoverageProfile;
@@ -80,6 +82,14 @@ export function cbomTlsServerKey(scope, endpoint, transport) {
   return { coverage: 'observed', reference, component: asset('TLS server public key ' + reference.slice(-12), reference,
     { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } },
     [property('source', 'signed-live-client-check')]) };
+}
+
+export function cbomDeclaredComponent(scope, { kind, digest }) {
+  const reference = cbomReference(scope, 'declared-cyclonedx-' + kind, digest);
+  return asset('Declared ' + kind + ' ' + reference.slice(-12), reference, kind === 'certificate' ?
+    { assetType: 'certificate', certificateProperties: { certificateFormat: 'X.509' } } :
+    { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } },
+  [property('source', 'cyclonedx-declaration')]);
 }
 
 export function cbomSshComponents(scope, endpoint, observation, observedAt) {
@@ -317,6 +327,18 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         ...(delegatedIdentity ? [property(delegatedIdentityProfile, JSON.stringify(delegatedIdentity))] : []),
       ] };
       services.push(app);
+      for (const declaration of workflow.cbomDeclarations ?? []) {
+        if (declaration.path !== check.path.id) continue;
+        const references = declaration.assets.map(item => {
+          const component = cbomDeclaredComponent(scope, item);
+          const reference = component['bom-ref'];
+          components.set(reference, component);
+          return reference;
+        });
+        recordDeclarations(pathRef, references);
+        app.properties.push({ name: cbomDeclarationProperty,
+          value: JSON.stringify({ bomSha256: declaration.bomSha256, references }) });
+      }
       if (ssh) {
         const projection = cbomSshComponents(scope, enrollment, fresh ? check.ssh : null, check.observedAt);
         recordDeclarations(pathRef, projection.assets.map(component => component['bom-ref']));
@@ -646,6 +668,30 @@ export function verifyCbom(payload, scope) {
     }
   }
   assert.equal(observedKeys.size, serverKeys.length, 'Duplicate or unreferenced CBOM TLS server key');
+  const importedComponents = bom.components.filter(item => declaredCbomRef.test(item['bom-ref']));
+  const imported = new Set();
+  for (const service of bom.services) {
+    const sources = service.properties.filter(item => item.name === cbomDeclarationProperty).map(item => JSON.parse(item.value));
+    assert.ok(sources.length <= 8 && new Set(sources.map(item => item.bomSha256)).size === sources.length, 'Invalid CycloneDX declarations');
+    const declarations = service.properties.find(item => item.name === declaredAssetsProperty);
+    const declaredRefs = new Set(declarations ? JSON.parse(declarations.value).filter(ref => declaredCbomRef.test(ref)) : []);
+    const serviceImports = new Set();
+    for (const source of sources) {
+      requireShape(source, ['bomSha256', 'references']);
+      assert.match(source.bomSha256, sha256);
+      assert.ok(Array.isArray(source.references) && source.references.length && source.references.length <= 24 &&
+        new Set(source.references).size === source.references.length, 'Invalid CycloneDX declaration component list');
+      for (const ref of source.references) {
+        assert.ok(declaredCbomRef.test(ref) && components.has(ref), 'CycloneDX declaration component is missing');
+        serviceImports.add(ref);
+        imported.add(ref);
+      }
+    }
+    if (workflowScope !== undefined) assert.deepEqual(serviceImports, declaredRefs, 'CycloneDX imports differ from workflow declarations');
+  }
+  assert.equal(imported.size, importedComponents.length, 'Duplicate or unreferenced CycloneDX declaration component');
+  assert.ok(bom.dependencies.every(edge => !edge.dependsOn.some(ref => declaredCbomRef.test(ref))),
+    'Imported CycloneDX declarations cannot be runtime dependencies');
   const covered = states.filter(state => state === 'observed').length;
   assert.equal(metadata.get('trustspan:runtime-covered-paths'), String(covered));
   assert.equal(metadata.get('trustspan:unobserved-paths'), String(bom.services.length - covered));

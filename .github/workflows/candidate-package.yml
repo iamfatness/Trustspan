@@ -120,7 +120,7 @@ jobs:
           node test/control/verify-webhook-runtime.mjs rehearsal/webhook-runtime-recovery.json "$GITHUB_SHA"
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry
           node "$RUNNER_TEMP/cli/test/control/verify-graph-alternative.mjs" rehearsal/graph-alternative.json "$GITHUB_SHA" --require-receipt-holds
-          node "$RUNNER_TEMP/cli/test/control/https-trust-anchor.mjs" --verify rehearsal/https-trust-anchor.json "$GITHUB_SHA" --require-rsa-inventory --require-server-key-inventory
+          node "$RUNNER_TEMP/cli/test/control/https-trust-anchor.mjs" --verify rehearsal/https-trust-anchor.json "$GITHUB_SHA" --require-rsa-inventory --require-server-key-inventory --require-cbom-import
           node test/control/verify-graph-source-refresh.mjs rehearsal/graph-source-refresh.json "$GITHUB_SHA" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-qualification rehearsal/graph-source-qualification/verification.json rehearsal/graph-source-qualification/qualification.json
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-lifecycle rehearsal/graph-source-lifecycle/verification.json rehearsal/graph-source-lifecycle/lifecycle.json
@@ -491,7 +491,7 @@ jobs:
               node test/control/staging-transition-outcome.mjs verify /proof/staging-transition-outcome.json "$1" --require-latest-selection
               node test/control/staging-federation-refresh.mjs verify /proof/staging-federation-refresh.json "$1" --require-gateway-telemetry
               node test/control/staging-manual-pin.mjs verify /proof/staging-manual-pin.json "$1" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use
-              node test/control/staging-manual-pin.mjs verify /proof/staging-manual-pin-public-key.json "$1" --public-key-pin --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-key-impact --require-key-inventory
+              node test/control/staging-manual-pin.mjs verify /proof/staging-manual-pin-public-key.json "$1" --public-key-pin --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-key-impact --require-key-inventory --require-cbom-import
               node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry
               node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry
               node test/control/verify-webhook-runtime.mjs /proof/webhook-runtime-recovery.json "$1"
@@ -499,8 +499,8 @@ jobs:
               node test/control/verify-webhook-runtime.mjs /proof/staging-webhook-runtime-recovery.json "$1" --require-owned-staging
               node test/control/verify-graph-alternative.mjs /proof/graph-alternative.json "$1" --require-receipt-holds
               node test/control/verify-graph-alternative.mjs /proof/installed-graph-alternative.json "$1" --require-receipt-holds
-              node test/control/https-trust-anchor.mjs --verify /proof/https-trust-anchor.json "$1" --require-rsa-inventory --require-server-key-inventory
-              node test/control/https-trust-anchor.mjs --verify /proof/installed-https-trust-anchor.json "$1" --require-rsa-inventory --require-server-key-inventory
+              node test/control/https-trust-anchor.mjs --verify /proof/https-trust-anchor.json "$1" --require-rsa-inventory --require-server-key-inventory --require-cbom-import
+              node test/control/https-trust-anchor.mjs --verify /proof/installed-https-trust-anchor.json "$1" --require-rsa-inventory --require-server-key-inventory --require-cbom-import
               node test/control/verify-graph-source-refresh.mjs /proof/graph-source-refresh.json "$1" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
               node test/control/verify-graph-source-refresh.mjs /proof/installed-graph-source-refresh.json "$1" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
               for source in graph-source-qualification installed-graph-source-qualification; do

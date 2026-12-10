@@ -9,6 +9,7 @@ import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequir
 import { delegatedIdentityMismatch, matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, reviewCurrentConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
 import { prepareConsumerBundles, validateTlsAnchorObservation } from './trust-bundles.mjs';
+import { importCbomDeclarations } from './trust-cbom-import.mjs';
 import { runtimeCorrelationByteLimit } from './trust-runtime-correlation.mjs';
 import { runtimeDispatchKind, runtimeNoticeKinds, runtimeRouteKey, runtimeRoutingByteLimit, runtimeRoutingLimit } from './trust-runtime-routing.mjs';
 import { runtimeAlerts, runtimeBatchTimingAllowed, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
@@ -223,6 +224,7 @@ export class TrustOperations {
       ...(Object.hasOwn(input, 'vantages') ? ['vantages'] : []), ...(Object.hasOwn(input, 'outcomes') ? ['outcomes'] : []),
       ...(Object.hasOwn(input, 'decisions') ? ['decisions'] : []), ...(Object.hasOwn(input, 'consumers') ? ['consumers'] : []),
       ...(Object.hasOwn(input, 'telemetry') ? ['telemetry'] : []),
+      ...(Object.hasOwn(input, 'cbomImports') ? ['cbomImports'] : []),
       ...(Object.hasOwn(input, 'graphPathReview') ? ['graphPathReview'] : [])]);
     assert.match(id, identifier);
     assert.match(input.snapshot, sha256);
@@ -296,6 +298,10 @@ export class TrustOperations {
         (prior?.consumers ?? []).filter(rule => paths.some(path => path.id === rule.path)),
         paths, this.scope(target).trust.evidenceKeys, vantages, [...Object.values(outcomes), ...Object.values(decisions)].map(rule => rule.signer));
       if (consumers.length) record.consumers = consumers;
+      const required = new Set(input.requiredPaths);
+      const cbomDeclarations = Object.hasOwn(input, 'cbomImports') ? importCbomDeclarations(input.cbomImports, required) :
+        (prior?.cbomDeclarations ?? []).filter(entry => required.has(entry.path));
+      if (cbomDeclarations.length) record.cbomDeclarations = cbomDeclarations;
       const reserved = new Set([...Object.values(vantages).flat().map(item => item.signer),
         ...Object.values(outcomes).map(item => item.signer), ...Object.values(decisions).map(item => item.signer),
         ...consumers.flatMap(item => [item.issuer, item.distribution, item.runtime])]);
@@ -308,6 +314,7 @@ export class TrustOperations {
         ...(value.synthetic && { synthetic: value.synthetic }),
         ...(value.vantages && { vantages: value.vantages }), ...(value.outcomes && { outcomes: value.outcomes }),
         ...(value.decisions && { decisions: value.decisions }), ...(value.consumers && { consumers: value.consumers }),
+        ...(value.cbomDeclarations && { cbomDeclarations: value.cbomDeclarations }),
         ...(value.telemetry && { telemetry: value.telemetry }) });
       if (prior && versionOf(prior) === versionOf(record)) record.version = prior.version;
       if (prior?.policy) {
@@ -1218,6 +1225,7 @@ export class TrustOperations {
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }),
       ...(workflow.telemetry?.length && { requiredTelemetry: workflow.telemetry }),
       ...(workflow.consumers?.length && { consumerRulesSha256: hash(workflow.consumers) }),
+      ...(workflow.cbomDeclarations && { cbomDeclarations: workflow.cbomDeclarations }),
       incident: incident ? { id: incident.id, open: incident.open } : null,
       ...this.evaluate(target, workflow, workflow.policy, now, workflow.monitoringSince) }, scope.privateKey);
   }
