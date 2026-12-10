@@ -14,13 +14,17 @@ try {
   const trust = new TrustOperations(database, new Map([[target, scope]]));
   const manualPin = process.env.TRUSTSPAN_MANUAL_PIN_DRILL === '1';
   const webhook = process.env.TRUSTSPAN_WEBHOOK_DRILL === '1';
-  const workflow = manualPin ? 'manual-pin-checkout' : webhook ? 'partner-webhook' : 'federated-checkout';
-  const name = manualPin ? 'Manual pin checkout' : webhook ? 'Signed webhook checkout' : 'Federated checkout';
+  const delegated = process.env.TRUSTSPAN_DELEGATED_DRILL === '1';
+  const [workflow, name, service, gateway] = manualPin ? ['manual-pin-checkout', 'Manual pin checkout', 'pin-gateway', 'Checkout gateway'] :
+    webhook ? ['partner-webhook', 'Signed webhook checkout', 'webhook-gateway', 'Webhook gateway'] :
+    delegated ? ['delegated-checkout', 'Delegated checkout', 'delegated-gateway', 'Delegated checkout gateway'] :
+    ['federated-checkout', 'Federated checkout', 'federation-gateway', 'Federation gateway'];
   const owner = { id: 'checkout-support', name: 'Checkout support' };
-  const entry = { id: manualPin ? 'pin-gateway' : webhook ? 'webhook-gateway' : 'federation-gateway',
-    name: manualPin ? 'Checkout gateway' : webhook ? 'Webhook gateway' : 'Federation gateway', ci: { id: workflow, owner, support: owner } };
+  const entry = { id: service, name: gateway, ci: { id: workflow, owner, support: owner } };
   const ingress = { id: 'entry:' + workflow, name: 'Checkout client', ci: entry.ci };
-  const control = { id: 'control-ledger', name: 'Control ledger' };
+  const controlOwner = { id: 'control-support', name: 'Control support' };
+  const control = { id: 'control-ledger', name: 'Control ledger',
+    ...(delegated && { ci: { id: 'control-ledger', owner: controlOwner, support: controlOwner } }) };
   const edge = (from, to, source) => ({ id: hash({ from: from.id, to: to.id }), from, to, sources: [source] });
   const affected = edge(ingress, entry, 'configured-entry');
   const unaffected = edge(entry, control, 'manual');
