@@ -8,6 +8,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { pilotBaselineWindowRange, verifyPilotBaselineIncidentWindow } from '../../src/trust-pilot-review.mjs';
+import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
 
@@ -129,7 +130,17 @@ if (mode === 'enroll') {
 } else if (mode === 'cbom-evidence') {
   const endpoint = 'https://localhost:' + port + '/api/v1/trust-settings/' + scope.selected.targetId;
   const query = new URLSearchParams({ format: 'evidence', workflow: workflowId });
-  write('workflow-cbom-evidence.json', await requestAt('/cbom?' + query, undefined, endpoint));
+  const cbom = await requestAt('/cbom?' + query, undefined, endpoint);
+  write('workflow-cbom-evidence.json', cbom);
+  const coverage = verifyWorkflowCbomEvidence(cbom, scope);
+  const certificate = coverage.pairs.find(pair => pair.path === binding.path)?.certificateSha256;
+  const graphQuery = new URLSearchParams({ workflow: workflowId });
+  const graph = await requestAt('/graph?' + graphQuery, undefined, endpoint);
+  const subject = graph.nodes.find(node => node.kind === 'certificate' && node.ref === certificate);
+  assert.ok(subject, 'The installed graph must retain the observed certificate');
+  const { evidence } = await requestAt('/graph-impact?' + graphQuery,
+    { revision: graph.revision, direction: 'consumers', subject: subject.id, action: 'rotate' }, endpoint);
+  write('workflow-certificate-impact.json', evidence);
 } else {
   const { payload } = openSignedEnvelope(read('workflow-before.json'), 'trust-incident', [scope.coordinator]);
   write('workflow-after.json', await exportIncident(payload.id));
