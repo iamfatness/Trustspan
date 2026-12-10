@@ -834,10 +834,10 @@ For the controlled workflow failure, open the incident after capturing the basel
 node src/trust-graph-source-review.mjs --assemble-lifecycle verification.json owned-staging \
   baseline.json expired.json restored.json applied-submission.json applied-response.json \
   duplicate-response.json older-submission.json older-response.json incident.json > incident-lifecycle.json
-node src/trust-graph-source-review.mjs --verify-lifecycle verification.json incident-lifecycle.json --require-incident
+node src/trust-graph-source-review.mjs --verify-lifecycle verification.json incident-lifecycle.json --require-incident --require-recovery-receipts
 ```
 
-The assembly command writes a packet only after replaying its evidence against the trusted verification file. Set the positional evidence class to match the actual exercise. The review binds the incident, affected paths, support groups, and signed probe and application receipts to the adapter exercise. Give the reviewer the exact adapter artifact and their findings file. Use the team identifier agreed for the exercise. A reviewer who holds a separate enrolled approval key signs the packet and the digests of both files after recovery. The reviewer keeps the key on their own machine.
+The assembly command writes a packet only after replaying its evidence against the trusted verification file. Set the positional evidence class to match the actual exercise. The review binds the incident, affected paths, support groups, and signed probe and application receipts to the adapter exercise. The coordinator must record both receipts at or after the restored graph checkpoint. The independent review reports the two receipt times and verifies that they belong to the recovered operation. Give the reviewer the exact adapter artifact and their findings file. Use the team identifier agreed for the exercise. A reviewer who holds a separate enrolled approval key signs the packet and the digests of both files after recovery. The reviewer keeps the key on their own machine.
 
 ```sh
 node src/trust-graph-source-review.mjs --approve-adapter-review verification.json incident-lifecycle.json adapter-team adapter.tar findings.txt approver.pem > adapter-review.json

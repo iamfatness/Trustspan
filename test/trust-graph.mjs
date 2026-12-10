@@ -897,6 +897,24 @@ const adapterIncidentLifecycle = { schemaVersion: 2, kind: 'graph-source-lifecyc
     duplicate: { receipt: duplicateAdapter.receipt, submission: refreshedAdapter },
     older: { receipt: olderAdapter.receipt, submission: originalAdapter }, impact: incidentRestored } };
 const reviewedIncidentLifecycle = verifyGraphSourceLifecycle(adapterIncidentLifecycle, scope);
+assert.equal(reviewedIncidentLifecycle.incident.recoveryReceiptTimingVerified, true);
+assert.deepEqual(reviewedIncidentLifecycle.incident.outcomes.map(({ probeReceivedAt, outcomeReceivedAt }) =>
+  [probeReceivedAt, outcomeReceivedAt]), [[adapterAt(60_007), adapterAt(60_009)]]);
+const receiptCases = [
+  { file: 'probe-received-before-refresh', field: 'probe', receivedAt: adapterAt(60_005), expected: /workflow probe receipt at or after the restored graph checkpoint/ },
+  { file: 'probe-receipt-unknown', field: 'probe', receivedAt: null, expected: /workflow probe receipt at or after the restored graph checkpoint/ },
+  { file: 'acknowledgment-received-before-refresh', field: 'outcome', receivedAt: adapterAt(60_005),
+    expected: /application acknowledgment receipt at or after the restored graph checkpoint/ },
+].map(({ file, field, receivedAt, expected }) => {
+  const { payload: projection } = openSignedEnvelope(incident, 'trust-incident', [scope.coordinator]);
+  const check = projection.checks.at(-1).paths.find(item => item.path.id === adapterPath.id);
+  if (field === 'probe') check.probeReceivedAt = receivedAt;
+  else check.outcome.receivedAt = receivedAt;
+  const altered = seal(projection, coordinator.privateKey);
+  assert.equal(verifyTrustExport(altered, 'trust-incident', scope).recoveryVerified, true);
+  assert.throws(() => verifyGraphSourceLifecycle({ ...adapterIncidentLifecycle, incident: altered }, scope), expected);
+  return { file, incident: altered, expected };
+});
 assert.throws(() => verifyGraphSourceLifecycle({ schemaVersion: 1, kind: 'graph-source-lifecycle', baseline: incidentBaseline,
   expired: shortcutExpired, qualification: adapterIncidentLifecycle.qualification }, scope),
   /Follow the qualified source relationship through expiry and restoration/);
@@ -914,6 +932,7 @@ try {
   assert.deepEqual(JSON.parse(capture()), adapterIncidentLifecycle);
   for (const [name, value, expected] of [
     ['incident', pendingIncident, /complete signed incident with verified opening and recovery/],
+    ...receiptCases.map(({ incident, expected }) => ['incident', incident, expected]),
     ['duplicate-response', olderAdapter, /differs from its signed ingestion receipt/],
     ['expired', shortcutExpired, /Follow the qualified source relationship through expiry and restoration/],
   ]) {
@@ -1080,6 +1099,9 @@ if (process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE) {
   writeFileSync(join(directory, 'lifecycle.json'), JSON.stringify(lifecycle, null, 2) + '\n');
   writeFileSync(join(directory, 'incident-lifecycle.json'), JSON.stringify(adapterIncidentLifecycle, null, 2) + '\n');
   writeFileSync(join(directory, 'adapter-review.json'), JSON.stringify(signedAdapterReview, null, 2) + '\n');
+  for (const { file, incident } of receiptCases) {
+    writeFileSync(join(directory, file + '.json'), JSON.stringify({ ...adapterIncidentLifecycle, incident }, null, 2) + '\n');
+  }
   writeFileSync(join(directory, 'findings.txt'), findings);
 }
 if (process.env.TRUSTSPAN_GRAPH_SOURCE_EVIDENCE) {

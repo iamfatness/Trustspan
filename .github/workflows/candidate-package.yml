@@ -127,7 +127,7 @@ jobs:
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-qualification rehearsal/graph-source-qualification/verification.json rehearsal/graph-source-qualification/qualification.json
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-lifecycle rehearsal/graph-source-lifecycle/verification.json rehearsal/graph-source-lifecycle/lifecycle.json
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-lifecycle rehearsal/graph-source-lifecycle/verification.json \
-            rehearsal/graph-source-lifecycle/incident-lifecycle.json --require-incident
+            rehearsal/graph-source-lifecycle/incident-lifecycle.json --require-incident --require-recovery-receipts
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-adapter-review rehearsal/graph-source-lifecycle/verification.json \
             rehearsal/graph-source-lifecycle/incident-lifecycle.json fixture-reviewers "$RUNNER_TEMP/cli/src/trust-graph.mjs" \
             rehearsal/graph-source-lifecycle/findings.txt rehearsal/graph-source-lifecycle/adapter-review.json
@@ -666,7 +666,7 @@ jobs:
           docker run --rm --pull never --network none --read-only \
             --mount "type=bind,src=$RUNNER_TEMP/evidence/installed-adapter-lifecycle,dst=/adapter,readonly" \
             --workdir /app --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
-            src/trust-graph-source-review.mjs --verify-lifecycle /adapter/verification.json /adapter/lifecycle.json --require-incident \
+            src/trust-graph-source-review.mjs --verify-lifecycle /adapter/verification.json /adapter/lifecycle.json --require-incident --require-recovery-receipts \
             | jq -e --arg revision "$GITHUB_SHA" '.qualification.coordinatorBuild.sourceRevision == $revision and (.incident.outcomes | length > 0)'
           docker run --rm --pull never --network none --read-only \
             --mount "type=bind,src=$RUNNER_TEMP/evidence/installed-adapter-lifecycle,dst=/adapter,readonly" \

@@ -47,7 +47,7 @@ jobs:
           bash test/coordinator-install.sh "$RUNNER_TEMP/trustspan-install"
           node test/control/staging-incident-routing.mjs verify "$TRUSTSPAN_ROUTING_EVIDENCE" "$GITHUB_SHA" --require-notification-health
           node src/trust-graph-source-review.mjs --verify-lifecycle "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/verification.json" \
-            "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/lifecycle.json" --require-incident \
+            "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/lifecycle.json" --require-incident --require-recovery-receipts \
             | jq -e --arg revision "$GITHUB_SHA" '.qualification.coordinatorBuild.sourceRevision == $revision'
           sudo unshare --net -- "$(command -v node)" src/trust-graph-source-review.mjs --verify-adapter-review \
             "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/verification.json" "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/lifecycle.json" \

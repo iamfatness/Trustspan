@@ -106,6 +106,7 @@ const lifecycle = JSON.parse(execFileSync(process.execPath, ['src/trust-graph-so
   captureFile('verification', verification), 'owned-staging', ...Object.entries(captures).map(([name, document]) => captureFile(name, document))],
 { encoding: 'utf8' }));
 const review = verifyGraphSourceLifecycle(lifecycle, scope);
+assert.equal(review.incident.recoveryReceiptTimingVerified, true);
 assert.equal(review.qualification.coordinatorBuild?.sourceRevision, process.env.GITHUB_SHA);
 assert.equal(review.qualification.query.subject.ref, queue.ref);
 assert.equal(review.recovery.query.matches.length, 1);
