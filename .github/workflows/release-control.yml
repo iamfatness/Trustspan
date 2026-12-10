@@ -181,7 +181,7 @@ jobs:
             sudo unshare --net -- "$(command -v node)" src/trust-pilot-review-receipt.mjs verify \
               "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/${pair%:*}.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/verification.json" \
               "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/${pair#*:}.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/reviewer-public.pem" \
-              --require-notice-sequence --source-commit "$GITHUB_SHA"
+              --require-notice-sequence --require-cbom-imports --source-commit "$GITHUB_SHA"
           done
           sudo unshare --net -- "$(command -v node)" src/trust-pilot-capture.mjs verify-recovery \
             "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/checkpoints.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/recovery.json"

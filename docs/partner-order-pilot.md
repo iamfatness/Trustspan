@@ -153,6 +153,14 @@ node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.jso
 
 Set `requireNoticeSequence` on the signed approval for current builds. The completed review reports `noticeSequenceVerified` when the recovery preserves the signed pending notices and records the later recovery notice. The recovered incident must also retain each destination acceptance recorded in the pending export, including an acceptance outside the approved pilot routes. When an archived approval predates notice sequencing, its bundle remains replayable without the strict sequence flag. For an approved packaged install, add `--source-commit` with the full commit from the independently verified release manifest. Review requires the signed coordinator build to match that commit.
 
+### Retain the CycloneDX import sources
+
+If the workflow has imported declarations, keep the original CycloneDX inventories and the approved component selections. Save them as a JSON array of entries with `path`, `bom`, and `componentRefs`, in the same format as the `cbomImports` field used for workflow confirmation. Include every declaration on the approved workflow revision. [Workflow import format](trust-operations.md#import-cyclonedx-trust-declarations-for-a-workflow)
+
+Pass `--cbom-imports cbom-imports.json` to `complete` or to `create-bundle` with the individual signed CBOM and graph exports. The offline reviewer matches the original source digests and selected components to signed baseline, pending and post-recovery health, the signed graphs, and the bound workflow CBOM. The result lists the verified selection in `cbomImportSources` and the retained attachment digest in `evidenceSha256.cbomImports`. The signed observer evidence still determines runtime coverage.
+
+When the original files are part of the approved handoff, add `--require-cbom-imports` to `verify-bundle` and to the reviewer receipt sign and verify commands. This requires both the files and a matching signed review requirement. Earlier bundles remain replayable with their original requirements. [Packaged fixture](candidate-package.md#verify-the-partner-outage-in-a-candidate-package)
+
 ### Retain approved webhook runtime
 
 When the partner path uses the native signed-webhook receiver, set `webhookRuntimeSource` to the enrolled runtime source ID in the signed pilot plan. The plan requires the order receipt window. Before opening the incident, capture the baseline and verify that the coordinator's signed report lists the approved source on the exact partner path and observer. The pending capture saves a report linking the same approved order and verifier event to the coordinator's receipt, while the application acknowledgment is still missing.

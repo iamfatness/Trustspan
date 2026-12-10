@@ -296,8 +296,9 @@ export function verifyPilotReapproval(previous, replacement, scope, requireLive 
 }
 
 export async function capturePilot(mode, { origin, token, enrollment: approval, authorization, preflights }, scope,
-  { prior, requireLive = false, fetcher = fetch } = {}) {
+  { prior, requireLive = false, fetcher = fetch, cbomImports } = {}) {
   assert.ok(modes.includes(mode), 'Choose baseline, pending, recovery, or complete');
+  assert.ok(cbomImports === undefined || mode === 'complete', 'Include CycloneDX imports with the completed pilot bundle');
   const site = captureOrigin(origin);
   assert.ok(typeof token === 'string' && /^[\x21-\x7e]+$/.test(token), 'Use a scoped reviewer token');
   assert.ok(authorization && preflights?.dynatrace && preflights.serviceNow, 'Supply the authorization and both connector preflights');
@@ -427,7 +428,8 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     ...(hasPendingIncident && { pendingIncident: prior.pendingIncident }),
     ...(prior.baselineWebhookRuntime && { baselineWebhookRuntime: prior.baselineWebhookRuntime }),
     ...(reviewed.webhookRuntimeSource && { pendingWebhookRuntime: prior.pendingWebhookRuntime, recoveredWebhookRuntime }),
-    recovery, graph, cbomEvidence, consumerImpact, incidentWindow, authorization, preflights }, scope, requireLive);
+    recovery, graph, cbomEvidence, ...(cbomImports !== undefined && { cbomImports }),
+    consumerImpact, incidentWindow, authorization, preflights }, scope, requireLive);
 }
 
 function publishCapture(destination, content) {
@@ -462,17 +464,19 @@ const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
     const { positionals: [mode, filename, checkpoint, ...extra], values } = parseArgs({ allowPositionals: true,
-      options: { 'require-live-evidence': { type: 'boolean' }, output: { type: 'string' } } });
+      options: { 'require-live-evidence': { type: 'boolean' }, 'cbom-imports': { type: 'string' }, output: { type: 'string' } } });
     const offlineStage = ['verify-baseline', 'verify-pending', 'verify-recovery'].includes(mode) ? mode.slice(7) : undefined;
     const reapproval = mode === 'verify-reapproval';
     assert.ok((modes.includes(mode) || offlineStage || reapproval) && filename &&
       Boolean(checkpoint) === (mode !== 'baseline') && extra.length === (reapproval ? 2 : 0),
       'Usage: node src/trust-pilot-capture.mjs baseline|pending|recovery|complete capture-config.json [prior-capture.json] ' +
-      '[--require-live-evidence] [--output new-capture.json]\n' +
+      '[--require-live-evidence] [--cbom-imports FILE for complete] [--output new-capture.json]\n' +
       '       node src/trust-pilot-capture.mjs verify-baseline|verify-pending|verify-recovery review-config.json saved-capture.json ' +
       '[--require-live-evidence] [--output review.json]\n' +
       '       node src/trust-pilot-capture.mjs verify-reapproval previous-config.json previous-baseline.json ' +
       'replacement-config.json replacement-baseline.json [--require-live-evidence] [--output review.json]');
+    const cbomImportsFile = values['cbom-imports'];
+    assert.ok(cbomImportsFile === undefined || mode === 'complete', 'Use --cbom-imports with complete');
     const destination = values.output === undefined ? undefined : resolve(values.output);
     if (destination !== undefined) assert.ok(!lstatSync(destination, { throwIfNoEntry: false }), 'Pilot capture output already exists');
     const { config, scope, input } = readPilotConfig(filename, Boolean(offlineStage || reapproval));
@@ -486,7 +490,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     } else if (offlineStage) {
       artifact = verifyCheckpoint(offlineStage, prior, input, scope, requireLive);
     } else {
-      artifact = await capturePilot(mode, { origin: config.origin, token: process.env[config.tokenEnv], ...input }, scope, { prior, requireLive });
+      artifact = await capturePilot(mode, { origin: config.origin, token: process.env[config.tokenEnv], ...input }, scope,
+        { prior, requireLive, cbomImports: cbomImportsFile === undefined ? undefined : readJSON(cbomImportsFile) });
     }
     const content = JSON.stringify(artifact) + '\n';
     if (destination === undefined) process.stdout.write(content);
