@@ -2090,6 +2090,38 @@ try {
   }
   await settingsView.selectOption('graph');
   await page.getByRole('heading', { name: 'Directed trust graph' }).waitFor();
+  const meshLookup = page.getByText('Find an X.509 certificate', { exact: true });
+  await meshLookup.press('Enter');
+  const meshSearch = meshLookup.locator('..');
+  const meshFingerprint = meshSearch.getByLabel('Certificate fingerprint', { exact: true });
+  const meshTrace = meshSearch.getByRole('button', { name: 'Trace certificate consumers', exact: true });
+  const replayMeshDownload = async () => {
+    const pending = page.waitForEvent('download');
+    await meshSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+    return verifyTrustExport(JSON.parse(readFileSync(await (await pending).path(), 'utf8')), 'trust-target-graph-impact', scope);
+  };
+  for (const fingerprint of [meshClient, meshIssuer]) {
+    await meshFingerprint.fill(fingerprint);
+    const response = page.waitForResponse(response => response.url().endsWith('/graph-impact') && response.request().method() === 'POST');
+    await meshTrace.click();
+    assert.ok((await response).ok(), 'The enrolled target accepts the exact mTLS certificate search');
+    await meshSearch.getByText(/1 workflow entry reached/).waitFor();
+    const replay = await replayMeshDownload();
+    assert.deepEqual([replay.subject.ref, replay.affectedWorkflows, replay.workflowDependencies[0].workflow], [fingerprint, 1, 'checkout']);
+  }
+  await meshFingerprint.fill(hash('unseen mesh certificate'));
+  await meshTrace.click();
+  await meshSearch.getByText('No workflows matched this certificate in the search.', { exact: true }).waitFor();
+  const meshCoverageHeading = meshSearch.getByRole('heading', { name: 'Unknown certificate coverage' });
+  const meshCoverage = meshCoverageHeading.locator('..');
+  await meshCoverage.locator('summary').getByText('Checkout', { exact: true }).press('Enter');
+  await meshCoverage.getByText(/mTLS client or issuer · edge-listener · No current signed match in mTLS listener telemetry/).waitFor();
+  const meshAbsent = await replayMeshDownload();
+  assert.equal(meshAbsent.matched, 0);
+  assert.ok(meshAbsent.coverageWorkflows.find(item => item.workflow === 'checkout').gaps.some(gap =>
+    gap.certificateRole === 'mtls-peer' && gap.source === 'edge-listener' && gap.vantage === 'east-client'));
+  console.log('Chrome verified exact mTLS client and issuer search, Unknown listener coverage, and signed downloads.');
+  await meshLookup.press('Enter');
   const sources = page.getByText('Graph sources and declared relationships', { exact: true });
   await sources.click();
   await page.getByText('Enroll or update a graph source', { exact: true }).click();
@@ -2151,7 +2183,7 @@ try {
   await page.getByLabel('Trace', { exact: true }).selectOption('consumers');
   await page.getByLabel('Search scope', { exact: true }).selectOption('target');
   await page.getByRole('button', { name: 'Trace trust relationships' }).click();
-  await page.getByText(/1 workflow searched/).waitFor();
+  await page.getByText('1 workflow searched · 1 workflow entry reached', { exact: true }).filter({ visible: true }).waitFor();
   const targetDownload = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Download signed graph report' }).click();
   const targetRecord = await targetDownload;
