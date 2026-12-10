@@ -11,7 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { evidenceKeyId, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, requireShape } from '../../src/release-state.mjs';
-import { cbomTlsComponents, inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
+import { cbomReference, cbomTlsComponents, cbomTlsServerKey, inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
 import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
 import { TrustGraph, signGraphSnapshot } from '../../src/trust-graph.mjs';
 import { approveAlternativeRehearsal, retiredCaControlBinding, verifyAlternativeRehearsal } from '../../src/trust-graph-alternative-review.mjs';
@@ -28,13 +28,13 @@ const fixtureKind = 'https-trust-anchor-fixture';
 const verify = (document, kind, scope) => verifyTrustExport(document, kind, scope);
 const opened = (document, kind, scope) => openSignedEnvelope(document, kind, [scope.coordinator]).payload;
 
-function review({ verification, evidence }, revision, { requireRsaInventory = false } = {}) {
+function review({ verification, evidence }, revision, { requireRsaInventory = false, requireServerKey = false } = {}) {
   const scope = verificationScope(verification);
   const packet = opened(evidence, fixtureKind, scope);
   requireShape(packet, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'legacyAnchor', 'newAnchor',
     'serverCertificate', 'rotation', 'pending', 'revocation', 'verifiedRevocation', 'retiredLeaf', 'graph', 'impact', 'inventory', 'health',
     'endpoint', 'transition', 'unapprovedControl', 'wrongControlEndpoint', 'wrongControlLeaf',
-    ...(Object.hasOwn(packet, 'rsaInventory') ? ['rsaInventory'] : [])]);
+    ...(Object.hasOwn(packet, 'rsaInventory') ? ['rsaInventory'] : []), ...(Object.hasOwn(packet, 'untimedKeyInventory') ? ['untimedKeyInventory'] : [])]);
   assert.equal(packet.schemaVersion, 1);
   assert.equal(packet.evidenceClass, 'fixture');
   assert.equal(packet.sourceRevision, revision);
@@ -91,6 +91,17 @@ function review({ verification, evidence }, revision, { requireRsaInventory = fa
   assert.equal(cbom.pairs[0].certificateSha256, serverCertificate);
   assert.equal(cbom.pairs[0].transport.trustAnchorSha256, newAnchor);
   assert.notEqual(newAnchor, serverCertificate);
+  if (requireServerKey) assert.ok(packet.untimedKeyInventory, 'Candidate evidence must include the unknown HTTPS server key checkpoint');
+  if (packet.untimedKeyInventory) {
+    assert.equal(cbom.observedServerKeyPairs, 1);
+    assert.equal(cbom.pairs[0].tlsServerKeyRef, cbomReference(cbom.targetSha256, 'tls-server-key', cbom.pairs[0].transport.publicKeySha256));
+    const { inventory, health } = packet.untimedKeyInventory;
+    const unknown = verifyCbomCoverage(inventory, health, scope);
+    assert.equal(unknown.unknownServerKeyPairs, 1);
+    assert.equal(unknown.pairs[0].tlsServerKeyRef, undefined);
+    assert.equal(unknown.pairs[0].probeReceipt.timing, 'unknown');
+    assert.equal(unknown.pairs[0].supportGroup, 'order-support');
+  }
   if (requireRsaInventory) assert.ok(packet.rsaInventory, 'Candidate evidence must include observed RSA TLS inventory');
   if (packet.rsaInventory) {
     const observed = verifyCbomCoverage(packet.rsaInventory.inventory, packet.rsaInventory.health, scope);
@@ -104,12 +115,18 @@ function review({ verification, evidence }, revision, { requireRsaInventory = fa
     assert.equal(pair.transport.rsaBits, 2048);
     assert.equal(pair.transport.signatureOid, '1.2.840.10045.4.3.2');
     assert.equal(pair.transport.keyExchange?.toLowerCase(), 'x25519');
+    if (requireServerKey) {
+      assert.equal(pair.tlsServerKeyRef, cbomReference(observed.targetSha256, 'tls-server-key', pair.transport.publicKeySha256));
+      assert.notEqual(pair.tlsServerKeyRef, cbom.pairs[0].tlsServerKeyRef);
+    }
   }
 }
 
 const key = () => generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' },
   privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const digest = cert => new X509Certificate(readFileSync(cert)).fingerprint256.replaceAll(':', '').toLowerCase();
+const keyDigest = cert => createHash('sha256').update(new X509Certificate(readFileSync(cert)).publicKey.export({ type: 'spki', format: 'der' }))
+  .digest('hex');
 
 function certificate(directory, name, parent, extensions, keyType = 'ec') {
   const key = join(directory, name + '.key');
@@ -380,6 +397,19 @@ async function generate(revision) {
     assert.throws(() => verifyCbomCoverage(signCbom(wrongReceipt, scope, mtlsReceipts, undefined,
       { workflowHealthSha256: hash(health) }), health, scope), /CBOM probe receipt differs from signed workflow health/);
     assert.equal(liveCheck.transport.publicKeyAlgorithm, 'ec');
+    assert.equal(liveCheck.transport.publicKeySha256, keyDigest(successorLeaf.cert));
+    const badKeyBom = structuredClone(bom);
+    const expectedKey = currentCoverage.pairs[0].tlsServerKeyRef;
+    const wrongKey = cbomTlsServerKey(scope.selected.targetSha256, endpoint, { publicKeySha256: hash('different HTTPS key') });
+    const keyIndex = badKeyBom.components.findIndex(component => component['bom-ref'] === expectedKey);
+    assert.ok(keyIndex >= 0, 'The HTTPS key must be a separate CycloneDX asset');
+    badKeyBom.components[keyIndex] = wrongKey.component;
+    badKeyBom.services[0].properties.find(property => property.name === 'trustspan:tls-server-key').value = wrongKey.reference;
+    const pathUse = badKeyBom.dependencies.find(dependency => dependency.ref === badKeyBom.services[0]['bom-ref']);
+    pathUse.dependsOn = pathUse.dependsOn.map(ref => ref === expectedKey ? wrongKey.reference : ref);
+    const wrongKeyInventory = signCbom(badKeyBom, scope, mtlsReceipts, undefined, { workflowHealthSha256: hash(health) });
+    assert.equal(verify(wrongKeyInventory, 'trust-cbom', scope).covered, 1);
+    assert.throws(() => verifyCbomCoverage(wrongKeyInventory, health, scope), /CBOM TLS server key differs from signed health/);
     const addRsaClaim = candidateBom => {
       const { assets } = cbomTlsComponents(scope.selected.targetSha256, { ...liveCheck.transport, publicKeyAlgorithm: 'rsa', rsaBits: 2048, curve: null });
       const rsa = assets.find(component => component.properties?.some(property => property.name === 'trustspan:use' && property.value === 'server-public-key'));
@@ -399,6 +429,7 @@ async function generate(revision) {
       { workflowHealthSha256: hash(health) }), health, scope), /CBOM path status differs from bound workflow health/);
     const updateReceipt = db.prepare('UPDATE trust_checks SET received_at=? WHERE document=?');
     assert.equal(updateReceipt.run(null, JSON.stringify(liveDocument)).changes, 1);
+    let untimedKeyInventory;
     try {
       const legacyHealth = trust.healthReport(targetId, workflow, now);
       assert.equal(verify(legacyHealth, 'workflow-health', scope).status, 'healthy');
@@ -409,6 +440,7 @@ async function generate(revision) {
       assert.equal(legacyCoverage.pairs[0].tlsTrustAnchorCoverage, 'unknown');
       assert.equal(legacyCoverage.pairs[0].probeReceipt.timing, 'unknown');
       assert.equal(legacyCoverage.unknownProbeReceiptPairs, 1);
+      untimedKeyInventory = { inventory: legacyInventory, health: legacyHealth };
       addRsaClaim(legacyBom.bom);
       assert.throws(() => verifyCbomCoverage(signCbom(legacyBom.bom, scope, legacyBom.mtlsReceipts, undefined,
         { workflowHealthSha256: hash(legacyHealth) }), legacyHealth, scope), /CBOM claims TLS algorithms without a current observation/);
@@ -479,13 +511,14 @@ async function generate(revision) {
     acknowledge(rsaOrder);
     const rsaAt = Date.now();
     const rsaHealth = trust.healthReport(targetId, workflow, rsaAt);
+    assert.equal(opened(rsaHealth, 'workflow-health', scope).paths[0].locations[0].transport.publicKeySha256, keyDigest(rsaLeaf.cert));
     const rsa = inventoryCbom(trust, topology, targetId, rsaAt, undefined, [], true, { workflowId: workflow });
     const rsaInventory = { health: rsaHealth, leaf: rsaLeaf.sha256, inventory: signCbom(rsa.bom, scope, rsa.mtlsReceipts, undefined,
       { workflowHealthSha256: hash(rsaHealth) }) };
     const evidence = seal({ schemaVersion: 1, kind: fixtureKind, evidenceClass: 'fixture', sourceRevision: revision,
       newAnchor: successor.sha256, legacyAnchor: legacy.sha256, serverCertificate: successorLeaf.sha256, retiredLeaf: legacyLeaf.sha256,
       rotation, pending, revocation, verifiedRevocation, graph: caImpact.evidence, impact, health, inventory, endpoint, transition,
-      unapprovedControl, wrongControlEndpoint, wrongControlLeaf, rsaInventory }, scope.privateKey);
+      unapprovedControl, wrongControlEndpoint, wrongControlLeaf, rsaInventory, untimedKeyInventory }, scope.privateKey);
     return { verification, evidence };
   } finally {
     await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))));
@@ -494,17 +527,19 @@ async function generate(revision) {
   }
 }
 
-const [mode, filename, revision, option, ...extra] = process.argv.slice(2);
-assert.ok(!extra.length && (!option || mode === '--verify' && option === '--require-rsa-inventory'));
+const [mode, filename, revision, ...options] = process.argv.slice(2);
+assert.ok(!options.length || mode === '--verify' && options.every(option => ['--require-rsa-inventory', '--require-server-key-inventory'].includes(option)));
 if (mode === '--verify') {
   assert.match(revision, /^[a-f0-9]{40}$/);
-  review(JSON.parse(readFileSync(filename, 'utf8')), revision, { requireRsaInventory: option === '--require-rsa-inventory' });
+  review(JSON.parse(readFileSync(filename, 'utf8')), revision, {
+    requireRsaInventory: options.includes('--require-rsa-inventory'), requireServerKey: options.includes('--require-server-key-inventory'),
+  });
 } else {
   assert.ok(mode === undefined || mode === '--generate');
   const sourceRevision = revision ?? '0'.repeat(40);
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
   const packet = await generate(sourceRevision);
-  review(packet, sourceRevision);
+  review(packet, sourceRevision, { requireServerKey: true });
   if (filename) writeFileSync(filename, JSON.stringify(packet) + '\n');
 }
 console.log('Verified HTTPS trust anchor, directed client impact, scoped CBOM, same-order recovery, and authenticated CA retirement.');
