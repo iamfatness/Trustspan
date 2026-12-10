@@ -150,7 +150,7 @@ node src/trust-pilot-review.mjs create-bundle approved-pilot.json verification.j
   --cbom-evidence workflow-cbom-evidence.json --consumer-impact consumer-impact.json > pilot-bundle.json
 
 node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json \
-  --require-live-evidence --require-notice-sequence > pilot-review.json
+  --require-live-evidence --require-routing-preflight --require-notice-sequence > pilot-review.json
 ```
 
 New live-customer approvals include `requireNoticeSequence` automatically. A fixture or owned-staging plan can opt in with `"requireNoticeSequence": true`. The completed review reports `noticeSequenceVerified` when the recovery preserves the signed pending notices and records the later recovery notice. The recovered incident must also retain each destination acceptance recorded in the pending export, including an acceptance outside the approved pilot routes. Archived approvals replay with the requirements recorded in their signatures, subject to any additional verification flags the reviewer supplies. For an approved packaged install, add `--source-commit` with the full commit from the independently verified release manifest. Review requires the signed coordinator build to match that commit.
@@ -185,11 +185,13 @@ A reviewer can sign a receipt after verifying the complete bundle offline. The r
 
 ```sh
 node src/trust-pilot-review-receipt.mjs sign pilot-bundle.json verification.json reviewer-private.pem \
-  --require-live-evidence --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$SOURCE_COMMIT" > pilot-review-receipt.json
+  --require-live-evidence --require-routing-preflight --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$SOURCE_COMMIT" > pilot-review-receipt.json
 
 node src/trust-pilot-review-receipt.mjs verify pilot-bundle.json verification.json pilot-review-receipt.json reviewer-public.pem \
-  --require-live-evidence --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$SOURCE_COMMIT" > verified-pilot-review.json
+  --require-live-evidence --require-routing-preflight --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$SOURCE_COMMIT" > verified-pilot-review.json
 ```
+
+Use `--require-routing-preflight` to require a verified, matched baseline routing check. When replaying a reviewer receipt with this flag, the verifier also checks that the signed receipt explicitly required the routing check.
 
 Set `SOURCE_COMMIT` to the full commit from the independently verified package manifest. The verify command enforces the supplied requirements against the signed receipt. With `--require-reviewed-paths`, both signing and replay require reviewed workflow scope at the baseline, pending order, recovery, and certificate impact checkpoints. With `--require-discovery-checkpoints`, the receipt also attests to connector discovery at every graph checkpoint. A historical receipt can still be replayed with its original requirements. For a fixture handoff that retains an open scope hold, omit `--require-reviewed-paths` when signing and replaying the receipt. The recomputed review always preserves the evidence class and Unknown coverage. [TO-08](trust-observability-spec.md#functional-requirements) · [P0 requirements](must-have-features.md#p0--first-partner-order-pilot) · [Candidate fixture](candidate-package.md#verify-the-partner-outage-in-a-candidate-package)
 

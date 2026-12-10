@@ -6,7 +6,8 @@ import { parseArgs } from 'node:util';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { gitCommit, hash, requireShape } from './release-state.mjs';
-import { assertPilotCbomImports, assertPilotWebhookRuntime, assertReviewedPilotPaths, verifyPilotReviewBundle } from './trust-pilot-review.mjs';
+import { assertPilotCbomImports, assertPilotRoutingPreflight, assertPilotWebhookRuntime, assertReviewedPilotPaths,
+  verifyPilotReviewBundle } from './trust-pilot-review.mjs';
 
 const kind = 'trust-pilot-review-receipt';
 const defaults = { requireLiveEvidence: false, requireNoticeSequence: false, sourceCommit: null };
@@ -16,8 +17,10 @@ function validateRequirements(requirements) {
   const discoveryRequirement = Object.hasOwn(requirements, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : [];
   const webhookRequirement = Object.hasOwn(requirements, 'requireWebhookRuntime') ? ['requireWebhookRuntime'] : [];
   const importRequirement = Object.hasOwn(requirements, 'requireCbomImports') ? ['requireCbomImports'] : [];
+  const routingRequirement = Object.hasOwn(requirements, 'requireRoutingPreflight') ? ['requireRoutingPreflight'] : [];
   requireShape(requirements, ['requireLiveEvidence', 'requireNoticeSequence', 'sourceCommit',
-    ...scopeRequirement, ...discoveryRequirement, ...webhookRequirement, ...importRequirement]);
+    ...scopeRequirement, ...discoveryRequirement, ...webhookRequirement, ...importRequirement, ...routingRequirement]);
+  if (routingRequirement.length) assert.equal(typeof requirements.requireRoutingPreflight, 'boolean');
   if (importRequirement.length) assert.equal(typeof requirements.requireCbomImports, 'boolean');
   if (webhookRequirement.length) assert.equal(typeof requirements.requireWebhookRuntime, 'boolean');
   if (discoveryRequirement.length) assert.equal(typeof requirements.requireDiscoveryCheckpoints, 'boolean');
@@ -35,6 +38,7 @@ function receiptFor(bundle, scope, key, requirements, signedAt) {
   const review = verifyPilotReviewBundle(bundle, scope, requirements.requireLiveEvidence, Date.parse(signedAt));
   if (requirements.requireReviewedPaths) assertReviewedPilotPaths(review.pathReview);
   if (requirements.requireCbomImports) assertPilotCbomImports(review);
+  if (requirements.requireRoutingPreflight) assertPilotRoutingPreflight(review);
   if (requirements.requireDiscoveryCheckpoints) {
     const { baseline, pending, recovery } = review.dependencyQueries;
     assert.ok(baseline?.discovery && pending?.discovery && recovery.discovery && review.certificateImpact?.discovery,
@@ -77,6 +81,7 @@ export function verifyPilotReviewReceipt(document, bundle, scope, reviewerPublic
   validateRequirements(requirements);
   if (expected.requireLiveEvidence) assert.equal(requirements.requireLiveEvidence, true, 'The receipt did not require live-customer evidence');
   if (expected.requireNoticeSequence) assert.equal(requirements.requireNoticeSequence, true, 'The receipt did not require signed notice sequencing');
+  if (expected.requireRoutingPreflight) assert.equal(requirements.requireRoutingPreflight, true, 'The receipt did not require the baseline routing preflight');
   if (expected.requireReviewedPaths) assert.equal(requirements.requireReviewedPaths, true, 'The receipt did not require reviewed workflow paths');
   if (expected.requireDiscoveryCheckpoints) assert.equal(requirements.requireDiscoveryCheckpoints, true,
     'The receipt did not require connector discovery checkpoints');
@@ -94,6 +99,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   try {
     const { positionals, values } = parseArgs({ allowPositionals: true, options: {
       'require-live-evidence': { type: 'boolean' }, 'require-notice-sequence': { type: 'boolean' },
+      'require-routing-preflight': { type: 'boolean' },
       'require-reviewed-paths': { type: 'boolean' }, 'require-discovery-checkpoints': { type: 'boolean' },
       'require-webhook-runtime': { type: 'boolean' }, 'require-cbom-imports': { type: 'boolean' }, 'source-commit': { type: 'string' },
     } });
@@ -101,13 +107,15 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.ok((mode === 'sign' && files.length === 3) || (mode === 'verify' && files.length === 4),
       'Usage: node src/trust-pilot-review-receipt.mjs sign bundle.json verification.json reviewer-private.pem [requirements]\n' +
       '       node src/trust-pilot-review-receipt.mjs verify bundle.json verification.json receipt.json reviewer-public.pem [requirements]\n' +
-      'Requirements: --require-live-evidence --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --require-webhook-runtime --require-cbom-imports --source-commit COMMIT');
+      'Requirements: --require-live-evidence --require-notice-sequence --require-routing-preflight --require-reviewed-paths ' +
+      '--require-discovery-checkpoints --require-webhook-runtime --require-cbom-imports --source-commit COMMIT');
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     const [bundleFile, verificationFile, receiptOrKey, publicKey] = files;
     const bundle = read(bundleFile);
     const scope = verificationScope(read(verificationFile));
     const requirements = { requireLiveEvidence: values['require-live-evidence'] ?? false,
       requireNoticeSequence: values['require-notice-sequence'] ?? false, sourceCommit: values['source-commit'] ?? null,
+      ...(values['require-routing-preflight'] && { requireRoutingPreflight: true }),
       ...(values['require-reviewed-paths'] && { requireReviewedPaths: true }),
       ...(values['require-discovery-checkpoints'] && { requireDiscoveryCheckpoints: true }),
       ...(values['require-webhook-runtime'] && { requireWebhookRuntime: true }),

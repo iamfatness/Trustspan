@@ -183,6 +183,13 @@ jobs:
               "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/${pair#*:}.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/reviewer-public.pem" \
               --require-notice-sequence --require-cbom-imports --source-commit "$GITHUB_SHA"
           done
+          sudo unshare --net -- "$(command -v node)" src/trust-pilot-review.mjs verify-bundle \
+            "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/routing-bundle.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/verification.json" \
+            --require-routing-preflight --require-notice-sequence --source-commit "$GITHUB_SHA"
+          sudo unshare --net -- "$(command -v node)" src/trust-pilot-review-receipt.mjs verify \
+            "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/routing-bundle.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/verification.json" \
+            "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/routing-review-receipt.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/reviewer-public.pem" \
+            --require-routing-preflight --require-notice-sequence --source-commit "$GITHUB_SHA"
           sudo unshare --net -- "$(command -v node)" src/trust-pilot-capture.mjs verify-recovery \
             "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/checkpoints.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/recovery.json"
           sudo unshare --net -- "$(command -v node)" src/trust-pilot-capture.mjs verify-recovery \
