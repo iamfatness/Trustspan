@@ -192,8 +192,17 @@ export function verifyTransitionCoverage(transition, workflowHealth, scope, now 
     if (!check?.evidence) continue;
     const digest = hash(check.evidence);
     const sample = cohort.samples.find(item => item.observationSha256 === digest);
+    const receiptCheckpoint = report.probeReceiptCutoff && Object.hasOwn(check, 'probeReceivedAt');
+    if (receiptCheckpoint && check.observedAt > report.from && check.observedAt >= report.lowerBound && check.observedAt <= report.to) {
+      if (check.probeReceivedAt === null) {
+        assert.ok(cohort.probeReceiptTimeUnknown > 0, 'Transition omitted a signed workflow probe with Unknown receipt timing');
+      } else if (check.probeReceivedAt <= report.to) {
+        assert.ok(sample || cohort.coverage === 'truncated', 'Complete transition report omitted a signed workflow probe available at the cutoff');
+        assert.ok(cohort.latest >= check.observedAt, 'Transition latest observation predates a signed workflow probe available at the cutoff');
+      }
+    }
     if (!sample) continue;
-    if (report.probeReceiptCutoff && Object.hasOwn(check, 'probeReceivedAt')) {
+    if (receiptCheckpoint) {
       assert.equal(sample.probeReceivedAt, check.probeReceivedAt,
         'Signed transition and workflow health have different receipt times for the same probe');
     }

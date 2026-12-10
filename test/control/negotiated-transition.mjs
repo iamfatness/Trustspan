@@ -148,6 +148,22 @@ async function generate(file, sourceRevision) {
     const approvedHealth = trust.healthReport(targetId, workflowId, cutoff);
     const approved = verifyApprovedTransitionCoverage(approvedReport, approvedHealth, approval, scope, cutoff);
     assert.equal(approved.readiness.status, 'meets-criteria', JSON.stringify(approved.readiness));
+    const omittedProbe = openSignedEnvelope(approvedReport, 'trust-transition', [scope.coordinator]).payload;
+    const storefront = omittedProbe.cohorts.find(cohort => cohort.vantage === 'storefront');
+    const omitted = storefront.samples.shift();
+    assert.equal(omitted.at, storefront.latest);
+    assert.equal(omitted.result, 'inconclusive');
+    assert.equal(omitted.selection, null);
+    assert.equal(storefront.available, 8);
+    storefront.available--;
+    storefront.latest = storefront.samples[0].at;
+    for (const counts of [storefront.counts, omittedProbe.totals]) {
+      counts.attempts--;
+      counts.unknown--;
+      counts.inconclusive--;
+    }
+    delete omittedProbe.probeReceipts[omitted.observationSha256];
+    const reportMissingProbe = seal(omittedProbe, coordinator.privateKey);
     assert.equal(approved.approval.signer, evidenceKeyId(approver.publicKey));
     const anotherWindow = approveTransitionCriteria({ ...plan, to: new Date(cutoff + 1).toISOString() }, scope, approver.privateKey, start);
     assert.throws(() => verifyApprovedTransitionCoverage(approvedReport, approvedHealth, anotherWindow, scope, cutoff),
@@ -305,8 +321,15 @@ async function generate(file, sourceRevision) {
     } finally {
       legacyDatabase.close();
     }
+    const omittedUnknownTiming = openSignedEnvelope(legacyReport, 'trust-transition', [scope.coordinator]).payload;
+    const untimedCohort = omittedUnknownTiming.cohorts.find(cohort => cohort.vantage === 'storefront');
+    assert.equal(untimedCohort.probeReceiptTimeUnknown, 1);
+    untimedCohort.probeReceiptTimeUnknown = 0;
+    untimedCohort.coverage = 'complete';
     const probeCutoff = { delayedProbe, historicalReport, historicalHealth, subsequentReport, legacyReport, legacyHealth,
-      firstReceipt: new Date(firstReceipt).toISOString(), replayedAt: new Date(replayedAt).toISOString() };
+      firstReceipt: new Date(firstReceipt).toISOString(), replayedAt: new Date(replayedAt).toISOString(),
+      reconciliation: { reportMissingProbe, reportMissingUnknownTiming: seal(omittedUnknownTiming, coordinator.privateKey),
+        laterHealth: trust.healthReport(targetId, workflowId, replayedAt) } };
     const businessTransition = await captureBusinessTransition({ ...prepareBusinessTransition(trust, scope, application, observers, service),
       scope, approver: approver.privateKey, application: application.privateKey, endpoint: endpoints.get(groups.hybrid), caFile: certificate,
       observerFiles: Object.fromEntries(locations.map(location => [location, join(directory, location + '.key')])), evidenceClass: 'fixture' });
@@ -377,7 +400,8 @@ function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteri
     assert.ok(delayed.readiness.aggregate.meetsTarget && delayed.readiness.cohorts.some(cohort => cohort.reasons.includes('stale')));
   }
   if (payload.probeCutoff) {
-    const { delayedProbe, historicalReport, historicalHealth, subsequentReport, legacyReport, legacyHealth, firstReceipt, replayedAt } = payload.probeCutoff;
+    const { delayedProbe, historicalReport, historicalHealth, subsequentReport, legacyReport, legacyHealth, firstReceipt, replayedAt,
+      reconciliation } = payload.probeCutoff;
     const { payload: late } = openSignedEnvelope(delayedProbe, 'workflow-check', scope.trust.evidenceKeys);
     const lateDigest = hash(delayedProbe);
     const { payload: initial } = openSignedEnvelope(payload.approvedReport, 'trust-transition', [scope.coordinator]);
@@ -408,6 +432,20 @@ function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteri
     assert.equal(readiness.status, 'hold');
     assert.equal(readiness.aggregate.meetsTarget, true);
     assert.deepEqual(readiness.cohorts.find(cohort => cohort.observer === 'storefront').reasons, ['probe-receipt-time-unknown']);
+    if (reconciliation) {
+      const { reportMissingProbe, reportMissingUnknownTiming, laterHealth } = reconciliation;
+      const transitionOnly = document => verifyTrustExport(document, 'trust-transition', scope, new Map(), assessedAt);
+      assert.equal(transitionOnly(reportMissingProbe).totals.attempts, 15);
+      assert.equal(transitionOnly(reportMissingUnknownTiming).probeReceiptTimeUnknown, 0);
+      assert.throws(() => verifyApprovedTransitionCoverage(reportMissingProbe, historicalHealth, payload.approval, scope, assessedAt),
+        /Complete transition report omitted a signed workflow probe available at the cutoff/);
+      assert.throws(() => verifyApprovedTransitionCoverage(reportMissingUnknownTiming, legacyHealth, payload.approval, scope, assessedAt),
+        /Transition omitted a signed workflow probe with Unknown receipt timing/);
+      const originalWindow = verifyApprovedTransitionCoverage(historicalReport, laterHealth, payload.approval, scope, assessedAt,
+        { assessAtWindowEnd: true });
+      assert.equal(originalWindow.totals.attempts, history.totals.attempts);
+      assert.equal(originalWindow.readiness.status, 'meets-criteria');
+    }
   }
   for (const cohort of report.cohorts) {
     assert.equal(cohort.path, payload.path);
@@ -445,6 +483,7 @@ function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteri
     ...(businessOutcome && { businessOutcome }),
     ...(payload.delayedWorkflowHealth && { verifiedAggregateWithStaleCohort: true }),
     ...(payload.probeCutoff && { probeReceiptCutoffVerified: true }),
+    ...(payload.probeCutoff?.reconciliation && { probeReconciliationVerified: true }),
     ...(payload.sshPath && { excludedSshPaths: summary.excludedSshPaths }),
     ...(report.probeReceipts && { probeReceiptsVerified: summary.probeReceiptsVerified }) }));
 }
