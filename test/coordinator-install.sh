@@ -34,6 +34,13 @@ for credential in issuer coordinator; do
   "${kube[@]}" create secret tls "$credential-tls" --cert "$state/$credential.pem" --key "$state/$credential.key"
 done
 
+if [[ -n "${TRUSTSPAN_IMPACT_SCOPE_EVIDENCE:-}" ]]; then
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -subj '/CN=localhost' \
+    -keyout "$state/impact-peer.key" -out "$state/impact-peer.csr"
+  openssl x509 -req -in "$state/impact-peer.csr" -CA "$state/ca.pem" -CAkey "$state/ca.key" -CAcreateserial \
+    -days 2 -extfile "$state/coordinator.ext" -out "$state/impact-peer.pem"
+fi
+
 if [[ -n "${TRUSTSPAN_MANUAL_PIN_EVIDENCE:-}" ]]; then
   for pin in previous-pin replacement-pin; do
     openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -subj '/CN=localhost' \
@@ -131,6 +138,24 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
     deploymentBinding: null } }] };
 write('baseline-config.json', JSON.stringify(config));
 write('config.json', JSON.stringify({ ...config, oidc: { ...config.oidc, jwksCacheSeconds: 5 } }));
+const extraSubjects = [];
+if (process.env.TRUSTSPAN_IMPACT_SCOPE_EVIDENCE) {
+  const peer = key();
+  const peerManifest = { ...manifest, targetId: 'fixture-peer' };
+  const [primary] = config.targets;
+  const peerTarget = { ...primary, coordinatorKeyPath: '/etc/trustspan/config/peer-coordinator-signing.key', verification: {
+    ...primary.verification, manifest: peerManifest, coordinatorKey: peer.publicKey, trust: {
+      ...primary.verification.trust, targetSha256: target(peerManifest).targetSha256,
+    },
+  } };
+  const peerPrincipals = ['operator', 'reviewer'].map(role => ({
+    id: 'peer-' + role, subject: 'fixture-peer-' + role, role, targets: [peerManifest.targetId], approvalKeyId: null,
+  }));
+  extraSubjects.push(...peerPrincipals.map(principal => principal.subject));
+  write('peer-coordinator-signing.key', peer.privateKey);
+  write('impact-scope-config.json', JSON.stringify({ ...config, principals: [...config.principals, ...peerPrincipals],
+    targets: [primary, peerTarget] }));
+}
 const jwt = await generateKeyPair('ES256', { extractable: true });
 const successor = await generateKeyPair('ES256', { extractable: true });
 const initialJwk = { ...await exportJWK(jwt.publicKey), kid: 'fixture' };
@@ -140,7 +165,7 @@ write('jwks-overlap.json', JSON.stringify({ keys: [initialJwk, successorJwk] }))
 write('jwks-retired.json', JSON.stringify({ keys: [successorJwk] }));
 const issue = (subject, kid, key) => new SignJWT({}).setProtectedHeader({ alg: 'ES256', kid, typ: 'at+jwt' })
   .setIssuer(issuer).setAudience('trustspan-fixture').setSubject(subject).setIssuedAt().setExpirationTime('10m').sign(key);
-for (const subject of ['fixture-reviewer', 'fixture-operator', 'fixture-collector', 'unassigned']) {
+for (const subject of ['fixture-reviewer', 'fixture-operator', 'fixture-collector', 'unassigned', ...extraSubjects]) {
   write(subject + '.token', await issue(subject, 'fixture', jwt.privateKey));
 }
 write('fixture-reviewer-successor.token', await issue('fixture-reviewer', 'fixture-successor', successor.privateKey));
@@ -255,6 +280,24 @@ if [[ -n "${TRUSTSPAN_TRANSITION_EVIDENCE:-}" ]]; then
     curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28790/health | jq -e '.status == "ready"'
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-transition-outcome.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_TRANSITION_EVIDENCE"
     chmod 644 "$TRUSTSPAN_TRANSITION_EVIDENCE"
+  )
+fi
+
+if [[ -n "${TRUSTSPAN_IMPACT_SCOPE_EVIDENCE:-}" ]]; then
+  (
+    "${kube[@]}" create secret generic coordinator-impact-scope-config --from-file="config.json=$state/impact-scope-config.json" \
+      --from-file="$state/coordinator-signing.key" --from-file="$state/peer-coordinator-signing.key"
+    helm install coordinator-impact-scope "$chart_path" --kube-context "$context" --namespace "$ns" "${base_chart[@]}" \
+      --set configSecret=coordinator-impact-scope-config
+    wait_for_deployment coordinator-impact-scope
+    "${kube[@]}" exec -i deployment/coordinator-impact-scope -- node --input-type=module \
+      < test/control/seed-impact-scope-workflow.mjs > "$state/impact-scope-workflow.json"
+    "${kube[@]}" port-forward --address 127.0.0.1 deployment/coordinator-impact-scope 28804:8788 > "$state/impact-scope-forward.log" 2>&1 &
+    scope_forward=$!
+    trap 'kill "$scope_forward" 2>/dev/null || true; wait "$scope_forward" 2>/dev/null || true' EXIT
+    curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28804/health | jq -e '.status == "ready"'
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-impact-scope.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_IMPACT_SCOPE_EVIDENCE"
+    chmod 644 "$TRUSTSPAN_IMPACT_SCOPE_EVIDENCE"
   )
 fi
 
