@@ -9,7 +9,7 @@ import { matchOutcomeRule, TrustOutcomes, validateOutcome, validateOutcomeRequir
 import { delegatedIdentityMismatch, matchDecisionRule, summarizeDecisions, TrustDecisions, validateDecision, validateDecisionRequirements } from './trust-decisions.mjs';
 import { matchConsumer, reviewCurrentConsumer, TrustConsumers, validateConsumerEvidence, validateConsumerRules } from './trust-consumers.mjs';
 import { prepareConsumerBundles, validateTlsAnchorObservation } from './trust-bundles.mjs';
-import { importCbomDeclarations } from './trust-cbom-import.mjs';
+import { importCbomDeclarations, reviewCbomImports } from './trust-cbom-import.mjs';
 import { runtimeCorrelationByteLimit } from './trust-runtime-correlation.mjs';
 import { runtimeDispatchKind, runtimeNoticeKinds, runtimeRouteKey, runtimeRoutingByteLimit, runtimeRoutingLimit } from './trust-runtime-routing.mjs';
 import { runtimeAlerts, runtimeBatchTimingAllowed, TrustTelemetry, validateTelemetry, validateTelemetryRules } from './trust-telemetry.mjs';
@@ -225,7 +225,10 @@ export class TrustOperations {
       ...(Object.hasOwn(input, 'decisions') ? ['decisions'] : []), ...(Object.hasOwn(input, 'consumers') ? ['consumers'] : []),
       ...(Object.hasOwn(input, 'telemetry') ? ['telemetry'] : []),
       ...(Object.hasOwn(input, 'cbomImports') ? ['cbomImports'] : []),
+      ...(Object.hasOwn(input, 'cbomImportReview') ? ['cbomImportReview'] : []),
       ...(Object.hasOwn(input, 'graphPathReview') ? ['graphPathReview'] : [])]);
+    assert.ok(!Object.hasOwn(input, 'cbomImports') || !Object.hasOwn(input, 'cbomImportReview'),
+      'Choose either a complete CycloneDX import list or a review of existing imports');
     assert.match(id, identifier);
     assert.match(input.snapshot, sha256);
     assert.ok(typeof input.successCriterion === 'string' && input.successCriterion.trim() && input.successCriterion.length <= 240,
@@ -299,8 +302,9 @@ export class TrustOperations {
         paths, this.scope(target).trust.evidenceKeys, vantages, [...Object.values(outcomes), ...Object.values(decisions)].map(rule => rule.signer));
       if (consumers.length) record.consumers = consumers;
       const required = new Set(input.requiredPaths);
-      const cbomDeclarations = Object.hasOwn(input, 'cbomImports') ? importCbomDeclarations(input.cbomImports, required) :
-        (prior?.cbomDeclarations ?? []).filter(entry => required.has(entry.path));
+      let cbomDeclarations = (prior?.cbomDeclarations ?? []).filter(entry => required.has(entry.path));
+      if (Object.hasOwn(input, 'cbomImports')) cbomDeclarations = importCbomDeclarations(input.cbomImports, required);
+      if (Object.hasOwn(input, 'cbomImportReview')) cbomDeclarations = reviewCbomImports(input.cbomImportReview, prior, required);
       if (cbomDeclarations.length) record.cbomDeclarations = cbomDeclarations;
       const reserved = new Set([...Object.values(vantages).flat().map(item => item.signer),
         ...Object.values(outcomes).map(item => item.signer), ...Object.values(decisions).map(item => item.signer),
