@@ -739,10 +739,15 @@ try {
   ]) {
     const session = await read(token, '/api/v1/session');
     assert.deepEqual(session.targets.map(item => item.id), [enrolled.target]);
+    const notificationKind = 'trust-notification-health';
+    const selectedScope = enrolled.target === checkoutScope.target ? mainScope : otherScope;
+    const signedNotificationHealth = await read(token, '/api/v1/trust-workflows/' + enrolled.target + '/notification-health');
+    assert.equal(verifyTrustExport(signedNotificationHealth, notificationKind, selectedScope).targetSha256, selectedScope.selected.targetSha256);
     const inbox = await read(token, '/api/v1/trust-incidents');
     assert.deepEqual(inbox.incidents.map(item => [item.target, item.id]), [[enrolled.target, enrolled.incident]]);
     for (const path of [outside.root, outside.root + healthExport, outside.root + incidentExport(outside.incident),
-      '/api/v1/trust-incidents?target=' + outside.target, '/api/v1/trust-settings/' + outside.target + '/graph?workflow=checkout']) {
+      '/api/v1/trust-incidents?target=' + outside.target, '/api/v1/trust-workflows/' + outside.target + '/notification-health',
+      '/api/v1/trust-settings/' + outside.target + '/graph?workflow=checkout']) {
       assert.equal((await request(token, path)).status, 403, path);
     }
     const outsideId = await request(token, enrolled.root + incidentExport(outside.incident));

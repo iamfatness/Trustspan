@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { evidenceKeyId, openSignedEnvelope } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
 
@@ -10,6 +11,30 @@ const routeStates = ['confirmation-missing', 'delivered', 'destination-rejected'
 const receiverReceiptKind = 'trust-webhook-acceptance';
 const validDestinationTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
   new Date(value).toISOString() === value;
+
+export const notificationHealthKind = 'trust-notification-health';
+const queueCounts = ['pending', 'queued', 'retrying', 'unrouted', 'held'];
+
+export function verifyNotificationHealth(payload, scope) {
+  requireShape(payload, ['schemaVersion', 'kind', 'targetSha256', 'at', 'routing', 'backlog',
+    ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : [])]);
+  assert.equal(payload.schemaVersion, 1);
+  assert.equal(payload.kind, notificationHealthKind);
+  assert.match(payload.targetSha256, sha256);
+  assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Notification health belongs to another target');
+  assert.ok(validDestinationTime(payload.at), 'Invalid notification health cutoff');
+  assert.ok(['configured', 'not-configured', 'credentials-unavailable', 'reconcile-only'].includes(payload.routing),
+    'Invalid notification routing status');
+  if (payload.coordinatorBuild !== undefined) validateCoordinatorBuild(payload.coordinatorBuild);
+  const { backlog } = payload;
+  requireShape(backlog, [...queueCounts, 'oldestPendingAt']);
+  for (const key of queueCounts) assert.ok(Number.isSafeInteger(backlog[key]) && backlog[key] >= 0, 'Invalid notification backlog count');
+  const { pending, queued, retrying, unrouted, held, oldestPendingAt } = backlog;
+  assert.equal(pending, queued + retrying + unrouted + held, 'Notification backlog counts do not add up');
+  assert.ok(oldestPendingAt === null || pending > 0 && validDestinationTime(oldestPendingAt) && oldestPendingAt <= payload.at,
+    'Invalid oldest pending notification time');
+  return payload;
+}
 
 export const isIncidentNotice = kind => incidentKinds.has(kind);
 export const isIncidentCheckpointNotice = kind => ['trust-incident-opened', 'trust-incident-recovered'].includes(kind);

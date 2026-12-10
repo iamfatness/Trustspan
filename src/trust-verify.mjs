@@ -20,7 +20,7 @@ import { evaluateDecision, matchDecisionRule, summarizeDecisions, validateDecisi
 import { verifyTransition } from './trust-transitions.mjs';
 import { rolloutTransitionBlocker } from './trust-transition-coverage.mjs';
 import { incidentBackupRouteId, isIncidentCheckpointNotice, isIncidentNotice, validateIncidentBackup, verifyIncidentDestinations,
-  verifyIncidentRouteStates } from './trust-notification-status.mjs';
+  notificationHealthKind, verifyIncidentRouteStates, verifyNotificationHealth } from './trust-notification-status.mjs';
 import { verifyIncidentActions, verifyOpeningOwnership } from './trust-incident-assignment.mjs';
 import { incidentStateNotice, verifyIncidentNoticeSequence } from './trust-incident-notices.mjs';
 import { verifyCbom } from './trust-cbom.mjs';
@@ -447,12 +447,13 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     'trust-consumer-report', 'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report',
     'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report', 'certificate-transparency-report', 'google-ca-report',
     'trust-cbom', 'certificate-renewal-completion', 'certificate-renewal-progress', incidentWindowKind, graphSourceReceiptKind, discoveryHealthKind, integrationHistoryKind,
-    accessSessionKind, federatedCacheReportKind].includes(kind),
+    accessSessionKind, federatedCacheReportKind, notificationHealthKind].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
   if (kind === 'trust-cbom') return verifyCbom(payload, scope);
   if (kind === discoveryHealthKind) return verifyDiscoveryHealth(payload, scope);
+  if (kind === notificationHealthKind) return verifyNotificationHealth(payload, scope);
   if (kind === integrationHistoryKind) return verifyIntegrationHistory(payload, scope);
   if (kind === accessSessionKind) return verifyAccessSession(payload, scope);
   if (kind === incidentWindowKind) return verifyIncidentWindow(payload, scope);

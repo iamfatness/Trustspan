@@ -1511,6 +1511,16 @@ If the coordinator cannot read the stored integration credentials, the report ma
 
 Select **Download signed discovery health** as an enrolled target reviewer or operator. Use the target's independently supplied verification configuration.
 
+On the same target, **Notification delivery** shows outstanding notices. Queued notices include first attempts in flight. Retrying notices have a recorded delivery failure. Notices without a matching route need a destination for the intended recipients, and held notices are waiting on workflow evidence or scope. The target separately reports unavailable credentials and a restore reconciliation hold. The oldest pending time is Unknown when the queue contains a legacy notice without a valid timestamp.
+
+Select **Download signed notification health** to retain the counts, cutoff, routing state, and target digest for offline review. The report carries no endpoint or recipient details. Verify a specific delivery with the signed incident and destination receipt.
+
+```sh
+node src/trust-verify.mjs trust-notification-health notification-health.json verification.json
+```
+
+[Installed routing evidence](candidate-package.md#verify-incident-routing-on-the-installed-coordinator)
+
 ```sh
 node src/trust-verify.mjs trust-discovery-health discovery-health.json verification.json
 ```

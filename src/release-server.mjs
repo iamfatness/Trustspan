@@ -279,7 +279,7 @@ async function handle(req, res) {
   }
   if (path === '/api/v1/trust-workflows' && req.method === 'GET') {
     return json(res, 200, { targets: principal.targets.map(target => ({ target,
-      discovery: discovery.status(target), ...trust.view(target) })) });
+      discovery: discovery.status(target), notificationHealth: discovery.notificationHealth(target), ...trust.view(target) })) });
   }
   if (path === '/api/v1/trust-incidents' && req.method === 'GET') {
     const target = url.searchParams.get('target') ?? '';
@@ -738,9 +738,10 @@ async function handle(req, res) {
       }));
     }
     if (req.method === 'GET' && !id) {
-      return json(res, 200, { target, discovery: discovery.status(target), ...trust.view(target) });
+      return json(res, 200, { target, discovery: discovery.status(target), notificationHealth: discovery.notificationHealth(target), ...trust.view(target) });
     }
     if (req.method === 'GET' && id === 'discovery-health' && !action) return json(res, 200, discovery.report(target));
+    if (req.method === 'GET' && id === 'notification-health' && !action) return json(res, 200, discovery.notificationReport(target));
     if (req.method === 'GET' && action === 'history') {
       const workflow = trust.workflow(target, id);
       return json(res, 200, trust.history(target, id, workflow.policy, url.searchParams.get('path')));

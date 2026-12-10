@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +10,10 @@ import { discoverWorkflows, discoveryFailureIssues, fetchDiscovery, preflightDyn
   verifyPilotConnectorEntry } from '../src/trust-discovery.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { discoveryStatusSummary } from '../console/trust-settings.js';
+import { openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
+import { hash } from '../src/release-state.mjs';
+import { notificationHealthKind } from '../src/trust-notification-status.mjs';
+import { verifyTrustExport } from '../src/trust-verify.mjs';
 
 const targets = ['north', 'south', 'east', 'west', 'central', 'sandbox'];
 const config = { refreshSeconds: 60, entries: [], notifications: { routes: [] } };
@@ -157,6 +162,66 @@ try {
 } finally {
   healthDb.close();
   rmSync(directory, { recursive: true, force: true });
+}
+
+const queueDirectory = mkdtempSync(join(tmpdir(), 'trustspan-notification-health-'));
+const queuePath = join(queueDirectory, 'notifications.sqlite');
+const keys = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const queueScopes = new Map(['north', 'south'].map(id => [id, {
+  selected: { targetSha256: hash(id) }, coordinator: keys.publicKey, privateKey: keys.privateKey,
+}]));
+let queueDb = new DatabaseSync(queuePath);
+try {
+  const trust = new TrustOperations(queueDb, queueScopes);
+  const now = Date.now();
+  const at = offset => new Date(now + offset).toISOString();
+  const scope = queueScopes.get('north');
+  const put = queueDb.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
+  const notice = (id, offset, next, extra = {}, target = 'north') => put.run(id, queueScopes.get(target).selected.targetSha256, next,
+    JSON.stringify({ workflow: id, kind: 'fixture-notice', name: id, recipients: [], findings: [], at: at(offset), ...extra }));
+  let allowDispatch = true;
+  let routing = { notifications: { url: 'https://receiver.example/notice' } };
+  const notificationWorker = operations => discoveryWorker(operations, () => queueScopes.keys(), () => routing, () => allowDispatch);
+  const worker = notificationWorker(trust);
+  const empty = { pending: 0, queued: 0, retrying: 0, unrouted: 0, held: 0, oldestPendingAt: null };
+  assert.deepEqual(worker.notificationHealth('north', now), { at: at(0), routing: 'configured', backlog: empty });
+  notice('retry', -3000, now);
+  await trust.deliver('north', routing.notifications, async () => new Response(null, { status: 503 }), now);
+  notice('unrouted', -2000, now);
+  await trust.deliver('north', { routes: [] }, async () => assert.fail('An unrouted notice has no receiver'), now);
+  notice('delivered', -5000, now);
+  await trust.deliver('north', routing.notifications, async () => new Response(null, { status: 204 }), now);
+  notice('queued', -1000, now + 50_000);
+  notice('held', -500, Number.MAX_SAFE_INTEGER, { deliveryHold: { reason: 'fresh-match-required', at: at(-500) } });
+  notice('superseded', -6000, now, { supersededBy: hash('next notice') });
+  notice('south-queued', -9999, now, {}, 'south');
+
+  const expected = { pending: 4, queued: 1, retrying: 1, unrouted: 1, held: 1, oldestPendingAt: at(-3000) };
+  const document = worker.notificationReport('north', now);
+  const verified = verifyTrustExport(document, notificationHealthKind, scope);
+  assert.deepEqual(verified.backlog, expected);
+  assert.doesNotMatch(JSON.stringify(verified), /receiver\.example|fixture-notice|fresh-match-required/);
+  assert.equal(worker.notificationHealth('south', now).backlog.pending, 1);
+  assert.throws(() => verifyTrustExport(document, notificationHealthKind, queueScopes.get('south')), /another target/);
+  const { payload } = openSignedEnvelope(document, notificationHealthKind, [scope.coordinator]);
+  payload.backlog.retrying++;
+  assert.throws(() => verifyTrustExport(seal(payload, scope.privateKey), notificationHealthKind, scope), /counts do not add up/);
+  routing = { credentialsUnavailable: true };
+  assert.equal(worker.notificationHealth('north', now).routing, 'credentials-unavailable');
+  allowDispatch = false;
+  assert.deepEqual(worker.notificationHealth('north', now), { at: at(0), routing: 'reconcile-only', backlog: expected });
+  queueDb.close();
+  queueDb = new DatabaseSync(queuePath);
+  const restarted = new TrustOperations(queueDb, queueScopes);
+  assert.deepEqual(notificationWorker(restarted).notificationHealth('north', now).backlog, expected);
+  queueDb.prepare("UPDATE trust_notifications SET document=json_remove(document,'$.at') WHERE id='queued'").run();
+  assert.deepEqual(restarted.notificationBacklog('north', now), { ...expected, oldestPendingAt: null });
+  await restarted.deliver('north', { url: 'https://receiver.example/notice' }, async () => new Response(null, { status: 204 }), now + 60_000);
+  assert.deepEqual(restarted.notificationBacklog('north', now + 60_000),
+    { pending: 1, queued: 0, retrying: 0, unrouted: 0, held: 1, oldestPendingAt: at(-500) });
+} finally {
+  queueDb.close();
+  rmSync(queueDirectory, { recursive: true, force: true });
 }
 
 const db = new DatabaseSync(':memory:');

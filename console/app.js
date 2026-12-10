@@ -2330,6 +2330,25 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
         if (credential === token && view === 'trust-health') downloadTrustRecord(row.target + '-discovery-health', evidence);
       }, false);
     }
+    if (row.notificationHealth) {
+      const { routing, backlog } = row.notificationHealth;
+      const routingStatus = { configured: 'Routes configured', 'not-configured': 'No routes configured',
+        'credentials-unavailable': 'Routing credentials unavailable', 'reconcile-only': 'Dispatch held for restore reconciliation' };
+      put(section, 'p', 'Notification delivery · ' + routingStatus[routing] + ' · ' +
+        (backlog.pending ? backlog.queued + ' queued · ' + backlog.retrying + ' retrying · ' +
+          backlog.unrouted + ' without a matching route · ' + backlog.held + ' held' : 'No pending notifications'), 'meta');
+      if (backlog.pending) {
+        const oldest = put(section, 'p', 'Oldest pending notification · ', 'meta');
+        if (backlog.oldestPendingAt) {
+          put(oldest, 'time', new Date(backlog.oldestPendingAt).toLocaleString()).dateTime = backlog.oldestPendingAt;
+        } else put(oldest, 'span', 'Unknown');
+      }
+      const report = put(section, 'form', '', 'trust-form');
+      trustAction(report, 'Download signed notification health', async credential => {
+        const evidence = await request('/' + row.target + '/notification-health', credential, undefined, workflowRoute);
+        if (credential === token && view === 'trust-health') downloadTrustRecord(row.target + '-notification-health', evidence);
+      }, false);
+    }
     for (const workflow of row.workflows) {
       const rotationTargets = targets.flatMap(item => {
         const reviewed = item.workflows.find(candidate => candidate.id === workflow.id);
