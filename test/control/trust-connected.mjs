@@ -683,7 +683,7 @@ try {
           minimumAdoptionPercent: 100, minimumAttemptsPerCohort: 20 } }, scope, approver.privateKey, Date.parse(from) - 1);
       return { ...source, transitionApproval };
     }) : captureSources;
-    const roster = { ...header, workflows: entries.map(({ verification: config, transitionApproval }) => ({
+    const roster = { ...header, requireIncidentCheckpoints: true, workflows: entries.map(({ verification: config, transitionApproval }) => ({
       targetSha256: config.trust.targetSha256, workflow: 'checkout', verificationSha256: hash(config),
       ...(transitionApproval !== undefined && { transitionApprovalSha256: hash(transitionApproval) }),
     })) };
@@ -716,6 +716,8 @@ try {
     assert.ok(!stdout.includes(reviewerAccess) && !stdout.includes(otherReviewerAccess));
     const attestation = signWorkflowPortfolioReview(packet, roster, portfolioReviewer.privateKey);
     const { review } = verifySignedPortfolioReview(attestation, packet, roster, portfolioReviewer.publicKey);
+    assert.equal(review.scope.requireIncidentCheckpoints, true);
+    assert.ok(review.workflows.every(item => item.incidentWindow.checkpointsVerified === true));
     if (withTransition) {
       assert.equal(review.transition.readiness.held, 2);
       assert.ok(review.workflows.every(item => item.transition.readiness.assessedAt === to && item.transition.approval.evidenceClass === 'fixture'));
