@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { discoveryWorker } from '../src/trust-integrations.mjs';
-import { discoverWorkflows, fetchDiscovery, preflightDynatrace, preflightServiceNow, reviewPilotConnectors,
+import { discoverWorkflows, discoveryFailureIssues, fetchDiscovery, preflightDynatrace, preflightServiceNow, reviewPilotConnectors,
   verifyPilotConnectorEntry } from '../src/trust-discovery.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
+import { discoveryStatusSummary } from '../console/trust-settings.js';
 
 const targets = ['north', 'south', 'east', 'west', 'central', 'sandbox'];
 const config = { refreshSeconds: 60, entries: [], notifications: { routes: [] } };
@@ -112,6 +113,9 @@ try {
   const failed = current.status('north');
   assert.equal(failed.snapshotAt, baseline.refreshedAt);
   assert.deepEqual(failed.coverage, { status: 'stale', reason: 'refresh-failed' });
+  assert.deepEqual(failed.failure.issues, [{ stage: 'workflow-refresh', reason: 'unclassified' }]);
+  assert.match(discoveryStatusSummary(failed), /Workflow refresh did not complete/);
+  assert.doesNotMatch(JSON.stringify(failed), /sensitive response text/);
   healthDb.close();
   healthDb = new DatabaseSync(databasePath);
   current = workerFor(healthDb);
@@ -323,6 +327,20 @@ const timedOut = await fetchDiscovery(discoveryConfig, { env: preflightEnv, fetc
   return discoveryFixture()(url, options);
 } });
 assert.deepEqual(timedOut.traceCoverage, { status: 'unknown', reason: 'unavailable' });
+const droppedTrace = await fetchDiscovery(discoveryConfig, { env: preflightEnv, fetcher: async (url, options) => {
+  if (url.startsWith(dynatraceOrigin) && JSON.parse(options.body).query === 'traces') throw new TypeError('Fixture connection reset');
+  return discoveryFixture()(url, options);
+} });
+assert.deepEqual(droppedTrace.traceCoverage, { status: 'unknown', reason: 'unavailable' });
+await assert.rejects(fetchDiscovery(discoveryConfig, { env: preflightEnv, fetcher: async (url, options) => {
+  if (url.startsWith(discoveryConfig.serviceNow.origin)) return new Response('Mock provider details', { status: 429 });
+  return discoveryFixture({ affected: 'topology', status: 401 })(url, options);
+} }), error => {
+  assert.deepEqual(discoveryFailureIssues(error), [
+    { stage: 'dynatrace-topology', reason: 'access-denied' }, { stage: 'servicenow-cmdb', reason: 'rate-limited' },
+  ]);
+  return true;
+});
 for (const status of [400, 401]) {
   await assert.rejects(fetchDiscovery(discoveryConfig, {
     env: preflightEnv, fetcher: discoveryFixture({ status }),

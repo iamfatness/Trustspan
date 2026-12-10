@@ -3137,6 +3137,8 @@ export function verifyGraphImpact(payload, scope) {
     ...(bindings.length && { federation: [{ workflow: graph.workflow, name, bindings }] }),
     ...(retirementChecks.length && { retirementControls: [{ workflow: graph.workflow, name, checks: retirementChecks }] }),
     ...(graph.discoveryHealth && { discoveryCoverage: graph.discoveryHealth.coverage }),
+    ...(graph.discoveryHealth?.coverage.reason === 'refresh-failed' && graph.discoveryHealth.failure?.issues &&
+      { discoveryFailureIssues: graph.discoveryHealth.failure.issues }),
     ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }),
     ...(coordinatorBuild && { coordinatorBuild }), ...(policyCoverage && { policyCoverage }),
     ...(graph.artifactSignerLookup?.runtimePaths && { artifactRuntimeSignerCoverage: artifactRuntimeSignerCoverage(graph, {

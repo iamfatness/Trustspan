@@ -171,14 +171,14 @@ export class TrustOperations {
     return { snapshotAt, attempts };
   }
 
-  recordDiscoveryAttempt(target, configuration, graph, now = Date.now()) {
+  recordDiscoveryAttempt(target, configuration, graph, now = Date.now(), issues) {
     return this.transaction(() => {
       const { attempts } = this.discoveryRecord(target);
       const snapshot = graph ? this.discover(target, graph, now) : null;
       const attempt = { configuration, at: date(now) };
       const current = snapshot ? { ...attempts, success: { ...attempt, snapshotSha256: hash(snapshot),
         traceGap: snapshot.traceCoverage?.reason ?? null }, latest: 'succeeded' } :
-        { ...attempts, failure: attempt, latest: 'failed' };
+        { ...attempts, failure: { ...attempt, ...(issues && { issues }) }, latest: 'failed' };
       this.db.prepare('INSERT INTO trust_discovery_attempts VALUES (?,?) ON CONFLICT(scope) DO UPDATE SET document=excluded.document')
         .run(this.scope(target).selected.targetSha256, JSON.stringify(current));
       return snapshot;

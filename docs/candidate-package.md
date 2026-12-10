@@ -135,13 +135,14 @@ node test/control/staging-monitoring-restore.mjs verify restore.json "$(cat SOUR
 
 ## Verify discovery freshness
 
-The `discovery-health` fixture in the release evidence shows successful Dynatrace and ServiceNow discovery, a trace outage with partial coverage, a ServiceNow outage with stale retained topology, the same stale topology after restarting the coordinator, and a successful refresh. The impact reports follow a trace-only dependency through loss and restoration of discovery coverage. A separate signed report verifies the declared ingress from an enrolled synthetic monitor. [Discovery health in the console](trust-operations.md#verify-discovery-freshness-offline)
+The `discovery-health` fixture in the release evidence shows successful Dynatrace and ServiceNow discovery, a trace outage with partial coverage, a ServiceNow CMDB outage with stale retained topology, the same attributed failure after restarting the coordinator, a separate Dynatrace topology access denial, and a successful refresh. The impact reports follow a trace-only dependency through loss and restoration of discovery coverage. A separate signed report verifies the declared ingress from an enrolled synthetic monitor. [Discovery health in the console](trust-operations.md#verify-discovery-freshness-offline)
 
 ```sh
-for checkpoint in baseline partial before-failure failed restarted restored storage-key-unavailable storage-key-restored credential-rotation; do
+for checkpoint in baseline partial before-failure failed restarted topology-denied restored storage-key-unavailable storage-key-restored credential-rotation; do
   node src/trust-verify.mjs trust-discovery-health "discovery-health/$checkpoint.json" discovery-health/verification.json
 done
-for checkpoint in current stale restored synthetic storage-key; do
+node test/control/verify-discovery-issues.mjs discovery-health
+for checkpoint in current stale topology-denied restored synthetic storage-key; do
   node src/trust-verify.mjs trust-graph-impact "discovery-health/$checkpoint-impact.json" discovery-health/verification.json
 done
 for checkpoint in queued delivered; do

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { discoverWorkflows, fetchDiscovery } from './trust-discovery.mjs';
+import { discoverWorkflows, discoveryFailureIssues, fetchDiscovery } from './trust-discovery.mjs';
 import { hash, identifier, sha256 } from './release-state.mjs';
 import { seal } from './operator-evidence.mjs';
 import { discoveryCoverage, discoveryCredentialError, discoveryFailure, discoveryHealthKind } from './trust-discovery-health.mjs';
@@ -71,8 +71,8 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
         const resolved = data.resolvedEntry ? { ...config, entries: [data.resolvedEntry], bindings } : { ...config, bindings };
         const previous = data.traceCoverage ? trust.rawDiscovery(target) : null;
         return trust.recordDiscoveryAttempt(target, revision, discoverWorkflows(resolved, data, previous));
-      } catch {
-        if (isCurrent()) trust.recordDiscoveryAttempt(target, revision, null);
+      } catch (error) {
+        if (isCurrent()) trust.recordDiscoveryAttempt(target, revision, null, Date.now(), discoveryFailureIssues(error));
         throw new Error(discoveryFailure);
       } finally {
         active.delete(target);

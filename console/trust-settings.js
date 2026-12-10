@@ -45,7 +45,29 @@ export function discoveryStatusSummary(discovery) {
     partial: 'Topology is available. Trace coverage is Unknown.',
     current: 'Discovery is current.',
   };
-  return [refreshing ? 'Refreshing Dynatrace and ServiceNow…' : null, descriptions[coverage?.status], error,
+  const stages = {
+    'dynatrace-authentication': 'Dynatrace authentication',
+    'dynatrace-topology': 'Dynatrace topology',
+    'dynatrace-traces': 'Dynatrace traces',
+    'dynatrace-synthetics': 'Dynatrace synthetic monitors',
+    'servicenow-authentication': 'ServiceNow authentication',
+    'servicenow-cmdb': 'ServiceNow CMDB',
+    'workflow-entry': 'Workflow entry mapping',
+    'workflow-refresh': 'Workflow refresh',
+  };
+  const reasons = {
+    'access-denied': 'access denied',
+    'rate-limited': 'rate limited',
+    unavailable: 'unavailable',
+    'request-rejected': 'request rejected',
+    'incomplete-result': 'returned incomplete data',
+    'invalid-data': 'could not validate the configuration or result',
+    unclassified: 'did not complete',
+  };
+  const issues = coverage?.reason === 'refresh-failed' ? (failure?.issues ?? [])
+    .filter(({ stage, reason }) => Object.hasOwn(stages, stage) && Object.hasOwn(reasons, reason))
+    .map(({ stage, reason }) => stages[stage] + ' ' + reasons[reason]) : [];
+  return [refreshing ? 'Refreshing Dynatrace and ServiceNow…' : null, descriptions[coverage?.status], error, ...issues,
     snapshotAt && 'Last successful discovery ' + new Date(snapshotAt).toLocaleString(),
     failure && 'Last failed attempt ' + new Date(failure.at).toLocaleString()].filter(Boolean).join(' · ');
 }
