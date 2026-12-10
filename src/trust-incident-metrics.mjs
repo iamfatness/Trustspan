@@ -198,6 +198,7 @@ export function assertPilotIncidentResponse({ openingNotice, recoveryNotice, ack
 }
 
 export function verifyRetainedIncidentResponse(pending, recovered) {
+  assert.ok(pending.at <= recovered.at, 'Recovered incident export precedes the retained response');
   assert.deepEqual(recovered.events.slice(0, pending.events.length), pending.events,
     'Recovery changed the signed pending incident timeline');
   assert.deepEqual(recovered.checks.slice(0, pending.checks.length), pending.checks,
@@ -212,12 +213,38 @@ export function verifyRetainedIncidentResponse(pending, recovered) {
     assert.deepEqual(noticeIdentities(recovered).slice(0, pendingNotices.length), pendingNotices,
       'Recovery changed the signed pending incident notices');
   }
-  const acceptances = new Map((recovered.deliveries ?? []).map(delivery =>
-    [delivery.id, new Set((delivery.acceptedDestinations ?? []).map(hash))]));
+  const deliveries = new Map((recovered.deliveries ?? []).map(delivery => [delivery.id, delivery]));
   for (const delivery of pending.deliveries ?? []) {
-    const retained = acceptances.get(delivery.id);
-    assert.ok((delivery.acceptedDestinations ?? []).every(receipt => retained?.has(hash(receipt))),
+    const retained = deliveries.get(delivery.id);
+    const acceptances = new Set((retained?.acceptedDestinations ?? []).map(hash));
+    assert.ok((delivery.acceptedDestinations ?? []).every(receipt => acceptances.has(hash(receipt))),
       'Recovery omitted a signed pending destination acceptance');
+    assert.ok(retained?.kind === delivery.kind && retained.attempts >= delivery.attempts,
+      'Recovery omitted a signed pending notice or reduced its attempt count');
+    for (const field of ['deliveredAt', 'confirmedAt', 'backup', 'supersededBy']) {
+      if (delivery[field] != null) assert.deepEqual(retained[field], delivery[field],
+        'Recovery changed the signed pending notice ' + field);
+    }
+    if (delivery.confirmedAt) assert.equal(retained.attempts, delivery.attempts,
+      'Recovery changed the attempt count of a confirmed pending notice');
+    else if (retained.confirmedAt) assert.ok(retained.confirmedAt >= pending.at,
+      'Recovery recorded a new notice confirmation before the retained response');
+    const routes = new Map((retained.routeStates ?? []).map(route => [route.deliveryId, route]));
+    for (const route of delivery.routeStates ?? []) {
+      const current = routes.get(route.deliveryId);
+      assert.ok(current?.kind === route.kind && current.name === route.name && current.attempts >= route.attempts,
+        'Recovery omitted a signed pending route or reduced its attempt count');
+      if (delivery.confirmedAt) assert.equal(current.status, route.status, 'Recovery changed the signed pending route status');
+      if (route.deliveredAt !== null) {
+        assert.equal(current.deliveredAt, route.deliveredAt, 'Recovery changed the signed pending route delivery time');
+        assert.equal(current.attempts, route.attempts, 'Recovery changed the attempt count of an accepted pending route');
+      }
+      if (route.attempts === current.attempts) {
+        assert.equal(current.lastAttemptAt, route.lastAttemptAt, 'Recovery changed the signed pending route attempt time');
+      } else if (route.lastAttemptAt !== null) {
+        assert.ok(current.lastAttemptAt >= route.lastAttemptAt, 'Recovery moved the latest pending route attempt backward');
+      }
+    }
   }
 }
 

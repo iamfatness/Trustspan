@@ -23,7 +23,7 @@ import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { signWorkflowPortfolioReview, verifySignedPortfolioReview } from '../../src/trust-portfolio.mjs';
 import { approveTransitionCriteria, verifyTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
-import { verifyIncidentMetrics } from '../../src/trust-incident-metrics.mjs';
+import { verifyIncidentMetrics, verifyRetainedIncidentResponse } from '../../src/trust-incident-metrics.mjs';
 import { capturePilot, verifyPilotBaselineInspection, verifyPilotReapproval } from '../../src/trust-pilot-capture.mjs';
 import { approvePilotEnrollment, assertPilotApprovedDestinations, verifyPilotReview, verifyPilotReviewBundle } from '../../src/trust-pilot-review.mjs';
 import { signPilotReviewReceipt, verifyPilotReviewReceipt } from '../../src/trust-pilot-review-receipt.mjs';
@@ -126,6 +126,7 @@ let paymentsSupport = 'payments operations';
 let ambiguousPaymentsCi = false;
 let partnerCiOwnerOverride;
 let rejectPaymentsNotice = false;
+let pendingPartnerRecoveryResponse;
 const receipts = [];
 const routedReceipts = [];
 const teamsReceipts = [];
@@ -303,6 +304,7 @@ try {
         const event = JSON.parse(await body(req));
         routedReceipts.push({ route, event });
         if (['partner-on-call', 'order-operations'].includes(route) && isIncidentReceiptNotice(event.kind)) {
+          if (route === 'partner-on-call' && event.kind === 'trust-incident-recovered') await pendingPartnerRecoveryResponse;
           const context = JSON.parse(Buffer.from(req.headers['x-trustspan-receipt-context'], 'base64url').toString());
           const { incidentUrl, ...notice } = event;
           assert.deepEqual(context, { schemaVersion: 1, kind: 'trust-webhook-acceptance', targetSha256: selected.targetSha256,
@@ -837,6 +839,8 @@ try {
   assert.deepEqual(newReceiver.event.recipients, [reassignment.group]);
   assert.ok(!routedReceipts.some(item => item.route === 'payments-on-call' && item.event.id === backupIncident.id &&
     item.event.kind === 'trust-incident-reassigned'));
+  const backupPending = await api('/checkout/incident-export?id=' + backupIncident.id);
+  verifyTrustExport(backupPending, 'trust-incident', evidenceScope);
   rejectPaymentsNotice = false;
   await postProbe(payments.id);
   const backupRouting = await until('backup recovery confirmed and exportable', async () => {
@@ -867,6 +871,18 @@ try {
   assert.equal((await request(access, incidentEndpoint, { ...reassignment, request: randomUUID(), group: ciId(paymentsSupport),
     previousAssignment: reassignment.request })).status, 409);
   const { payload: badHandoff } = openSignedEnvelope(backupRouting, 'trust-incident', [verificationScope(verification).coordinator]);
+  const pendingBackupResponse = openSignedEnvelope(backupPending, 'trust-incident', [evidenceScope.coordinator]).payload;
+  verifyRetainedIncidentResponse(pendingBackupResponse, badHandoff);
+  const hiddenPrimaryRetry = structuredClone(badHandoff);
+  const backupOpeningNotice = hiddenPrimaryRetry.deliveries.find(item => item.kind === 'trust-incident-opened');
+  backupOpeningNotice.routeStates = backupOpeningNotice.routeStates.filter(item => item.deliveryId !== failedPrimary.deliveryId);
+  assert.equal(verifyTrustExport(seal(hiddenPrimaryRetry, coordinator.privateKey), 'trust-incident', evidenceScope).recoveryVerified, true);
+  assert.throws(() => verifyRetainedIncidentResponse(pendingBackupResponse, hiddenPrimaryRetry), /omitted a signed pending route/);
+  const rewrittenRejection = structuredClone(badHandoff);
+  rewrittenRejection.deliveries.find(item => item.kind === 'trust-incident-opened').routeStates
+    .find(item => item.deliveryId === failedPrimary.deliveryId).status = 'route-unavailable';
+  assert.equal(verifyTrustExport(seal(rewrittenRejection, coordinator.privateKey), 'trust-incident', evidenceScope).recoveryVerified, true);
+  assert.throws(() => verifyRetainedIncidentResponse(pendingBackupResponse, rewrittenRejection), /changed the signed pending route status/);
   const wrongTeam = structuredClone(badHandoff);
   wrongTeam.deliveries.find(item => item.kind === 'trust-incident-reassigned').acceptedDestinations
     .find(item => item.route === 'checkout-operations').group = ciId(paymentsSupport);
@@ -2123,8 +2139,24 @@ try {
   assert.equal(pendingRuntimeOperation.outcomeResult, 'missing');
   assert.equal(pendingRuntimeOperation.outcomeReceiptSha256, null);
   acknowledgeOrders = true;
-  await acknowledge(15);
-  await partnerNotice('trust-incident-recovered');
+  const { promise: pauseRecoveryResponse, resolve: resumeRecoveryResponse } = Promise.withResolvers();
+  pendingPartnerRecoveryResponse = pauseRecoveryResponse;
+  let awaitingRecoveryNotice;
+  try {
+    await acknowledge(15);
+    await partnerNotice('trust-incident-recovered');
+    awaitingRecoveryNotice = await until('signed recovery before destination confirmation', async () => {
+      const report = await partnerApi('incident-export?id=' + incidentIdForPartner);
+      const { payload } = openSignedEnvelope(report, 'trust-incident', [verifying.coordinator]);
+      const notice = payload.deliveries.find(delivery => delivery.kind === 'trust-incident-recovered');
+      return !notice?.confirmedAt && notice?.routeStates?.some(route => route.name === 'partner-on-call' &&
+        route.status === 'sending') ? report : null;
+    });
+    assert.equal(verifyTrustExport(awaitingRecoveryNotice, 'trust-incident', verifying).recoveryVerified, true);
+  } finally {
+    pendingPartnerRecoveryResponse = undefined;
+    resumeRecoveryResponse();
+  }
   const partnerRecovery = await until('partner incident delivery receipt', async () => {
     const report = await partnerApi('incident-export?id=' + incidentIdForPartner);
     const { payload } = openSignedEnvelope(report, 'trust-incident', [verifying.coordinator]);
@@ -2141,7 +2173,6 @@ try {
     delete queued.routeStates;
     return seal(payload, coordinator.privateKey);
   }
-  const awaitingRecoveryNotice = withoutDeliveryAcceptance(partnerRecovery, 'trust-incident-recovered');
   await assert.rejects(capturePilot('complete', { origin: base, token: reviewerAccess, enrollment: pilotEnrollment, authorization,
     preflights: pilotPreflights }, verifying, { prior: pendingCapture, fetcher: async url => {
     assert.equal(url.pathname, runtimePath + '/incident-export', 'Wait for delivery before collecting recovery evidence');
@@ -2392,6 +2423,14 @@ try {
   assert.equal(verifyTrustExport(discardedAcceptance, 'trust-incident', verifying).recoveryVerified, true);
   assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
     recovery: discardedAcceptance } }, verifying), /Recovery omitted a signed pending destination acceptance/);
+  const changedConfirmation = openSignedEnvelope(automatedBundle.evidence.recovery, 'trust-incident', [verifying.coordinator]).payload;
+  const changedOpening = changedConfirmation.deliveries.find(item => item.kind === 'trust-incident-opened');
+  assert.ok(changedOpening.confirmedAt < changedConfirmation.at);
+  changedOpening.confirmedAt = new Date(Date.parse(changedOpening.confirmedAt) + 1).toISOString();
+  const inconsistentRecovery = seal(changedConfirmation, coordinator.privateKey);
+  assert.equal(verifyTrustExport(inconsistentRecovery, 'trust-incident', verifying).recoveryVerified, true);
+  assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
+    recovery: inconsistentRecovery } }, verifying), /Recovery changed the signed pending notice confirmedAt/);
   assert.equal(automatedReview.cbomCoverage.workflowHealthBound, true);
   const automatedBundleFile = files('captured-pilot-bundle.json', automatedBundle);
   const automatedReviewArgs = ['src/trust-pilot-review.mjs', 'verify-bundle', automatedBundleFile, pilotVerification,
