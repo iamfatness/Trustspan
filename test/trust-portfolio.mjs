@@ -508,7 +508,7 @@ try {
     return { ...input, from: windowFrom, to: windowTo, workflows: [
       { verification: complete, health: active.health(toOffset), incidentWindow: active.incidentWindow(windowFrom, windowTo, true, true),
         incidents: [active.incident(carriedAcrossPolicy, toOffset)] },
-      { verification: delayed, health: waiting.health(toOffset), incidentWindow: waiting.incidentWindow(windowFrom, windowTo) },
+      { verification: delayed, health: waiting.health(toOffset), incidentWindow: waiting.incidentWindow(windowFrom, windowTo, true, true) },
     ] };
   };
   const whilePending = afterSwitch(1_800);
@@ -531,6 +531,19 @@ try {
   assert.equal(verifiedAcrossPolicy.incidents.recoveredWithinWindow, 1);
   assert.equal(verifiedAcrossPolicy.incidents.unresolvedAtWindowEnd, 0);
   assert.equal(verifiedAcrossPolicy.incidents.medianRecoveryMs, 599);
+  const checkpointRoster = { ...roster, from: afterRecovery.from, to: afterRecovery.to, requireIncidentCheckpoints: true };
+  const checkpointReview = scopedReview(checkpointRoster, afterRecovery);
+  assert.equal(checkpointReview.scope.requireIncidentCheckpoints, true);
+  assert.ok(checkpointReview.workflows.every(row => row.incidentWindow.checkpointsVerified === true));
+  const [recoveredEntry, emptyEntry] = afterRecovery.workflows;
+  const { payload: archivedEmptyWindow } = openSignedEnvelope(emptyEntry.incidentWindow, 'workflow-incident-window',
+    [verificationScope(delayed).coordinator]);
+  assert.deepEqual(archivedEmptyWindow.incidents, []);
+  delete archivedEmptyWindow.includesCheckpoints;
+  const legacyEmptyWindow = { ...afterRecovery, workflows: [recoveredEntry,
+    { ...emptyEntry, incidentWindow: seal(archivedEmptyWindow, coordinator.privateKey) }] };
+  assert.equal(verifyWorkflowPortfolio(legacyEmptyWindow).incidents.unresolvedAtWindowEnd, 0);
+  assert.throws(() => scopedReview(checkpointRoster, legacyEmptyWindow), /requires a signed incident window with checkpoint digests/);
   const recoveredAfterCutoff = verifyWorkflowPortfolio({ ...whilePending, workflows: [
     { ...whilePending.workflows[0], incidents: afterRecovery.workflows[0].incidents }, whilePending.workflows[1],
   ] }, Date.now(), { requireEarlierSessions: true });
@@ -543,6 +556,12 @@ try {
   assert.throws(() => verifyWorkflowPortfolio({ ...afterRecovery, workflows: [
     { ...afterRecovery.workflows[0], incidentWindow: seal(wrongWindow, coordinator.privateKey) }, afterRecovery.workflows[1],
   ] }), /Incident window opening checkpoint differs/);
+  const { payload: wrongClosing } = openSignedEnvelope(recoveredEntry.incidentWindow, 'workflow-incident-window',
+    [verificationScope(complete).coordinator]);
+  wrongClosing.incidents[0].closingCheckpointSha256 = hash('substituted recovery at the same cutoff');
+  assert.throws(() => scopedReview(checkpointRoster, { ...afterRecovery, workflows: [
+    { ...recoveredEntry, incidentWindow: seal(wrongClosing, coordinator.privateKey) }, emptyEntry,
+  ] }), /Incident window recovery checkpoint differs/);
 
   const { payload: wrongRecovery } = openSignedEnvelope(afterRecovery.workflows[0].incidents[0], 'trust-incident',
     [verificationScope(complete).coordinator]);
@@ -599,6 +618,19 @@ try {
   const signingKeyFile = join(directory, 'reviewer-private.pem');
   writeFileSync(signingKeyFile, reviewer.privateKey, { mode: 0o600 });
   const attestation = offlineReview(manifest, '--roster', rosterPath, '--sign-review', signingKeyFile);
+  const crossSessionRecovered = writePacket(afterRecovery, 'cross-session-recovered');
+  const checkpointRosterPath = join(directory, 'incident-checkpoint-roster.json');
+  const checkpointAttestationPath = join(directory, 'incident-checkpoint-signed-review.json');
+  writeFileSync(checkpointRosterPath, JSON.stringify(checkpointRoster));
+  assert.throws(() => signWorkflowPortfolioReview(legacyEmptyWindow, checkpointRoster, reviewer.privateKey),
+    /requires a signed incident window with checkpoint digests/);
+  const checkpointAttestation = offlineReview(crossSessionRecovered.manifest, '--roster', checkpointRosterPath,
+    '--sign-review', signingKeyFile);
+  writeFileSync(checkpointAttestationPath, JSON.stringify(checkpointAttestation));
+  const offlineCheckpointReview = offlineReview(crossSessionRecovered.manifest, '--roster', checkpointRosterPath,
+    '--verify-review', checkpointAttestationPath, '--reviewer-key', reviewKeyFile);
+  assert.deepEqual(offlineCheckpointReview.review, checkpointReview);
+  assert.equal(offlineCheckpointReview.packetSha256, hash(afterRecovery));
   const handoffRoster = { ...roster, workflows: [enrollment(complete), enrollment(handoffTarget)] };
   const handoffRosterPath = join(directory, 'handoff-roster.json');
   writeFileSync(handoffRosterPath, JSON.stringify(handoffRoster));
@@ -668,7 +700,6 @@ try {
   const incompleteReview = offlineReview(incomplete);
   assert.deepEqual(incompleteReview, oneMeasured);
   const crossSessionOpen = writePacket(whilePending, 'cross-session-open');
-  const crossSessionRecovered = writePacket(afterRecovery, 'cross-session-recovered');
   assert.deepEqual(offlineReview(crossSessionOpen.manifest, '--require-earlier-sessions'), carryInAcrossPolicy);
   assert.deepEqual(offlineReview(crossSessionRecovered.manifest, '--require-earlier-sessions'), verifiedAcrossPolicy);
   const strictManifest = writePacket(latestHoldPortfolio, 'latest-selection-hold');

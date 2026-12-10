@@ -26,7 +26,10 @@ function validatePortfolioWindow({ evidenceClass, from, to }, now) {
 }
 
 function verifyRoster(roster, evidenceClass, { from, to }, workflows) {
-  requireShape(roster, ['schemaVersion', 'evidenceClass', 'from', 'to', 'workflows']);
+  const hasCheckpointPolicy = Object.hasOwn(roster, 'requireIncidentCheckpoints');
+  requireShape(roster, ['schemaVersion', 'evidenceClass', 'from', 'to', 'workflows',
+    ...(hasCheckpointPolicy ? ['requireIncidentCheckpoints'] : [])]);
+  if (hasCheckpointPolicy) assert.equal(roster.requireIncidentCheckpoints, true, 'Set requireIncidentCheckpoints to true or omit it');
   assert.equal(roster.schemaVersion, 1, 'Unsupported portfolio roster version');
   assert.equal(roster.evidenceClass, evidenceClass, 'Portfolio evidence class differs from the reviewer roster');
   assert.ok(roster.from === from && roster.to === to, 'Portfolio window differs from the reviewer roster');
@@ -57,7 +60,8 @@ function verifyRoster(roster, evidenceClass, { from, to }, workflows) {
         'Transition approval differs from the reviewer roster for ' + key);
     }
   }
-  return { source: 'reviewer-roster', workflowCount: expected.size, rosterSha256: hash(roster) };
+  return { source: 'reviewer-roster', workflowCount: expected.size, rosterSha256: hash(roster),
+    ...(hasCheckpointPolicy && { requireIncidentCheckpoints: true }) };
 }
 
 function verifyIncidentScope(payload, coverage, incidentWindow, to) {
@@ -118,7 +122,7 @@ function reviewIncidents(documents, coverage, scope, { from, to }, incidentWindo
   }).sort((a, b) => a.openedAt.localeCompare(b.openedAt) || a.id.localeCompare(b.id));
 }
 
-function reviewWorkflow(entry, window, now, includeResponseHandoffs) {
+function reviewWorkflow(entry, window, now, { includeResponseHandoffs, requireIncidentCheckpoints }) {
   requireShape(entry, ['verification', 'health', ...optionalWorkflowFields.filter(field => Object.hasOwn(entry, field))]);
   assert.ok(entry.transitionApproval === undefined || entry.transition !== undefined, 'An approved transition requires its signed report');
   const scope = verificationScope(entry.verification);
@@ -132,6 +136,8 @@ function reviewWorkflow(entry, window, now, includeResponseHandoffs) {
     'Incident window differs from the signed workflow health');
     assert.ok(incidentWindow.from === window.from && incidentWindow.to === window.to, 'Incident window differs from the portfolio window');
   }
+  if (requireIncidentCheckpoints) assert.ok(incidentWindow?.includesCheckpoints && incidentWindow.includesEarlierSessions,
+    'Every workflow requires a signed incident window with checkpoint digests and carry-in across monitoring sessions');
   const incidents = reviewIncidents(entry.incidents, coverage, scope, window, incidentWindow, now, includeResponseHandoffs);
   if (incidentWindow) {
     assert.deepEqual(incidents.map(({ id, openedAt, verifiedRecoveryAt }) => ({ id, openedAt, closedAt: verifiedRecoveryAt })),
@@ -158,7 +164,8 @@ function reviewWorkflow(entry, window, now, includeResponseHandoffs) {
     coverage: { ...summary, gaps },
     incidents, ...(incidentWindow && { incidentWindow: { at: incidentWindow.at, evidenceSha256: hash(entry.incidentWindow),
       ...(incidentWindow.includesCarryIn && { includesCarryIn: true }),
-      ...(incidentWindow.includesEarlierSessions && { includesEarlierSessions: true }) } }), transition };
+      ...(incidentWindow.includesEarlierSessions && { includesEarlierSessions: true }),
+      ...(requireIncidentCheckpoints && { checkpointsVerified: true }) } }), transition };
 }
 
 function timing(values) {
@@ -191,7 +198,9 @@ export function verifyWorkflowPortfolio(packet, now = Date.now(), { requireIncid
   assert.ok(Array.isArray(packet.workflows) && packet.workflows.length >= 2, 'Supply at least two signed workflow baselines');
 
   const window = { from, to };
-  const workflows = packet.workflows.map(entry => reviewWorkflow(entry, window, now, hasHandoffOption))
+  const workflows = packet.workflows.map(entry => reviewWorkflow(entry, window, now, {
+    includeResponseHandoffs: hasHandoffOption, requireIncidentCheckpoints: roster?.requireIncidentCheckpoints === true,
+  }))
     .sort((a, b) => a.targetSha256.localeCompare(b.targetSha256) || a.workflow.localeCompare(b.workflow));
   assert.equal(new Set(workflows.map(workflowKey)).size, workflows.length,
     'Supply each target and workflow only once');
@@ -339,6 +348,7 @@ async function captureWorkflowPortfolio(input, roster, readEvidence) {
   assert.equal(new Set(enrolled.map(workflowKey)).size, enrolled.length, 'Supply each target and workflow only once');
   verifyRoster(roster, evidenceClass, { from, to }, enrolled);
   const windowQuery = new URLSearchParams({ from, to, includeCarryIn: 'true' });
+  if (roster.requireIncidentCheckpoints) windowQuery.set('includeCheckpoints', 'true');
   const workflows = await Promise.all(sources.map(async ({ site, token, workflow, scope, transitionRequest, ...entry }) => {
     const target = scope.selected.targetId;
     async function request(path, input) {
@@ -362,6 +372,8 @@ async function captureWorkflowPortfolio(input, roster, readEvidence) {
     const window = verifyTrustExport(incidentWindow, incidentWindowKind, scope);
     assert.ok(window.workflow === workflow && window.from === from && window.to === to && window.includesEarlierSessions,
       'The signed incident window must match the requested workflow and cover earlier sessions');
+    if (roster.requireIncidentCheckpoints) assert.equal(window.includesCheckpoints, true,
+      'The coordinator did not return the signed incident checkpoint digests required by the reviewer roster');
     const incidents = [];
     for (const incident of window.incidents) {
       const query = new URLSearchParams({ id: incident.id });

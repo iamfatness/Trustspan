@@ -139,7 +139,10 @@ jobs:
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-capture.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/post-cutoff-notices.json --require-earlier-sessions
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-open.json --require-earlier-sessions
-          node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-recovered.json --require-earlier-sessions
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/cross-session-recovered.json \
+            --roster rehearsal/workflow-portfolio/incident-checkpoint-roster.json --verify-review rehearsal/workflow-portfolio/incident-checkpoint-signed-review.json \
+            --reviewer-key rehearsal/workflow-portfolio/reviewer-public.pem \
+            | jq -e '.review.evidenceClass == "fixture" and .review.incidents.fromEarlierSessions == 1 and .review.incidents.recoveredWithinWindow == 1 and (.review.workflows | all(.incidentWindow.checkpointsVerified))'
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/latest-selection-hold.json \
             | jq -e '.evidenceClass == "fixture" and .transition.readiness.held == 1'
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/late-probe-transition.json \
@@ -585,9 +588,12 @@ jobs:
                 node src/trust-portfolio.mjs "/proof/$portfolio/handoff-cutoff.json" \
                   --roster "/proof/$portfolio/handoff-roster.json" --verify-review "/proof/$portfolio/handoff-signed-review.json" \
                   --reviewer-key "/proof/$portfolio/reviewer-public.pem"
-                for scenario in post-cutoff-capture post-cutoff-notices cross-session-open cross-session-recovered; do
+                for scenario in post-cutoff-capture post-cutoff-notices cross-session-open; do
                   node src/trust-portfolio.mjs "/proof/$portfolio/$scenario.json" --require-earlier-sessions
                 done
+                node src/trust-portfolio.mjs "/proof/$portfolio/cross-session-recovered.json" \
+                  --roster "/proof/$portfolio/incident-checkpoint-roster.json" --verify-review "/proof/$portfolio/incident-checkpoint-signed-review.json" \
+                  --reviewer-key "/proof/$portfolio/reviewer-public.pem"
                 node src/trust-portfolio.mjs "/proof/$portfolio/latest-selection-hold.json"
                 node src/trust-portfolio.mjs "/proof/$portfolio/late-probe-transition.json" \
                   --roster "/proof/$portfolio/late-probe-roster.json" --verify-review "/proof/$portfolio/late-probe-signed-review.json" \
