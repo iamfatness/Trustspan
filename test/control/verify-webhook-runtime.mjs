@@ -218,7 +218,15 @@ function verifyAdvisoryDispatch(proof) {
   assert.equal(hash(operation.outcome.evidence), link.outcomeReceiptSha256);
 
   const receiver = createPublicKey(proof.receiverPublicKey);
-  assert.ok(![scope.coordinator, ...scope.trust.evidenceKeys, ...scope.trust.approvalKeys].map(evidenceKeyId).includes(evidenceKeyId(receiver)));
+  const receiverId = evidenceKeyId(receiver);
+  assert.ok(scope.trust.evidenceKeys.map(evidenceKeyId).includes(receiverId), 'The staging receiver key must be enrolled');
+  const operationSigners = [
+    openSignedEnvelope(operation.evidence, 'workflow-check', scope.trust.evidenceKeys).signer,
+    openSignedEnvelope(operation.decisions[0].evidence, 'workflow-verifier', scope.trust.evidenceKeys).signer,
+    openSignedEnvelope(operation.outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys).signer,
+  ];
+  assert.ok(![...operationSigners, ...[scope.coordinator, ...scope.trust.approvalKeys].map(evidenceKeyId)].includes(receiverId),
+    'The HTTPS receiver must sign independently of the workflow and coordinator');
   const kind = 'staging-webhook-advisory-acceptance';
   const { payload: receipt } = openSignedEnvelope(proof.receiverReceipt, kind, [receiver]);
   assert.match(receipt.receiverPod, /^[a-f0-9-]{36}$/);
