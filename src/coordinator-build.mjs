@@ -9,6 +9,11 @@ export function validateCoordinatorBuild(build) {
   return build;
 }
 
+export function assertCoordinatorBuildContinuity(evidence, baseline, label) {
+  assert.ok(evidence, label + ' is missing from the signed evidence');
+  assert.deepEqual(evidence.coordinatorBuild, baseline.coordinatorBuild, label + ' differs from the signed baseline coordinator build');
+}
+
 export function readCoordinatorBuild() {
   const source = new URL('../SOURCE_COMMIT', import.meta.url);
   if (!existsSync(source)) return undefined;

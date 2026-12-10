@@ -4,6 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { openSignedEnvelope } from './operator-evidence.mjs';
+import { assertCoordinatorBuildContinuity } from './coordinator-build.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
@@ -35,7 +36,7 @@ function captureOrigin(value) {
 }
 
 function captureChecks(reviewed, scope) {
-  const { enrollment, approvedAt, approvedOrder, coordinatorBuild, enrollmentSha256 } = reviewed;
+  const { enrollment, approvedAt, approvedOrder, coordinatorBuild, enrollmentSha256, requireCoordinatorBuildContinuity } = reviewed;
   const signed = (document, kind) => {
     verifyTrustExport(document, kind, scope);
     return openSignedEnvelope(document, kind, [scope.coordinator]).payload;
@@ -77,6 +78,7 @@ function captureChecks(reviewed, scope) {
 
   function pendingHealth(document, initial) {
     const health = checkpoint(document, 'order-pending');
+    if (requireCoordinatorBuildContinuity) assertCoordinatorBuildContinuity(health, initial, 'Pending workflow health');
     assert.ok(health.at >= initial.at && health.since === initial.since && health.incident?.open,
       'Capture the pending order while the baseline monitoring session has an open incident');
     assert.match(health.incident.id, sha256, 'Pilot health does not identify its open incident');
@@ -127,7 +129,12 @@ function captureChecks(reviewed, scope) {
       'Wait for verified recovery of the recorded pilot incident');
     if (reviewed.requireNoticeSequence) assert.equal(recovered.noticeSequence?.firstRecorded, 1,
       'Recovered pilot evidence requires a complete signed incident notice sequence');
-    return openSignedEnvelope(document, 'trust-incident', [scope.coordinator]).payload;
+    const incident = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]).payload;
+    if (requireCoordinatorBuildContinuity) {
+      assertCoordinatorBuildContinuity(incident, waiting, 'Recovery incident');
+      for (const check of incident.checks) assertCoordinatorBuildContinuity(check, waiting, 'Recovery incident checkpoint');
+    }
+    return incident;
   }
 
   function reviewRecovery(incident, { waiting, pending, pendingWebhook, recoveredWebhookRuntime }) {
@@ -174,7 +181,7 @@ function captureChecks(reviewed, scope) {
       assert.ok(pendingWebhook.at <= application.receivedAt && pendingWebhook.at < closure.at,
         'Capture the pending webhook runtime before the order acknowledgment and recovery');
       const proof = verifyPilotWebhookCheckpoint(recoveredWebhookRuntime, reviewed,
-        { check: partner, at: closure.at, since: waiting.since, outcome: 'passed' }, scope);
+        { check: partner, at: closure.at, since: waiting.since, outcome: 'passed', baseline: waiting }, scope);
       assert.deepEqual(pendingWebhook.receipt, proof.receipt, 'Pending and recovered reports disagree on the retained pilot webhook batch receipt');
       result.webhookRuntime = proof;
     }
@@ -216,7 +223,7 @@ function captureChecks(reviewed, scope) {
     const pendingIncident = hasPendingIncident &&
       verifyPendingResponse(prior.pendingIncident, initial, waiting, baselineDependencies, pendingDependencies, routingPreflight, baselineWebhook, baselineWindow);
     const pendingWebhook = reviewed.webhookRuntimeSource && verifyPilotWebhookCheckpoint(prior.pendingWebhookRuntime, reviewed,
-      { check: pilotPathCheck(waiting, enrollment.paths.partner), at: waiting.at, since: initial.since, outcome: 'missing' }, scope);
+      { check: pilotPathCheck(waiting, enrollment.paths.partner), at: waiting.at, since: initial.since, outcome: 'missing', baseline: initial }, scope);
     return { initial, baselineDependencies, hasBaselineGraph, waiting, pendingDependencies, hasPendingIncident, pendingIncident,
       routingPreflight, baselineWebhook, baselineWindow, pendingWebhook };
   }
@@ -330,22 +337,23 @@ function reviewBaselineInspection(evidence, reviewed, scope, includeIncidentWind
     }
   }
 
+  let initial;
+  const healthCheck = assess(evidence.health, true, document => {
+    initial = signedCheckpoint(document);
+    baselineHealth(document);
+    return { at: initial.at, monitoringSince: initial.since };
+  });
   let discovery;
   const discoveryCheck = assess(evidence.discovery, reviewed.requireDiscoveryCheckpoints, document => {
     discovery = signed(document, discoveryHealthKind);
     if (coordinatorBuild) assert.deepEqual(discovery.coordinatorBuild, coordinatorBuild, 'Discovery differs from the approved coordinator build');
+    if (reviewed.requireCoordinatorBuildContinuity && initial) assertCoordinatorBuildContinuity(discovery, initial, 'Discovery');
     assert.ok(discovery.configurationSha256, 'Discovery lacks a signed connector configuration');
     const { coverage, snapshotAt } = discovery;
     assert.ok(!approvedOrder || discovery.at <= approvedOrder.to, 'Discovery was captured after the approved order window');
     const eligible = currentDiscoveryCoverage(discovery);
     return { status: eligible ? 'ready' : 'hold', coverage, snapshotAt,
       ...(coverage.reason === 'refresh-failed' && discovery.failure?.issues && { issues: discovery.failure.issues }) };
-  });
-  let initial;
-  const healthCheck = assess(evidence.health, true, document => {
-    initial = signedCheckpoint(document);
-    baselineHealth(document);
-    return { at: initial.at, monitoringSince: initial.since };
   });
   function requireHealth() {
     assert.ok(initial, 'Supply signed workflow health for the approved revision and policy');
@@ -510,7 +518,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     verifyPendingResponse(pendingIncident, initial, health, baselineDependencies, pendingDependencies, routingPreflight, baselineWebhook, baselineWindow);
     const pendingWebhookRuntime = reviewed.webhookRuntimeSource ? await captureWebhookRuntime() : null;
     if (reviewed.webhookRuntimeSource) verifyPilotWebhookCheckpoint(pendingWebhookRuntime, reviewed,
-      { check: pilotPathCheck(health, enrollment.paths.partner), at: health.at, since: initial.since, outcome: 'missing' }, scope);
+      { check: pilotPathCheck(health, enrollment.paths.partner), at: health.at, since: initial.since, outcome: 'missing', baseline: initial }, scope);
     return { ...prior, pending, pendingGraph, pendingIncident, ...(pendingWebhookRuntime && { pendingWebhookRuntime }) };
   }
 
@@ -546,6 +554,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     'signed post-recovery workflow CBOM');
   const coverage = verifyWorkflowCbomEvidence(cbomEvidence, scope);
   const postRecovery = checkpoint(cbomEvidence.health, 'post-recovery-cbom');
+  if (reviewed.requireCoordinatorBuildContinuity) assertCoordinatorBuildContinuity(postRecovery, initial, 'Post-recovery workflow health');
   assert.ok(postRecovery.at >= closure.at && postRecovery.since === initial.since,
     'The post-recovery CBOM must use the recovered workflow monitoring session');
   assert.equal(pilotPathCheck(postRecovery, enrollment.paths.internal).status, 'unverified',

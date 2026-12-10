@@ -12,6 +12,7 @@ import { incidentBackupRouteId, notificationHealthKind } from '../../src/trust-n
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyIncidentWindowCheckpoints } from '../../src/trust-incident-window.mjs';
 import { verifyPilotBaselineIncidentWindow } from '../../src/trust-pilot-review.mjs';
+import { assertCoordinatorBuildContinuity } from '../../src/coordinator-build.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
 
 const route = 'stage-support';
@@ -318,6 +319,16 @@ function verify(packet, sourceRevision, flag) {
     const { observedAt } = verifyIncidentMetrics(packet.incident, scope);
     assert.ok(observedAt, 'The first installed routing failure must be verifiable');
     baselineIncidentWindow = verifyPilotBaselineIncidentWindow(window, checkpoint, scope, { before: observedAt });
+    for (const drill of [packet, packet.fallback, packet.ownershipChange]) {
+      const { payload: pending } = openSignedEnvelope(drill.pending, 'workflow-health', [scope.coordinator]);
+      assertCoordinatorBuildContinuity(pending, checkpoint, 'Staging pending workflow health');
+      for (const document of [drill.pendingIncident, drill.incident]) {
+        const { payload: incident } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
+        assertCoordinatorBuildContinuity(incident, checkpoint, 'Staging incident export');
+        for (const check of incident.checks) assertCoordinatorBuildContinuity(check, checkpoint, 'Staging incident checkpoint');
+      }
+    }
+    baselineIncidentWindow.coordinatorBuildContinuityVerified = true;
   }
   let incidentWindow;
   if (packet.incidentWindow) {
