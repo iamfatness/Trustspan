@@ -3,7 +3,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { evidenceKeyId, openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
 import { hash } from '../src/release-state.mjs';
-import { verifyIncidentMetrics } from '../src/trust-incident-metrics.mjs';
+import { legacyIncidentDeadlineMetrics, verifyIncidentMetrics } from '../src/trust-incident-metrics.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { signWorkflowOutcome } from '../src/trust-outcomes.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
@@ -146,6 +146,10 @@ assert.equal(metrics.openingCoverage.pairs[0].receipts[1].coverageDeadline, time
 assert.deepEqual(metrics.openingCoverageDeadlines, [{ path: path.id, observer: null, deadline: time(60009),
   sources: [{ kind: 'application-outcome', basis: 'signed-prior-operation', at: time(9), receivedAt: time(9),
     evidenceSha256: hash(coverageBasis.outcome), probeEvidenceSha256: hash(coverageBasis.probe) }] }]);
+const legacyMetrics = legacyIncidentDeadlineMetrics(metrics);
+assert.deepEqual(legacyMetrics, { ...metrics, openingCoverageDeadlines: [{
+  path: path.id, observer: null, deadline: time(60009), sources: [{ kind: 'application-outcome' }],
+}] });
 const { payload: gapIncident } = openSignedEnvelope(recovered, 'trust-incident', [coordinator.publicKey]);
 const verifyAlteredGap = change => {
   const changed = structuredClone(gapIncident);

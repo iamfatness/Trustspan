@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { gitCommit, hash, requireShape } from './release-state.mjs';
+import { legacyIncidentDeadlineMetrics } from './trust-incident-metrics.mjs';
 import { assertPilotCbomImports, assertPilotRoutingPreflight, assertPilotWebhookRuntime, assertReviewedPilotPaths,
   verifyPilotReviewBundle } from './trust-pilot-review.mjs';
 
@@ -89,7 +90,11 @@ export function verifyPilotReviewReceipt(document, bundle, scope, reviewerPublic
   if (expected.requireCbomImports) assert.equal(requirements.requireCbomImports, true, 'The receipt did not require verified CycloneDX import sources');
   if (expected.sourceCommit !== null) assert.equal(requirements.sourceCommit, expected.sourceCommit,
     'The receipt did not require the expected coordinator source commit');
-  const { payload: replayed, review } = receiptFor(bundle, scope, key, requirements, payload.signedAt);
+  let { payload: replayed, review } = receiptFor(bundle, scope, key, requirements, payload.signedAt);
+  if (payload.reviewSha256 !== replayed.reviewSha256 && review.incidentMetrics.openingCoverageDeadlines) {
+    review = { ...review, incidentMetrics: legacyIncidentDeadlineMetrics(review.incidentMetrics) };
+    replayed = { ...replayed, reviewSha256: hash(review) };
+  }
   assert.deepEqual(payload, replayed, 'Signed pilot review receipt differs from the recomputed review');
   if (expected.requireWebhookRuntime) assertPilotWebhookRuntime(review);
   return { signer, receiptSha256: hash(document), ...replayed, review };

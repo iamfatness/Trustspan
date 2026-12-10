@@ -95,6 +95,17 @@ function deadlineSources(check, deadline, checkpoint) {
   return sources;
 }
 
+export function legacyIncidentDeadlineMetrics(metrics) {
+  if (!metrics.openingCoverageDeadlines) return metrics;
+  const openingCoverageDeadlines = metrics.openingCoverageDeadlines.map(({ path, observer, deadline }) => {
+    const pair = metrics.openingCoverage.pairs.find(candidate => candidate.path === path && candidate.observer === observer);
+    const sources = pair.receipts.filter(receipt => receipt.coverageDeadline === deadline || receipt.expiresAt === deadline)
+      .map(({ kind, purpose }) => ({ kind, ...(purpose && { purpose }) }));
+    return { path, observer, deadline, sources };
+  });
+  return { ...metrics, openingCoverageDeadlines };
+}
+
 export function verifyIncidentMetrics(document, scope, now = Date.now(), { asOf, includeResponseHandoffs = true } = {}) {
   const verified = verifyTrustExport(document, 'trust-incident', scope, new Map(), now);
   const { payload } = openSignedEnvelope(document, 'trust-incident', [scope.coordinator]);
