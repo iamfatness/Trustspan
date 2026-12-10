@@ -355,13 +355,18 @@ const tokenSignaturePurpose = 'token-signature';
 const issuerPurpose = 'federated-issuer';
 const audiencePurpose = 'federated-audience';
 const coverageProtocols = { [sshKeyExchangePurpose]: 'ssh', [tokenSignaturePurpose]: tokenSignaturePurpose,
-  [issuerPurpose]: issuerPurpose, [audiencePurpose]: audiencePurpose, [serverKeyPurpose]: serverKeyPurpose };
+  [issuerPurpose]: issuerPurpose, [audiencePurpose]: audiencePurpose, [serverKeyPurpose]: serverKeyPurpose,
+  'delegated-actor': 'delegated-identity', 'delegated-principal': 'delegated-identity' };
+const delegatedRoles = {
+  'delegated-actor': { field: 'actorSha256', relation: 'authenticates-with' },
+  'delegated-principal': { field: 'principalSha256', relation: 'trusts' },
+};
 const federationScopes = {
   [issuerPurpose]: { field: 'issuerSha256', material: 'federated issuer', observation: 'issuer' },
   [audiencePurpose]: { field: 'audienceSha256', material: 'federated audience', observation: 'audience' },
 };
 
-function federatedObservations(graph, scope, enrollments) {
+function verifierObservations(graph, scope, enrollments, profile, verifierFor) {
   if (!enrollments) return [];
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
   const nodesByRef = new Map(graph.nodes.filter(node => node.kind === 'service').map(node => [node.ref, node]));
@@ -369,9 +374,9 @@ function federatedObservations(graph, scope, enrollments) {
   for (const edge of graph.edges) {
     if (edge.relation !== 'verifies-with') continue;
     for (const source of edge.sources) {
-      if (source.kind === 'verifier' && source.rule.profile === 'federated-session') {
+      if (source.kind === 'verifier' && source.rule.profile === profile && edge.to === nodeId(verifierFor(source.path, source.name))) {
         const key = hash({ path: source.path, vantage: source.vantage });
-        assert.ok(!receipts.has(key), 'Federation coverage repeats a verifier observation');
+        assert.ok(!receipts.has(key), 'Verifier coverage repeats an observation');
         receipts.set(key, source);
       }
     }
@@ -381,7 +386,7 @@ function federatedObservations(graph, scope, enrollments) {
     const caller = nodesByRef.get(enrollment.fromRef);
     const { rule } = enrollment;
     const { source: name } = rule;
-    const verifier = nodeId(graph.federatedEnrollments ? federatedVerifier(path, name) : added('verifier', name));
+    const verifier = nodeId(verifierFor(path, name));
     const observers = enrollment.locations?.map(location => location.id) ?? [null];
     return observers.map(vantage => {
       const source = receipts.get(hash({ path, vantage }));
@@ -391,6 +396,11 @@ function federatedObservations(graph, scope, enrollments) {
         owner: service?.owner ?? graph.owner, verifier: name, at: source?.at ?? null, evidenceSha256: source?.reference ?? null };
     });
   });
+}
+
+function federatedObservations(graph, scope, enrollments) {
+  const verifierFor = graph.federatedEnrollments ? federatedVerifier : (_, source) => added('verifier', source);
+  return verifierObservations(graph, scope, enrollments, 'federated-session', verifierFor);
 }
 
 function federatedCoverageGaps(graph, subject, scope) {
@@ -418,6 +428,32 @@ function federationBindings(graph, input, subject, scope) {
       enrolledAudienceSha256: rule.audienceSha256, issuerSha256: verified ? receipt.issuerSha256 : null,
       audienceSha256: verified ? receipt.audienceSha256 : null, operationSha256: verified ? receipt.operationSha256 : null,
       probeSha256: source?.probe ?? null }];
+  });
+}
+
+function delegatedObservations(graph, subject, scope) {
+  const { field } = delegatedRoles[subject.purpose];
+  const observations = verifierObservations(graph, scope, graph.delegatedEnrollments, 'delegated-action', delegatedVerifier);
+  return observations.filter(({ rule, receipt }) =>
+    !rule[field] || rule[field] === subject.ref || receipt?.[field] === subject.ref);
+}
+
+function delegatedCoverageGaps(graph, subject, scope) {
+  return delegatedObservations(graph, subject, scope).flatMap(({ rule, source, receipt, ...row }) =>
+    source?.status === 'observed' && receipt?.[delegatedRoles[subject.purpose].field] ? [] :
+      [{ ...row, reason: 'No current accepted delegated identity observation' }]);
+}
+
+function delegatedBindings(graph, subject, scope) {
+  if (!subject || !Object.hasOwn(delegatedRoles, subject.purpose)) return [];
+  const { field } = delegatedRoles[subject.purpose];
+  return delegatedObservations(graph, subject, scope).flatMap(({ rule, source, receipt, ...row }) => {
+    if (rule[field] !== subject.ref && receipt?.[field] !== subject.ref) return [];
+    const verified = source?.status === 'observed' && receipt?.[field] === subject.ref;
+    return [{ ...row, status: verified ? 'verified' : 'unknown',
+      enrolledActorSha256: rule.actorSha256 ?? null, enrolledPrincipalSha256: rule.principalSha256 ?? null,
+      actorSha256: verified ? receipt.actorSha256 : null, principalSha256: verified ? receipt.principalSha256 : null,
+      operationSha256: verified ? receipt.operationSha256 : null, probeSha256: source?.probe ?? null }];
   });
 }
 
@@ -558,6 +594,7 @@ function tlsSelectionKnown(transport, subject) {
 
 function targetCoverageGaps(graph, subject, scope) {
   if (!subject) return [];
+  if (Object.hasOwn(delegatedRoles, subject.purpose)) return delegatedCoverageGaps(graph, subject, scope);
   if (federationScopes[subject.purpose] || subject.purpose === tokenSignaturePurpose) return federatedCoverageGaps(graph, subject, scope);
   const consumerGaps = subject.consumer ? graphConsumerGaps(graph, subject.consumer, graphConsumerReport(graph, scope)) : [];
   const purposes = subject.certificateRoles ?? (subject.purpose ? [subject.purpose] : []);
@@ -626,6 +663,8 @@ const fingerprintSubjects = {
   certificateSha256: { kind: 'certificate', name: 'X.509 certificate' },
   issuerSha256: { kind: 'issuer', name: 'Federated issuer', purpose: issuerPurpose },
   audienceSha256: { kind: 'audience', name: 'Token audience', purpose: audiencePurpose },
+  actorSha256: { kind: 'workload', name: 'Delegated agent', purpose: 'delegated-actor' },
+  principalSha256: { kind: 'service-account', name: 'Represented principal', purpose: 'delegated-principal' },
 };
 
 function directAlgorithmSubject(value) {
@@ -677,7 +716,15 @@ function exactTargetSubject(input) {
     ['trust-anchor', serverCertificatePurpose]) : identified;
 }
 
+function delegatedIdentityEdge(edge, subject) {
+  return edge.to === subject.id && edge.relation === delegatedRoles[subject.purpose].relation &&
+    edge.sources.some(source => (source.kind === 'delegated-enrollment' ||
+      (source.kind === 'verifier' && source.rule?.profile === 'delegated-action')) &&
+      edge.from === nodeId(delegatedVerifier(source.path, source.name)));
+}
+
 function exactTargetMatch(graph, subject) {
+  if (Object.hasOwn(delegatedRoles, subject.purpose)) return graph.edges.some(edge => delegatedIdentityEdge(edge, subject));
   if (subject.kind === 'algorithm') return matchingAlgorithmNodes(graph, subject).length > 0;
   if (subject.kind === 'certificate') return graph.nodes.some(node => node.id === subject.id);
   if (subject.kind === 'issuer' || subject.kind === 'audience') {
@@ -697,7 +744,8 @@ function exactTargetMatch(graph, subject) {
 function targetWorkflowInput(input, graph, exactSubject) {
   if (!exactSubject) return { ...input, revision: graph.revision };
   return { scope: input.scope, direction: input.direction, action: input.action, revision: graph.revision,
-    ...(exactSubject.kind === 'algorithm' ? { algorithmRef: exactSubject.ref } : { subject: exactSubject.id }) };
+    ...(exactSubject.kind === 'algorithm' ? { algorithmRef: exactSubject.ref } : { subject: exactSubject.id }),
+    ...(Object.hasOwn(delegatedRoles, exactSubject.purpose) && { identityRole: exactSubject.purpose }) };
 }
 
 function coverageRecord(graph, action) {
@@ -971,7 +1019,8 @@ export class TrustGraph {
           { name: rule.source, kind: 'federated-enrollment', path: path.id, at: workflow.confirmedAt, status: 'unknown' }, [owner]);
       }
       if (delegated) {
-        delegatedEnrollments[path.id] = { fromRef: path.from.id, toRef: path.to.id, confirmedAt: workflow.confirmedAt, rule };
+        delegatedEnrollments[path.id] = { fromRef: path.from.id, toRef: path.to.id, confirmedAt: workflow.confirmedAt, rule,
+          locations: workflow.vantages?.[path.id] ?? null };
         const enrollment = { name: rule.source, kind: 'delegated-enrollment', path: path.id, at: workflow.confirmedAt };
         attach({ from: destination, to: identityVerifier, relation: 'verifies-with' }, { ...enrollment, status: 'declared' }, [owner, owner]);
         for (const edge of delegatedIdentityEdges(identityVerifier, rule)) attach(edge, { ...enrollment, status: 'unknown' });
@@ -1329,6 +1378,10 @@ export class TrustGraph {
       const bindings = federationBindings(graph, input, result.subject, scope);
       return bindings.length ? [{ workflow: graph.workflow, name: graph.name, bindings }] : [];
     });
+    const delegation = records.flatMap(({ graph }) => {
+      const bindings = delegatedBindings(graph, exactSubject, scope);
+      return bindings.length ? [{ workflow: graph.workflow, name: graph.name, bindings }] : [];
+    });
     truncated ||= included.some(record => record.result.truncated);
     const queryMeasurement = { elapsedMicros: Math.round((performance.now() - started) * 1000),
       ...queryGraphSize(included.map(record => record.graph), scanned) };
@@ -1346,6 +1399,7 @@ export class TrustGraph {
     ...(subject?.certificateRoles && { tlsCertificateRoles: subject.certificateRoles }),
     ...(retirementControls.length && { retirementControls }),
     ...(federation.length && { federation }),
+    ...(delegation.length && { delegation }),
     evidence: seal(payload, scope.privateKey) };
   }
 }
@@ -1395,6 +1449,7 @@ export function verifyTargetGraphImpact(payload, scope) {
   const coverageWorkflows = [];
   const retirementControls = [];
   const federation = [];
+  const delegation = [];
   const baseCoverage = !exactSubject && Object.hasOwn(payload, 'coverageRecords') ? targetCoverageSubject(payload.records[0].result.subject,
     payload.records[0].graph, payload.includeConsumerCoverage === true, payload.includeTlsCertificateCoverage === true) : null;
   const subject = exactSubject ?? withTlsServerKey(verifyTlsCertificateRoles(payload, baseCoverage, payload.records), payload.records);
@@ -1408,6 +1463,10 @@ export function verifyTargetGraphImpact(payload, scope) {
   function verifyRecord(item) {
     assert.ok(!workflows.has(item.graph.workflow), 'The graph report repeats a workflow');
     workflows.add(item.graph.workflow);
+    if (exactSubject && Object.hasOwn(delegatedRoles, exactSubject.purpose)) {
+      assert.ok(Object.values(item.graph.delegatedEnrollments ?? {}).every(enrollment => Object.hasOwn(enrollment, 'locations')),
+        'Delegated identity lookup requires enrolled observer scope');
+    }
     const valid = verifyGraphImpact({ ...item, kind: 'trust-graph-impact', at: payload.at,
       ...(coordinatorBuild && { coordinatorBuild }) }, scope);
     if (valid.truncated) assert.ok(payload.truncated);
@@ -1428,6 +1487,8 @@ export function verifyTargetGraphImpact(payload, scope) {
     if (valid.workflowDependency) workflowDependencies.push(valid.workflowDependency);
     if (valid.retirementControls) retirementControls.push(...valid.retirementControls);
     if (valid.federation) federation.push(...valid.federation);
+    const bindings = delegatedBindings(item.graph, exactSubject, scope);
+    if (bindings.length) delegation.push({ workflow: valid.workflow, name: item.graph.name, bindings });
     for (const gap of valid.tlsAlgorithmGaps ?? []) tlsGaps.push({ workflow: valid.workflow, ...gap });
     observedAlternatives.push(...valid.observedAlternatives.map(alternative => ({
       workflow: valid.workflow, revision: valid.revision, ...alternative,
@@ -1457,6 +1518,7 @@ export function verifyTargetGraphImpact(payload, scope) {
     ...(coverageProtocol && { coverageProtocol }),
     ...(retirementControls.length && { retirementControls }),
     ...(federation.length && { federation }),
+    ...(delegation.length && { delegation }),
     truncated: payload.truncated, at: payload.at, ...(payload.queryMeasurement && { queryMeasurement: payload.queryMeasurement }),
     ...(coordinatorBuild && { coordinatorBuild }) };
 }
@@ -1512,16 +1574,23 @@ export function verifyGraphImpact(payload, scope) {
   const delegatedPaths = Object.entries(delegatedEnrollments);
   assert.ok(delegatedPaths.length <= 100);
   for (const [path, enrollment] of delegatedPaths) {
-    requireShape(enrollment, ['fromRef', 'toRef', 'confirmedAt', 'rule']);
+    requireShape(enrollment, ['fromRef', 'toRef', 'confirmedAt', 'rule',
+      ...(Object.hasOwn(enrollment, 'locations') ? ['locations'] : [])]);
     const { fromRef, toRef, confirmedAt, rule } = enrollment;
     assert.match(fromRef, refPattern);
     assert.match(toRef, refPattern);
     assert.equal(path, hash({ from: fromRef, to: toRef }));
     assert.ok(validTime(confirmedAt) && confirmedAt <= at);
     assert.equal(rule.profile, 'delegated-action');
+    if (Object.hasOwn(enrollment, 'locations')) {
+      assert.ok(graph.workflowPathReview?.required.includes(path), 'Delegated coverage is outside required paths');
+    }
   }
+  const delegatedScopePaths = delegatedPaths.map(([id]) => ({ id }));
+  const delegatedLocations = validateVantages(Object.fromEntries(delegatedPaths.filter(([, item]) => item.locations != null)
+    .map(([path, { locations }]) => [path, locations])), delegatedScopePaths, scope.trust.evidenceKeys);
   validateDecisionRequirements(Object.fromEntries(delegatedPaths.map(([path, { rule }]) => [path, rule])),
-    delegatedPaths.map(([id]) => ({ id })), scope.trust.evidenceKeys);
+    delegatedScopePaths, scope.trust.evidenceKeys, delegatedLocations);
   assert.ok(!graph.federatedEnrollments || !graph.tokenSignatureEnrollments, 'Use one federation enrollment format');
   const scopedFederation = Object.hasOwn(graph, 'federatedEnrollments');
   const federatedEnrollments = graph.federatedEnrollments ?? graph.tokenSignatureEnrollments ?? {};
@@ -1917,6 +1986,15 @@ export function verifyGraphImpact(payload, scope) {
           assert.equal(source.toRef, enrollment.toRef);
           assert.ok(event.observedAt >= graph.monitoringSince && event.observedAt <= graph.at,
             'Delegated receipt falls outside the graph observation window');
+          if (Object.hasOwn(enrollment, 'locations')) {
+            assert.equal(source.vantage, event.vantage ?? null);
+            const location = delegatedLocations[event.path]?.find(item => item.id === event.vantage);
+            if (enrollment.locations !== null) {
+              assert.ok(location && readProof(source.probe, 'workflow-check').signer === location.signer,
+                'Use the enrolled delegated observer');
+              assert.deepEqual(probe.endpoint, location.endpoint);
+            } else assert.equal(event.vantage, undefined, 'Use the default delegated observer');
+          }
         }
         if (edge.relation === 'acts-as') assert.ok(!enrollment && from.kind === 'workload' && from.ref === event.actorSha256 &&
           to.kind === 'service-account' && to.ref === event.principalSha256);
@@ -2240,6 +2318,13 @@ export function traverseGraph(graph, input) {
     starts = new Set(subject ? [subject.id] : []);
   }
   assert.ok(starts.size, 'Choose a current graph subject');
+  const identity = Object.hasOwn(input, 'identityRole') ? { ...subject, purpose: input.identityRole } : null;
+  if (identity) {
+    assert.ok(input.direction === 'consumers' && Object.hasOwn(delegatedRoles, identity.purpose) &&
+      subject.kind === (identity.purpose === 'delegated-actor' ? 'workload' : 'service-account'),
+    'Trace consumers from a delegated identity');
+    assert.ok(graph.edges.some(edge => delegatedIdentityEdge(edge, identity)), 'Choose an enrolled or observed delegated identity');
+  }
   const connections = new Map();
   const reverse = input.direction === 'consumers';
   for (const edge of graph.edges) {
@@ -2264,7 +2349,7 @@ export function traverseGraph(graph, input) {
     }
     if (result.size === limits.matches) { truncated = queue.length > 0 || connections.has(state.id) || truncated; break; }
     for (const edge of connections.get(state.id) ?? []) {
-      if (edge.relation === 'alternative') continue;
+      if (edge.relation === 'alternative' || (identity && starts.has(state.id) && !delegatedIdentityEdge(edge, identity))) continue;
       const id = reverse ? edge.from : edge.to;
       if (seen.has(id)) continue;
       if (state.route.length >= limits.depth) { truncated = true; continue; }
@@ -2275,8 +2360,8 @@ export function traverseGraph(graph, input) {
     }
   }
   for (const edge of graph.edges) {
-    if (edge.relation !== 'alternative' || starts.has(edge.to) || (!result.has(edge.from) && !starts.has(edge.from)) ||
-      !edge.sources.some(source => source.status === 'observed')) continue;
+    if (edge.relation !== 'alternative' || starts.has(edge.to) || (identity && starts.has(edge.from)) ||
+      (!result.has(edge.from) && !starts.has(edge.from)) || !edge.sources.some(source => source.status === 'observed')) continue;
     alternatives.set(edge.id, { consumer: nodes.get(edge.from), alternative: nodes.get(edge.to), edge: edge.id });
   }
   return { workflow: graph.workflow, rootAffected: result.has(graph.root), subject, direction: input.direction,
