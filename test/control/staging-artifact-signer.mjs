@@ -16,6 +16,7 @@ import { cbomReference } from '../../src/trust-cbom.mjs';
 import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
+import { approveTransitionCriteria, verifyApprovedTransitionCoverage } from '../../src/trust-transition-coverage.mjs';
 import { httpsProbeAuthority, pathChecks } from '../../src/trust-vantages.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
@@ -89,7 +90,7 @@ async function capture(directory, revision, context) {
       headers: { authorization: 'Bearer ' + tokens[role], connection: 'close',
         ...(body && { 'content-type': 'application/json', 'idempotency-key': hash(nonce()) }) },
       ...(body && { method: 'POST', body: JSON.stringify(body) }) };
-    const retryable = !body || path.startsWith('/releases') || path.endsWith('/graph-impact');
+    const retryable = !body || path.startsWith('/releases') || path.endsWith('/graph-impact') || path.endsWith('/transitions');
     for (let attempt = 0; ; attempt++) {
       try {
         const response = await fetch('https://localhost:28806/api/v1' + path, { ...options, signal: AbortSignal.timeout(8000) });
@@ -218,6 +219,7 @@ async function capture(directory, revision, context) {
   const reports = {};
   const health = {};
   const runtimeCbom = {};
+  let signatureTransition;
   for (const [index, stage] of stages.entries()) {
     const baseline = index === 0 ? 'bootstrap' : 'predecessor';
     const previousAsset = 'predecessor';
@@ -259,9 +261,13 @@ async function capture(directory, revision, context) {
       reports.beforeRuntime = await lookup(fingerprints[index]);
       runtimeCbom.before = await getCbom();
     }
+    const transition = stage === 'successor' ? await startTransitionWindow() : null;
     health[stage] = await recordOrder(stage, issued[stage], index === 1 && (async () => {
       reports.runtimePending = await lookup(fingerprints[index]);
       runtimeCbom.pending = await getCbom();
+      await delay(Math.max(0, Date.parse(transition.query.to) - Date.now() + 1));
+      const { evidence: report } = await api('reviewer', '/trust-settings/' + workflow + '/transitions', transition.query);
+      signatureTransition = { approval: transition.approval, report, pending: await getHealth() };
     }));
     assert.equal((await api('operator', releasePath + '/complete', {})).status, 'verified');
     releases[stage] = await api('reviewer', releasePath + '/export');
@@ -274,16 +280,31 @@ async function capture(directory, revision, context) {
   }
   reports.former = await lookup(fingerprints[0]);
   runtimeCbom.recovered = await getCbom();
-  return { verification, session, releases, receipts, reports, health, retirement, runtimeCbom };
+  return { verification, session, releases, receipts, reports, health, retirement, runtimeCbom, signatureTransition };
+
+  async function startTransitionWindow() {
+    const { since } = signed(await getHealth(), 'workflow-health', [scope.coordinator]);
+    const now = Date.now();
+    const query = { workflow, purpose: 'artifact-signature', lane: 'live', policy, from: new Date(now).toISOString(),
+      to: new Date(now + 15_000).toISOString(), selections: { legacy: [], successor: ['ed25519'], hybrid: [] }, includeReceipts: true };
+    const approval = approveTransitionCriteria({ schemaVersion: 1, evidenceClass: 'owned-staging', workflow, version, policy,
+      monitoringSince: since, from: query.from, to: query.to, selections: query.selections,
+      criteria: { schemaVersion: 3, purpose: query.purpose, acceptedSelections: ['ed25519'], minimumAdoptionPercent: 100,
+        minimumAttemptsPerCohort: 1, requireLatestAcceptedSelection: true, requireApplicationOutcome: true } },
+    scope, read('approver.key'), now);
+    return { query, approval };
+  }
 }
 
 function verify(packet, revision, requirement) {
   const hasRetirement = Object.hasOwn(packet, 'retirement');
   const hasCbom = Object.hasOwn(packet, 'runtimeCbom');
+  const hasTransition = Object.hasOwn(packet, 'signatureTransition');
   requireShape(packet, ['verification', 'session', 'releases', 'receipts', 'reports', 'health', ...(hasRetirement ? ['retirement'] : []),
-    ...(hasCbom ? ['runtimeCbom'] : [])]);
-  if (requirement === '--require-runtime-cbom') assert.ok(hasCbom, 'Missing owned-staging runtime CBOM checkpoints');
-  if (hasCbom || ['--require-runtime-retirement', '--require-runtime-cbom'].includes(requirement)) {
+    ...(hasCbom ? ['runtimeCbom'] : []), ...(hasTransition ? ['signatureTransition'] : [])]);
+  if (requirement === '--require-runtime-signature-transition') assert.ok(hasTransition, 'Missing owned-staging artifact signature transition');
+  if (hasTransition || requirement === '--require-runtime-cbom') assert.ok(hasCbom, 'Missing owned-staging runtime CBOM checkpoints');
+  if (hasCbom || requirement === '--require-runtime-retirement') {
     assert.ok(hasRetirement, 'Missing owned-staging runtime retirement checkpoints');
   }
   const hasRuntime = Object.hasOwn(packet.reports, 'beforeRuntime');
@@ -420,6 +441,38 @@ function verify(packet, revision, requirement) {
       }
     }
   }
+  if (hasTransition) {
+    const { approval, report, pending } = packet.signatureTransition;
+    requireShape(packet.signatureTransition, ['approval', 'report', 'pending']);
+    const pendingHealth = readHealth(pending);
+    const transition = signed(report, 'trust-transition', [scope.coordinator]);
+    assert.deepEqual(transition.coordinatorBuild, session.coordinatorBuild);
+    assert.ok(transition.to <= transition.at && transition.at <= pendingHealth.at && pendingHealth.at < states.successor.at);
+    assert.equal(pendingHealth.paths[0].owner.id, owner);
+    const [unacknowledged] = pathChecks(pendingHealth.paths[0]);
+    const [acknowledged] = pathChecks(states.successor.paths[0]);
+    assert.deepEqual([unacknowledged.operationSha256, unacknowledged.evidence, unacknowledged.decisions[0]],
+      [acknowledged.operationSha256, acknowledged.evidence, acknowledged.decisions[0]]);
+    assert.equal(unacknowledged.outcome.evidence, null);
+    assert.ok(acknowledged.outcome.receivedAt > transition.to);
+    assert.equal(transition.cohorts.length, 1);
+    const [cohort] = transition.cohorts;
+    assert.deepEqual([cohort.path, cohort.vantage, cohort.samples.length], [proofs.successor.result.artifact.workflow.path, observer, 1]);
+    const [sample] = cohort.samples;
+    assert.deepEqual([sample.selection, sample.result, sample.observationSha256, sample.verifierSha256],
+      ['ed25519', 'succeeded', hash(acknowledged.evidence), hash(acknowledged.decisions[0].evidence)]);
+    for (const [health, status, application] of [[pending, 'hold', 'unverified'], [packet.health.successor.recovered, 'meets-criteria', 'passed']]) {
+      const review = verifyApprovedTransitionCoverage(report, health, approval, scope);
+      assert.equal(review.approval.evidenceClass, 'owned-staging');
+      assert.equal(review.verifierReceiptsVerified, 1);
+      assert.equal(review.readiness.status, status);
+      assert.equal(review.readiness.aggregate.adoptionPercent, 100);
+      assert.deepEqual(review.readiness.cohorts.map(row => [row.latestAccepted, row.applicationOutcome]), [[true, application]]);
+    }
+    const historical = verifyApprovedTransitionCoverage(report, packet.health.successor.recovered, approval, scope,
+      Date.now(), { assessAtWindowEnd: true });
+    assert.equal(historical.readiness.status, 'hold');
+  }
   assert.equal(proofs.predecessor.receipt.appUidSha256, proofs.successor.receipt.appUidSha256);
   assert.notEqual(proofs.predecessor.receipt.podUidSha256, proofs.successor.receipt.podUidSha256);
   assert.notEqual(proofs.predecessor.result.artifact.candidate.signer, proofs.successor.result.artifact.candidate.signer);
@@ -486,7 +539,7 @@ function verify(packet, revision, requirement) {
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow, argoDeploymentsVerified: 2,
     mountedBytesVerified: true, heldWithoutByteObservation: true, sameOrderRecoveryVerified: true, supersededSignerExcluded: true,
     ...(hasRuntime && { runtimeSignerLookupVerified: true }), ...(hasRetirement && { runtimeRetirementVerified: true }),
-    ...(hasCbom && { runtimeArtifactCbomVerified: true }) };
+    ...(hasCbom && { runtimeArtifactCbomVerified: true }), ...(hasTransition && { artifactSignatureTransitionVerified: true }) };
 }
 
 const [mode, file, revision, context] = process.argv.slice(2);
@@ -497,7 +550,7 @@ if (mode === 'prepare') {
   assert.match(revision, gitCommit);
   const packet = mode === 'capture' ? await capture(file, revision, context) : json(file);
   assert.ok(mode === 'capture' ? context : !context ||
-    ['--require-runtime-signer-lookup', '--require-runtime-retirement', '--require-runtime-cbom'].includes(context));
-  const result = verify(packet, revision, mode === 'capture' ? '--require-runtime-cbom' : context);
+    ['--require-runtime-signer-lookup', '--require-runtime-retirement', '--require-runtime-cbom', '--require-runtime-signature-transition'].includes(context));
+  const result = verify(packet, revision, mode === 'capture' ? '--require-runtime-signature-transition' : context);
   console.log(JSON.stringify(mode === 'capture' ? packet : result));
 }
