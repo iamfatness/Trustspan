@@ -200,7 +200,7 @@ function verifyLifecycleIncident(document, graph, recovery, coordinatorBuild, sc
     .map(edge => hash({ from: refs.get(edge.from), to: refs.get(edge.to) })));
   const affected = closure.affected.filter(pair => relatedPaths.has(pair.path));
   assert.ok(affected.length, 'The expired adapter route must traverse an affected workflow path');
-  const recoveryPaths = payload.checks.at(-1).paths;
+  const { paths: recoveryPaths, probeReceiptCutoff } = payload.checks.at(-1);
   const outcomes = affected.map(({ path, vantage }) => {
     const row = recoveryPaths.find(row => row.path.id === path);
     const check = row && pathChecks(row).find(check => (check.vantage ?? null) === (vantage ?? null));
@@ -209,10 +209,18 @@ function verifyLifecycleIncident(document, graph, recovery, coordinatorBuild, sc
       outcome?.evidence && outcome.provenance === 'application' && outcome.status === 'passed' &&
       outcome.observedAt >= restored.at,
     'Verify the operation and its signed application outcome after the adapter refresh');
+    if (probeReceiptCutoff) {
+      assert.ok(typeof check.probeReceivedAt === 'string' && check.probeReceivedAt >= restored.at,
+        'The coordinator must record the workflow probe receipt at or after the restored graph checkpoint');
+      assert.ok(outcome.receivedAt >= restored.at,
+        'The coordinator must record the application acknowledgment receipt at or after the restored graph checkpoint');
+    }
     return { path, observer: vantage ?? null, supportGroup: row.owner.id, operationSha256: check.operationSha256,
-      probeSha256: hash(check.evidence), outcomeSha256: hash(outcome.evidence) };
+      probeSha256: hash(check.evidence), outcomeSha256: hash(outcome.evidence),
+      ...(probeReceiptCutoff && { probeReceivedAt: check.probeReceivedAt, outcomeReceivedAt: outcome.receivedAt }) };
   });
-  return { id: reviewed.incident, openedAt: opening.at, recoveredAt: closure.at, outcomes, evidenceSha256: hash(document) };
+  return { id: reviewed.incident, openedAt: opening.at, recoveredAt: closure.at, outcomes, evidenceSha256: hash(document),
+    ...(probeReceiptCutoff && { recoveryReceiptTimingVerified: true }) };
 }
 
 export function verifyGraphSourceLifecycle(packet, scope, now = Date.now()) {
@@ -313,13 +321,17 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
           duplicate: { receipt: read(duplicateResponseFile).receipt, submission: current },
           older: { receipt: read(olderResponseFile).receipt, submission: read(olderSubmissionFile) },
         } };
-      verifyGraphSourceLifecycle(packet, verificationScope(read(scopeFile)));
+      const result = verifyGraphSourceLifecycle(packet, verificationScope(read(scopeFile)));
+      assert.equal(result.incident.recoveryReceiptTimingVerified, true, 'Supply signed recovery receipt times after the restored graph checkpoint');
       console.log(JSON.stringify(packet));
     } else if (source === '--verify-lifecycle') {
-      assert.ok(verification && baseline && restored === undefined && (expired === undefined || expired === '--require-incident'),
-        'Usage: node src/trust-graph-source-review.mjs --verify-lifecycle verification.json lifecycle.json [--require-incident]');
-      const result = verifyGraphSourceLifecycle(read(baseline), verificationScope(read(verification)));
-      if (expired === '--require-incident') assert.ok(result.incident, 'The lifecycle packet is missing signed workflow incident recovery');
+      const [, scopeFile, lifecycleFile, ...requirements] = process.argv.slice(2);
+      assert.ok(scopeFile && lifecycleFile && requirements.every(flag => ['--require-incident', '--require-recovery-receipts'].includes(flag)),
+        'Usage: node src/trust-graph-source-review.mjs --verify-lifecycle verification.json lifecycle.json [--require-incident] [--require-recovery-receipts]');
+      const result = verifyGraphSourceLifecycle(read(lifecycleFile), verificationScope(read(scopeFile)));
+      if (requirements.includes('--require-incident')) assert.ok(result.incident, 'The lifecycle packet is missing signed workflow incident recovery');
+      if (requirements.includes('--require-recovery-receipts')) assert.equal(result.incident?.recoveryReceiptTimingVerified, true,
+        'The lifecycle packet is missing verified recovery receipt times');
       console.log(JSON.stringify(result));
     } else if (source === '--verify-qualification') {
       assert.ok(verification && baseline && expired === undefined,

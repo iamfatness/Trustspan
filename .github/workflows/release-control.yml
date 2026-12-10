@@ -164,7 +164,7 @@ jobs:
           node test/control/verify-graph-source-refresh.mjs "$TRUSTSPAN_GRAPH_SOURCE_EVIDENCE" "$GITHUB_SHA" --require-ingestion-receipts --require-alternative-expiry --require-recovery-submission --require-ingestion-bundles
           node src/trust-graph-source-review.mjs --verify-lifecycle "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/verification.json" "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/lifecycle.json"
           node src/trust-graph-source-review.mjs --verify-lifecycle "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/verification.json" \
-            "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/incident-lifecycle.json" --require-incident
+            "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/incident-lifecycle.json" --require-incident --require-recovery-receipts
           node src/trust-graph-source-review.mjs --verify-adapter-review "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/verification.json" \
             "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/incident-lifecycle.json" fixture-reviewers src/trust-graph.mjs \
             "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/findings.txt" "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/adapter-review.json"
