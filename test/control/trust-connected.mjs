@@ -2305,6 +2305,20 @@ try {
   const cbomEvidenceAction = 'cbom?' + new URLSearchParams({ format: 'evidence', workflow: partnerWorkflowId });
   const inventoryPacket = await read(reviewerAccess, cbomRoute + cbomEvidenceAction);
   const { inventory: signedCbom, health: missingObserver } = inventoryPacket;
+  const coverage = verifyWorkflowCbomEvidence(inventoryPacket, verifying);
+  const affectedCertificate = coverage.pairs.find(pair => pair.path === partnerPath.id).certificateSha256;
+  const partnerConsumerImpact = await until('signed consumer query for the current graph', async () => {
+    const graphForConsumers = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
+    const certificateNode = graphForConsumers.nodes.find(node => node.kind === 'certificate' && node.ref === affectedCertificate);
+    assert.ok(certificateNode);
+    const consumerResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
+      revision: graphForConsumers.revision, subject: certificateNode.id, direction: 'consumers', action: 'rotate',
+    });
+    const reply = await consumerResponse.json();
+    if (consumerResponse.status === 409 && reply.error === 'The graph changed; reload the current revision') return null;
+    assert.equal(consumerResponse.status, 200, reply.error);
+    return reply.evidence;
+  });
   // Collect the comparison exports while they can still use the observations in this signed health checkpoint.
   const unboundCbom = await read(reviewerAccess, cbomRoute + scopedCbomAction);
   const targetCbom = await read(reviewerAccess, cbomRoute + 'cbom?format=signed');
@@ -3116,7 +3130,6 @@ try {
   assert.ok(verifiedCbom.tlsUnknown > 0);
   const { payload: portableInventory } = openSignedEnvelope(signedCbom, 'trust-cbom', [verifying.coordinator]);
   assert.doesNotMatch(JSON.stringify(portableInventory.bom), /internal-order-observer|partner on-call|localhost/);
-  const coverage = verifyWorkflowCbomEvidence(inventoryPacket, verifying);
   assert.equal(coverage.workflowScoped, true);
   assert.equal(coverage.workflowHealthBound, true);
   assert.equal(coverage.at, coverage.healthAt);
@@ -3195,19 +3208,6 @@ try {
   assert.throws(() => verifyPilotReview(pilotEnrollment, {
     ...pilotSnapshots, cbomEvidence: { inventory: baselineCbom, health: baselineHealth },
   }, verifying), /requires signed workflow health captured at or after recovery/);
-  const affectedCertificate = coverage.pairs.find(pair => pair.path === partnerPath.id).certificateSha256;
-  const partnerConsumerImpact = await until('signed consumer query for the current graph', async () => {
-    const graphForConsumers = await (await setup('graph?workflow=' + partnerWorkflowId, 'operator')).json();
-    const certificateNode = graphForConsumers.nodes.find(node => node.kind === 'certificate' && node.ref === affectedCertificate);
-    assert.ok(certificateNode);
-    const consumerResponse = await setup('graph-impact?workflow=' + partnerWorkflowId, 'operator', {
-      revision: graphForConsumers.revision, subject: certificateNode.id, direction: 'consumers', action: 'rotate',
-    });
-    const reply = await consumerResponse.json();
-    if (consumerResponse.status === 409 && reply.error === 'The graph changed; reload the current revision') return null;
-    assert.equal(consumerResponse.status, 200, reply.error);
-    return reply.evidence;
-  });
   const impactFile = files('pilot-consumer-impact.json', partnerConsumerImpact);
   const reviewWithImpact = JSON.parse(execFileSync(process.execPath,
     [...cbomReviewArgs, '--consumer-impact', impactFile], { encoding: 'utf8' }));
@@ -3516,7 +3516,9 @@ try {
   alternateWindow.incidents[0].closingCheckpointSha256 = hash({ event: alternateRecovery.events.at(-1), check: closureCheck });
   const driftBundle = { ...impactBundle, evidence: { ...impactBundle.evidence, recovery: recoveryWithDifferentCertificate,
     incidentWindow: seal(alternateWindow, coordinator.privateKey) } };
-  const { cbomEvidence: driftInventory, consumerImpact: driftImpact, ...driftCheckpoint } = driftBundle.evidence;
+  const driftCheckpoint = { ...driftBundle.evidence };
+  delete driftCheckpoint.cbomEvidence;
+  delete driftCheckpoint.consumerImpact;
   const recoveredDespiteDrift = verifyPilotReview(impactEnrollment, { ...driftCheckpoint, authorization, preflights: pilotPreflights }, verifying);
   assert.equal(recoveredDespiteDrift.orderAcknowledgmentSha256, boundImpact.orderAcknowledgmentSha256);
   assert.equal(recoveredDespiteDrift.recoveryCertificate.certificateSha256, alternateProbe.identitySha256);
@@ -3525,7 +3527,7 @@ try {
     prior: { ...pendingCapture, enrollmentSha256: hash(impactEnrollment) },
     fetcher: async url => {
       if (url.pathname.endsWith('/incident-export')) return Response.json(recoveryWithDifferentCertificate);
-      if (url.pathname.endsWith('/cbom')) return Response.json(driftInventory);
+      if (url.pathname.endsWith('/cbom')) return Response.json(driftBundle.evidence.cbomEvidence);
       assert.fail('Certificate drift must hold capture before a reverse query');
     },
   }), /CBOM certificate differs from the signed recovery probe/);
