@@ -75,14 +75,24 @@ async function capture(directory, revision, context) {
     'deployment/' + deployment, '-c', container, '--', ...command], input);
   const tokens = Object.fromEntries(['operator', 'approver', 'reviewer'].map(role => [role, read(role + '.token')]));
   async function api(role, path, body) {
-    const response = await fetch('https://localhost:28806/api/v1' + path, {
-      redirect: 'error', signal: AbortSignal.timeout(8000),
-      headers: { authorization: 'Bearer ' + tokens[role], ...(body && { 'content-type': 'application/json', 'idempotency-key': hash(nonce()) }) },
-      ...(body && { method: 'POST', body: JSON.stringify(body) }),
-    });
-    const data = await response.json();
-    assert.equal(response.status, 200, data.error ?? path);
-    return data;
+    const options = { redirect: 'error',
+      headers: { authorization: 'Bearer ' + tokens[role], connection: 'close',
+        ...(body && { 'content-type': 'application/json', 'idempotency-key': hash(nonce()) }) },
+      ...(body && { method: 'POST', body: JSON.stringify(body) }) };
+    const retryable = !body || path.startsWith('/releases') || path.endsWith('/graph-impact');
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await fetch('https://localhost:28806/api/v1' + path, { ...options, signal: AbortSignal.timeout(8000) });
+        const data = await response.json();
+        assert.equal(response.status, 200, data.error ?? path);
+        return data;
+      } catch (error) {
+        if (!retryable || attempt >= 2 || !['UND_ERR_SOCKET', 'ECONNRESET'].includes(error.cause?.code)) {
+          throw new Error('Installed coordinator request failed at ' + path, { cause: error });
+        }
+        await delay(250);
+      }
+    }
   }
   const base = '/trust-workflows/' + workflow + '/' + workflow;
   const getHealth = () => api('reviewer', base + '/health-export');
@@ -185,6 +195,7 @@ async function capture(directory, revision, context) {
     });
     assert.equal((await api('operator', releasePath + '/promote', {})).status, 'deploying');
     await awaitApplication(releasePath);
+    process.stderr.write('Argo CD applied the ' + stage + ' revision\n');
     runKube(['rollout', 'status', 'deployment/' + workflow, '--timeout=90s']);
     if (index === 1) reports.awaitingBytes = await lookup(fingerprints[index]);
     const app = await readArgoApplication({ ...argo, context });
@@ -209,6 +220,7 @@ async function capture(directory, revision, context) {
       appUidSha256: hash(app.metadata.uid), podUidSha256: hash(pod.metadata.uid),
       mountedReceiptSha256: hash(artifactDeployment), at: iso() }, observerKey);
     reports[stage] = await lookup(fingerprints[index]);
+    process.stderr.write('Verified mounted bytes and checkout acknowledgment for the ' + stage + ' release\n');
   }
   reports.former = await lookup(fingerprints[0]);
   return { verification, session, releases, receipts, reports, health };
