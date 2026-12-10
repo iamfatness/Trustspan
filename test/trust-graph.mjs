@@ -811,6 +811,72 @@ assert.throws(() => approveGraphAdapterReview(adapterIncidentLifecycle, reviewEv
   /requires an independent approval key/);
 assert.throws(() => approveGraphAdapterReview(adapterIncidentLifecycle, reviewEvidence, scope, approver.privateKey, adapterStart + 60_008),
   /after verified workflow recovery/);
+
+const keyOffset = Date.now() - start - 50;
+const sharedPeerKey = hash('Checkout and returns TLS server public key');
+const keyFixture = {};
+trust.discover(target, discover(), start + keyOffset);
+for (const { id, requiredPath, endpoint, locations } of [
+  { id: 'checkout', requiredPath: path, endpoint: { ...returnsEndpoint, hostname: 'checkout.example.test' },
+    locations: [{ id: 'checkout-client', signer: evidenceKeyId(observer.publicKey) }] },
+  { id: 'returns', requiredPath: returnsPath, endpoint: returnsEndpoint,
+    locations: [{ id: 'west-client', signer: evidenceKeyId(observer.publicKey) }, { id: 'east-client', signer: evidenceKeyId(federation.publicKey) }] },
+]) {
+  const enrolled = trust.confirm(target, id, 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [requiredPath.id],
+    successCriterion: 'Acknowledge the operation', maxAgeSeconds: 180, vantages: { [requiredPath.id]: locations.map(item => ({ ...item, endpoint })) } },
+  start + keyOffset);
+  trust.monitor(target, id, 'operator', { version: enrolled.version, policy }, start + keyOffset);
+  keyFixture[id] = { ...observation, workflow: id, version: enrolled.version, path: requiredPath.id, vantage: locations[0].id, endpoint };
+}
+function recordPeerKey(id, offset, publicKeySha256, identitySha256, vantage = keyFixture[id].vantage, signer = observer.privateKey) {
+  const probe = seal({ ...keyFixture[id], observedAt: at(keyOffset + offset), identitySha256, vantage,
+    transport: { ...observation.transport, ...(publicKeySha256 && { publicKeySha256 }) } }, signer);
+  trust.observe(target, id, probe, start + keyOffset + offset);
+  return probe;
+}
+function peerKeyImpact(id, offset, queryScope = 'target') {
+  const now = start + keyOffset + offset;
+  const view = graph.view(target, id, now);
+  const key = view.nodes.find(node => node.kind === 'credential' && node.ref === sharedPeerKey);
+  return graph.report(target, id, { revision: view.revision, subject: key.id, direction: 'consumers', action: 'revoke', scope: queryScope }, now);
+}
+recordPeerKey('checkout', 1, sharedPeerKey, checkoutLeaf);
+const pendingPeerKey = peerKeyImpact('checkout', 1);
+const pendingKeyResult = verifyTargetTls(pendingPeerKey);
+assert.equal(pendingKeyResult.affectedWorkflows, 1);
+assert.deepEqual(pendingKeyResult.coverageWorkflows[0].gaps.map(gap => gap.vantage), ['east-client', 'west-client']);
+recordPeerKey('returns', 2, null, returnsProbe.identitySha256);
+const missingPeerKey = peerKeyImpact('checkout', 2);
+const westKeyGap = verifyTargetTls(missingPeerKey).coverageWorkflows[0].gaps.find(gap => gap.vantage === 'west-client');
+assert.equal(westKeyGap.reason, 'The signed probe did not identify the TLS server public key');
+assert.equal(westKeyGap.owner.id, owner.id);
+const reissuedLeaf = hash('Reissued returns leaf with the same TLS server public key');
+const matchingPeerProbe = recordPeerKey('returns', 3, sharedPeerKey, reissuedLeaf);
+const matchingPeerKey = peerKeyImpact('checkout', 3);
+assert.equal(verifyTargetTls(matchingPeerKey).affectedWorkflows, 2);
+const scopedKey = peerKeyImpact('returns', 3, 'workflow');
+const scopedKeyResult = verifyTrustExport(scopedKey.evidence, 'trust-graph-impact', scope);
+assert.equal(scopedKeyResult.workflowDependency.confidence, 'confirmed');
+assert.deepEqual(scopedKeyResult.tlsServerKeyCoverageGaps.map(gap => gap.vantage), ['east-client']);
+assert.equal(changeReceipt.run(null, JSON.stringify(matchingPeerProbe)).changes, 1);
+const unknownKeyReceipt = peerKeyImpact('checkout', 3);
+assert.equal(verifyTargetTls(unknownKeyReceipt).coverageWorkflows[0].gaps.find(gap => gap.vantage === 'west-client').reason,
+  'Probe receipt time is Unknown');
+assert.equal(changeReceipt.run(at(keyOffset + 3), JSON.stringify(matchingPeerProbe)).changes, 1);
+recordPeerKey('returns', 4, hash('Unrelated TLS server public key'), reissuedLeaf);
+recordPeerKey('returns', 5, hash('Independent observer TLS key'), returnsProbe.identitySha256, 'east-client', federation.privateKey);
+const differentPeerKey = peerKeyImpact('checkout', 5);
+assert.equal(verifyTargetTls(differentPeerKey).affectedWorkflows, 1);
+assert.deepEqual(verifyTargetTls(differentPeerKey).coverageWorkflows, []);
+const currentKeyGraph = graph.view(target, 'checkout', start + keyOffset + 5);
+const keyDependencies = graph.report(target, 'checkout', { revision: currentKeyGraph.revision,
+  subject: currentKeyGraph.root, direction: 'dependencies', action: 'revoke' }, start + keyOffset + 5);
+const omittedPeerKey = editGraphQuery(keyDependencies.evidence, edited => {
+  const key = edited.nodes.find(node => node.ref === sharedPeerKey);
+  edited.edges = edited.edges.filter(edge => edge.to !== key.id);
+  edited.nodes = edited.nodes.filter(node => node.id !== key.id);
+});
+assert.throws(() => verifyTrustExport(omittedPeerKey, 'trust-graph-impact', scope), /Graph omitted a signed TLS server public key/);
 if (process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE) {
   const directory = process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE;
   mkdirSync(directory, { recursive: true });
@@ -843,6 +909,8 @@ if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GR
   matchingLeaf: matchingLeaf.evidence, unknownLeafReceipt: unknownLeafReceipt.evidence, workflowLeaf: workflowLeaf.evidence,
   crossRole: crossRole.evidence, crossRoleFromLeaf: crossRoleFromLeaf.evidence,
   sameWorkflowRoles: sameWorkflowRoles.evidence, unknownBothRoles: unknownBothRoles.evidence,
+  tlsServerKeyImpact: { pending: pendingPeerKey.evidence, missing: missingPeerKey.evidence, matching: matchingPeerKey.evidence,
+    scoped: scopedKey.evidence, unknownReceipt: unknownKeyReceipt.evidence, different: differentPeerKey.evidence },
 }, null, 2) + '\n');
 db.close();
 console.log('Verified typed trust relationships, scoped authorities, cycle-safe impact, alternative keys, external coverage gaps, distinct TLS algorithm uses, and source refresh.');

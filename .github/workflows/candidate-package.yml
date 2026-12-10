@@ -145,7 +145,7 @@ jobs:
             --reviewer-key rehearsal/workflow-portfolio/reviewer-public.pem \
             | jq -e '.review.evidenceClass == "fixture" and .review.transition.readiness.meetsCriteria == 2 and .review.transition.readiness.held == 0'
           node "$RUNNER_TEMP/cli/fixtures/verify-risk-routing.mjs" rehearsal/advisory-routing "$GITHUB_SHA" --require-dispatch-evidence --require-probe-receipts
-          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/test/control/verify-trust-impact-fixtures.mjs" rehearsal "$GITHUB_SHA" --require-tls-certificate-roles
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/test/control/verify-trust-impact-fixtures.mjs" rehearsal "$GITHUB_SHA" --require-tls-certificate-roles --require-tls-server-key
           for stage in baseline pending recovery; do
             sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-capture.mjs" "verify-$stage" \
               rehearsal/pilot-capture/checkpoints.json "rehearsal/pilot-capture/$stage.json" \
@@ -277,7 +277,7 @@ jobs:
           jq -e '.spdxVersion | startswith("SPDX-")' dist/trustspan-cli.spdx.json
           npm ci --ignore-scripts --prefix "$RUNNER_TEMP/cli"
           node --check "$RUNNER_TEMP/cli/src/release-cli.mjs"
-          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/test/control/verify-trust-impact-fixtures.mjs" "$RUNNER_TEMP/evidence" "$GITHUB_SHA" --require-tls-certificate-roles
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/test/control/verify-trust-impact-fixtures.mjs" "$RUNNER_TEMP/evidence" "$GITHUB_SHA" --require-tls-certificate-roles --require-tls-server-key
       - name: Capture the partner rehearsal in the packaged coordinator
         run: |
           set -euo pipefail
@@ -491,7 +491,7 @@ jobs:
               node test/control/staging-transition-outcome.mjs verify /proof/staging-transition-outcome.json "$1" --require-latest-selection
               node test/control/staging-federation-refresh.mjs verify /proof/staging-federation-refresh.json "$1" --require-gateway-telemetry
               node test/control/staging-manual-pin.mjs verify /proof/staging-manual-pin.json "$1" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use
-              node test/control/staging-manual-pin.mjs verify /proof/staging-manual-pin-public-key.json "$1" --public-key-pin --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use
+              node test/control/staging-manual-pin.mjs verify /proof/staging-manual-pin-public-key.json "$1" --public-key-pin --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-key-impact
               node test/control/verify-federated-refresh.mjs /proof/federated-verifier-refresh.json "$1" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry
               node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry
               node test/control/verify-webhook-runtime.mjs /proof/webhook-runtime-recovery.json "$1"
