@@ -27,6 +27,8 @@ Open **Directed trust graph** and use **Find an artifact signing key**. Enter th
 
 Download the signed report for offline replay using the enrolled target verification file. The [candidate recovery rehearsal](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery) checks altered bytes, rollback, replacement, expiry, and zero matches for the superseded publisher. See the [workflow impact acceptance criteria](must-have-features.md#p0--first-partner-order-pilot) and the [owned staging drill](candidate-package.md#verify-installed-artifact-signer-impact).
 
+Use **Find a cryptographic algorithm** and choose **Artifact signing algorithm** to find observed uses of a proposed algorithm across the target. A signed deployed artifact and a current, accepted runtime verifier decision can each establish a match. The report shows their paths and support groups and preserves separate Unknowns for missing deployment or runtime algorithm evidence. Enter a proposed algorithm name to review zero matches and outstanding coverage. [Transition planning](trust-operations.md#measure-cryptographic-transitions)
+
 ## Export runtime signing evidence
 
 In **Trust health**, use **Download workflow CBOM evidence**. Each required artifact verifier reports the signed decision for its workflow path and observer. An accepted operation with current receipts contributes opaque references to the verified bytes and publisher. Native verifier decisions also attest to the signature algorithm. An older decision without an algorithm still identifies the accepted artifact and publisher and leaves algorithm coverage Unknown. A rejected or inconclusive attempt stays in the evidence and adds no runtime dependency.

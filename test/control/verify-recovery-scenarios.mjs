@@ -867,10 +867,45 @@ function verifyArtifactSignatureTransition(packet, scope) {
   }
 }
 
+function verifyArtifactAlgorithmLookups(lookups, scope) {
+  requireShape(lookups, ['denied', 'pending', 'current', 'absent', 'expired']);
+  const cases = [
+    ['denied', 'ed25519', ['checkout'], true],
+    ['pending', 'ed25519', ['checkout', 'settlement'], false],
+    ['current', 'ed25519', ['checkout', 'settlement'], false],
+    ['absent', 'ml-dsa-65', [], false],
+    ['expired', 'ed25519', [], true],
+  ];
+  for (const [name, algorithm, workflows, settlementGap] of cases) {
+    const envelope = lookups[name];
+    const payload = signed(envelope, 'trust-target-graph-impact', scope);
+    const report = verifyTrustExport(envelope, 'trust-target-graph-impact', scope, new Map(), Math.max(Date.now(), Date.parse(payload.at)));
+    assert.equal(report.coverageProtocol, 'artifact-signature');
+    assert.equal(report.subject.ref, 'artifact-signature:' + algorithm);
+    assert.equal(report.scanned, 2);
+    assert.equal(report.truncated, false);
+    assert.equal(report.matched, workflows.length);
+    assert.deepEqual(report.workflowDependencies.map(row => row.workflow).sort(), workflows);
+    for (const { graph } of payload.records) {
+      const expected = graph.workflow === 'checkout' ? 'artifact-deployment' : 'verifier';
+      assert.ok(graph.edges.some(edge => edge.relation === 'uses-algorithm' &&
+        graph.nodes.find(node => node.id === edge.to)?.ref.toLowerCase() === report.subject.ref &&
+        edge.sources.some(source => source.kind === expected && source.status === 'observed')));
+    }
+    for (const [id, needsRuntimeGap] of [['checkout', true], ['settlement', settlementGap]]) {
+      const { gaps } = report.coverageWorkflows.find(row => row.workflow === id);
+      assert.equal(gaps.some(gap => gap.reason === 'No current signed runtime artifact signature algorithm'), needsRuntimeGap);
+      assert.ok(gaps.every(gap => gap.owner?.id === 'checkout'));
+      if (id === 'settlement') assert.ok(gaps.some(gap => gap.reason === 'No current signed installed-artifact evidence'));
+    }
+  }
+}
+
 export function verifyArtifactRecovery(report, expectedSource, {
   requireArtifactImpact = false, requireMonitoringPolicyChange = false, requireArtifactIncidentContext = false, requireArtifactRuntime = false,
   requireArtifactSignerLookup = false, requireArtifactRuntimeSignerLookup = false, requireArtifactRuntimeRetirement = false,
   requireArtifactRetirementImpact = false, requireArtifactRuntimeCbom = false, requireArtifactSignatureTransition = false,
+  requireArtifactAlgorithmLookup = false,
 } = {}) {
   checkManifest(report, 'artifact-recovery', expectedSource, [1, 2]);
   if (requireArtifactImpact) assert.equal(report.schemaVersion, 2, 'Current package requires signed artifact impact evidence');
@@ -1005,7 +1040,10 @@ export function verifyArtifactRecovery(report, expectedSource, {
   if (report.artifactRuntimeCbom) verifyArtifactRuntimeCbom(report.artifactRuntimeCbom, scope, blocked, rollback, replacement);
   if (requireArtifactSignatureTransition) assert.ok(report.artifactSignatureTransition, 'Current package requires signed artifact signature transition evidence');
   if (report.artifactSignatureTransition) verifyArtifactSignatureTransition(report.artifactSignatureTransition, scope);
+  if (requireArtifactAlgorithmLookup) assert.ok(report.artifactAlgorithmLookups, 'Current package requires signed artifact algorithm impact');
+  if (report.artifactAlgorithmLookups) verifyArtifactAlgorithmLookups(report.artifactAlgorithmLookups, scope);
   return { scenario: report.scenario, retiredSignerDenied: true,
+    ...(report.artifactAlgorithmLookups && { artifactAlgorithmLookupVerified: true }),
     ...(report.artifactSignatureTransition && { artifactSignatureTransitionVerified: true }),
     ...(report.artifactRuntimeCbom && { artifactRuntimeCbomVerified: true }), rollbackVerified: true, replacementVerified: true,
     ...(report.artifactRuntimeRetirement && { artifactRuntimeRetirementVerified: true }),
@@ -1162,8 +1200,8 @@ export function verifyShortCertificateRenewal(report, expectedSource, { requireR
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [directory, source, ...flags] = process.argv.slice(2);
-  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-renewal-routing', '--require-artifact-impact', '--require-artifact-incident-context', '--require-artifact-runtime', '--require-artifact-signer-lookup', '--require-artifact-runtime-signer-lookup', '--require-artifact-runtime-retirement', '--require-artifact-retirement-impact', '--require-artifact-runtime-cbom', '--require-artifact-signature-transition', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls', '--require-latest-transition-rollout', '--require-recorded-dispatch-holds', '--require-rollout-probe-receipts', '--require-renewal-probe-receipts', '--require-consumer-receipt-chronology', '--require-retirement-receipt-timing', '--require-recorded-completion-holds', '--require-rollout-first-use'].includes(flag)),
-    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-renewal-routing] [--require-artifact-impact] [--require-artifact-incident-context] [--require-artifact-runtime] [--require-artifact-signer-lookup] [--require-artifact-runtime-signer-lookup] [--require-artifact-runtime-retirement] [--require-artifact-retirement-impact] [--require-artifact-runtime-cbom] [--require-artifact-signature-transition] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls] [--require-latest-transition-rollout] [--require-recorded-dispatch-holds] [--require-rollout-probe-receipts] [--require-renewal-probe-receipts] [--require-consumer-receipt-chronology] [--require-retirement-receipt-timing] [--require-recorded-completion-holds] [--require-rollout-first-use]');
+  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-renewal-routing', '--require-artifact-impact', '--require-artifact-incident-context', '--require-artifact-runtime', '--require-artifact-signer-lookup', '--require-artifact-runtime-signer-lookup', '--require-artifact-runtime-retirement', '--require-artifact-retirement-impact', '--require-artifact-runtime-cbom', '--require-artifact-signature-transition', '--require-artifact-algorithm-lookup', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls', '--require-latest-transition-rollout', '--require-recorded-dispatch-holds', '--require-rollout-probe-receipts', '--require-renewal-probe-receipts', '--require-consumer-receipt-chronology', '--require-retirement-receipt-timing', '--require-recorded-completion-holds', '--require-rollout-first-use'].includes(flag)),
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-renewal-routing] [--require-artifact-impact] [--require-artifact-incident-context] [--require-artifact-runtime] [--require-artifact-signer-lookup] [--require-artifact-runtime-signer-lookup] [--require-artifact-runtime-retirement] [--require-artifact-retirement-impact] [--require-artifact-runtime-cbom] [--require-artifact-signature-transition] [--require-artifact-algorithm-lookup] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls] [--require-latest-transition-rollout] [--require-recorded-dispatch-holds] [--require-rollout-probe-receipts] [--require-renewal-probe-receipts] [--require-consumer-receipt-chronology] [--require-retirement-receipt-timing] [--require-recorded-completion-holds] [--require-rollout-first-use]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
   const requireSignedCbom = flags.includes('--require-signed-cbom');
   console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom,
@@ -1185,7 +1223,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       requireArtifactRuntimeRetirement: flags.includes('--require-artifact-runtime-retirement'),
       requireArtifactRetirementImpact: flags.includes('--require-artifact-retirement-impact'),
       requireArtifactRuntimeCbom: flags.includes('--require-artifact-runtime-cbom'),
-      requireArtifactSignatureTransition: flags.includes('--require-artifact-signature-transition') })));
+      requireArtifactSignatureTransition: flags.includes('--require-artifact-signature-transition'),
+      requireArtifactAlgorithmLookup: flags.includes('--require-artifact-algorithm-lookup') })));
   const renewal = 'short-certificate-renewal.json';
   const requireRouting = flags.includes('--require-renewal-routing');
   const requireProbeReceipts = flags.includes('--require-renewal-probe-receipts');
