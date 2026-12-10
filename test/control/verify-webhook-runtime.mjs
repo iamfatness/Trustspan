@@ -10,8 +10,8 @@ import { verifyRiskNotification } from '../../src/trust-risk-evidence.mjs';
 
 const [file, revision, ...flags] = process.argv.slice(2);
 assert.ok(file && revision && flags.every(flag => ['--require-owned-staging', '--require-webhook-signer-lookup',
-  '--require-webhook-advisory'].includes(flag)),
-  'Usage: node test/control/verify-webhook-runtime.mjs evidence.json source-commit [--require-owned-staging] [--require-webhook-signer-lookup] [--require-webhook-advisory]');
+  '--require-webhook-advisory', '--require-webhook-algorithm-lookup'].includes(flag)),
+  'Usage: node test/control/verify-webhook-runtime.mjs evidence.json source-commit [--require-owned-staging] [--require-webhook-signer-lookup] [--require-webhook-advisory] [--require-webhook-algorithm-lookup]');
 assert.match(revision, /^[a-f0-9]{40}$/);
 const { verification, evidence, checkpoints, session } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -191,6 +191,55 @@ function verifySignerLookups(lookups) {
   return true;
 }
 
+function verifyAlgorithmLookups(lookups) {
+  requireShape(lookups, ['unobserved', 'denied', 'pending', 'recovered', 'nonmatch', ...(!ownedStaging ? ['expired', 'sharedVerifier'] : [])]);
+  const unknown = 'No current signed and received webhook signature decision';
+  const cases = [
+    ['unobserved', 'ed25519', 0, unknown, 'missing', null],
+    ['denied', 'ed25519', 0, unknown, 'failed', 'changed_body'],
+    ['pending', 'ed25519', 1, null, 'missing', 'recovered'],
+    ['recovered', 'ed25519', 1, null, 'passed', 'recovered'],
+    ['nonmatch', 'ed448', 0, null, 'passed', 'recovered'],
+    ...(!ownedStaging ? [['expired', 'ed25519', 0, unknown, 'stale', 'recovered']] : []),
+  ];
+  for (const [name, algorithm, matches, reason, outcome, label] of cases) {
+    const document = lookups[name];
+    const payload = signed(document, 'trust-target-graph-impact');
+    const report = verifyTrustExport(document, 'trust-target-graph-impact', scope);
+    assert.equal(payload.input.algorithmRef.toLowerCase(), 'webhook-signature:' + algorithm);
+    assert.equal(report.subject.ref, 'webhook-signature:' + algorithm);
+    assert.equal(report.coverageProtocol, 'webhook-signature');
+    assert.deepEqual([report.scanned, report.matched, report.affectedWorkflows, report.truncated], [1, matches, matches, false]);
+    if (ownedStaging) assert.equal(report.coordinatorBuild?.sourceRevision, revision);
+    const [{ graph }] = [...payload.records, ...payload.coverageRecords];
+    const health = snapshot(graph.documents[graph.webhookAlgorithmLookup.healthSha256]);
+    const [check] = health.paths;
+    const operation = check.decisions.find(item => item.purpose === 'operation');
+    assert.equal(check.operationSha256 ?? null, label ? hash(label) : null);
+    assert.equal(check.outcome.status, outcome);
+    const gaps = report.coverageWorkflows.flatMap(item => item.gaps);
+    assert.deepEqual(gaps.map(gap => [gap.path, gap.vantage, gap.owner.id, gap.reason]),
+      reason ? [[path, null, baseline.paths[0].owner.id, reason]] : []);
+    if (reason && operation?.evidence) assert.equal(gaps[0].evidenceSha256, hash(operation.evidence));
+    assert.deepEqual(report.workflowDependencies.map(item => [item.workflow, item.owner.id, item.confidence]),
+      matches ? [[workflow, graph.owner.id, 'confirmed']] : []);
+    if (matches) {
+      assert.equal(operation.decision.webhookSignatureAlgorithm, 'Ed25519');
+      assert.equal(typeof operation.receivedAt, 'string');
+      assert.equal(graph.workflowEvidenceReceiptTimes[hash(operation.evidence)], operation.receivedAt);
+    }
+  }
+  if (!ownedStaging) {
+    const shared = verifyTrustExport(lookups.sharedVerifier, 'trust-target-graph-impact', scope);
+    assert.deepEqual([shared.scanned, shared.matched, shared.affectedWorkflows, shared.truncated], [2, 1, 1, false]);
+    assert.deepEqual(shared.workflowDependencies.map(item => item.workflow), [workflow]);
+    const archivePath = hash({ from: 'entry:webhook-archive', to: 'archive-inbox' });
+    assert.deepEqual(shared.coverageWorkflows.flatMap(item => item.gaps.map(gap => [item.workflow, gap.path, gap.owner.id, gap.reason])),
+      [['webhook-archive', archivePath, 'archive-support', unknown]]);
+  }
+  return true;
+}
+
 function verifyAdvisoryDispatch(proof) {
   assert.ok(ownedStaging, 'Webhook advisory receiver proof requires an owned-staging session');
   requireShape(proof, ['document', 'receiverReceipt', 'receiverPublicKey']);
@@ -239,10 +288,13 @@ function verifyAdvisoryDispatch(proof) {
   return true;
 }
 
+if (flags.includes('--require-webhook-algorithm-lookup')) assert.ok(fixture.algorithmLookups, 'Missing signed webhook algorithm impact reports');
+const webhookAlgorithmLookupVerified = fixture.algorithmLookups && verifyAlgorithmLookups(fixture.algorithmLookups);
 if (flags.includes('--require-webhook-advisory')) assert.ok(fixture.advisoryDispatch, 'Missing signed webhook advisory dispatch and acceptance');
 const webhookAdvisoryDispatchVerified = fixture.advisoryDispatch && verifyAdvisoryDispatch(fixture.advisoryDispatch);
 if (flags.includes('--require-webhook-signer-lookup')) assert.ok(fixture.signerLookups, 'Missing signed webhook signer lookup reports');
 const webhookSignerLookupVerified = fixture.signerLookups && verifySignerLookups(fixture.signerLookups);
 console.log(JSON.stringify({ evidenceClass: ownedStaging ? 'owned-staging' : 'fixture', sourceRevision: revision, workflow, webhookRuntimeVerified: true,
   duplicateDenialVerified: true, expiredRetirementWasUnknown: true, retiredPublisherDenialVerified: true, pendingOutcomeVerified: true, recoveryVerified: true,
-  ...(webhookSignerLookupVerified && { webhookSignerLookupVerified }), ...(webhookAdvisoryDispatchVerified && { webhookAdvisoryDispatchVerified }) }));
+  ...(webhookSignerLookupVerified && { webhookSignerLookupVerified }), ...(webhookAdvisoryDispatchVerified && { webhookAdvisoryDispatchVerified }),
+  ...(webhookAlgorithmLookupVerified && { webhookAlgorithmLookupVerified }) }));
