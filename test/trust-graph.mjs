@@ -437,6 +437,18 @@ assert.deepEqual(unobservedReturns.owner, owner);
 assert.deepEqual(unobservedReturns.gaps, [{ node: hash({ kind: 'service', ref: returns.id }), path: returnsPath.id,
   vantage: 'west-client', at: null, evidenceSha256: null, reason: 'No current accepted TLS observation' }]);
 assert.deepEqual(missingTls.coverageWorkflows[0].gaps, unobservedReturns.gaps);
+const algorithmImpact = (algorithmRef, now) => graph.report(target, null,
+  { algorithmRef, direction: 'consumers', action: 'change-policy', scope: 'target' }, now);
+const hybridRef = 'key-establishment:X25519MLKEM768';
+const exactMissingAlgorithm = algorithmImpact(hybridRef, targetAt);
+const missingAlgorithm = verifyTargetTls(exactMissingAlgorithm);
+assert.equal(missingAlgorithm.matched, 0);
+assert.equal(missingAlgorithm.subject.ref, hybridRef.toLowerCase());
+assert.deepEqual(missingAlgorithm.coverageWorkflows[0].gaps, [{ ...unobservedReturns.gaps[0], owner, ownerSource: 'path' }]);
+for (const invalid of ['ssh-key-establishment:two:parts', 'certificate-signature:bad.oid', 'server-public-key:rsa:0',
+  'server-public-key:rsa:99999999', 'key-establishment:']) {
+  assert.throws(() => algorithmImpact(invalid, targetAt), /supported algorithm reference/);
+}
 const missingCa = certificateImpact(checkoutCa, targetAt);
 const missingCaReview = verifyTargetTls(missingCa);
 assert.equal(missingCaReview.matched, 1);
@@ -482,6 +494,21 @@ trust.observe(target, second.id, seal({ ...returnsProbe, observedAt: at(188_002)
 const observedDifferentTls = targetRsa(targetAt + 2);
 assert.deepEqual(verifyTargetTls(observedDifferentTls).coverageWorkflows, []);
 assert.equal(verifyTargetTls(observedDifferentTls).affectedWorkflows, 1);
+const exactAbsentAlgorithm = algorithmImpact(hybridRef, targetAt + 2);
+const absentAlgorithm = verifyTargetTls(exactAbsentAlgorithm);
+assert.equal(absentAlgorithm.matched, 0);
+assert.equal(absentAlgorithm.scanned, 2);
+assert.equal(absentAlgorithm.truncated, false);
+assert.deepEqual(absentAlgorithm.coverageWorkflows, []);
+const exactRsaFamily = algorithmImpact('SERVER-PUBLIC-KEY:RSA', targetAt + 2);
+const familyImpact = verifyTargetTls(exactRsaFamily);
+assert.equal(familyImpact.affectedWorkflows, 2);
+assert.deepEqual(familyImpact.coverageWorkflows, []);
+const exactRsa2048 = algorithmImpact('server-public-key:rsa:2048', targetAt + 2);
+assert.equal(verifyTargetTls(exactRsa2048).affectedWorkflows, 1);
+const forgedAlgorithmNonmatch = openSignedEnvelope(exactAbsentAlgorithm.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
+forgedAlgorithmNonmatch.input.algorithmRef = 'KEY-ESTABLISHMENT:X25519';
+assert.throws(() => verifyTargetTls({ evidence: seal(forgedAlgorithmNonmatch, coordinator.privateKey) }), /classified as a nonmatch/);
 const differentLeaf = certificateImpact(checkoutLeaf, targetAt + 2);
 assert.deepEqual(verifyTargetTls(differentLeaf).coverageWorkflows, []);
 assert.equal(verifyTargetTls(differentLeaf).affectedWorkflows, 1);
@@ -603,13 +630,20 @@ assert.throws(() => verifyTargetTls({ evidence: seal(invalidRoles, coordinator.p
   /TLS certificate roles differ from the signed graph dependencies/);
 
 trust.observe(target, second.id, seal({ ...westProbe, observedAt: at(188_011), identitySha256: checkoutCa,
-  transport: { ...westProbe.transport, trustAnchorSha256: checkoutCa },
+  transport: { ...westProbe.transport, trustAnchorSha256: checkoutCa, keyExchange: 'x25519' },
 }, observer.privateKey), targetAt + 11);
 const sameWorkflowRoles = certificateImpact(checkoutCa, targetAt + 11, second.id, 'workflow');
 const sameWorkflowReview = verifyTrustExport(sameWorkflowRoles.evidence, 'trust-graph-impact', scope);
 assert.deepEqual(sameWorkflowReview.tlsCertificateRoles, bothRoles);
 assert.deepEqual(sameWorkflowReview.tlsCertificateCoverageGaps, []);
 assert.equal(verifyTargetTls(certificateImpact(checkoutCa, targetAt + 11)).coverageWorkflows.length, 0);
+const sameAlgorithm = verifyTargetTls(algorithmImpact('KEY-ESTABLISHMENT:X25519', targetAt + 11));
+assert.equal(sameAlgorithm.matched, 2);
+assert.equal(sameAlgorithm.affectedWorkflows, 2);
+assert.deepEqual(sameAlgorithm.coverageWorkflows, []);
+const variantNodes = graph.view(target, second.id, targetAt + 11).nodes.filter(node =>
+  node.kind === 'algorithm' && node.ref.toLowerCase() === 'key-establishment:x25519');
+assert.deepEqual(variantNodes.map(node => node.ref).sort(), ['key-establishment:X25519', 'key-establishment:x25519']);
 const absentCertificate = hash('Certificate absent from fixture workflows');
 const exactNoCertificate = exactCertificate(absentCertificate, targetAt + 11);
 const noCertificate = verifyTargetTls(exactNoCertificate);
@@ -952,6 +986,15 @@ const omittedPeerKey = editGraphQuery(keyDependencies.evidence, edited => {
   edited.nodes = edited.nodes.filter(node => node.id !== key.id);
 });
 assert.throws(() => verifyTrustExport(omittedPeerKey, 'trust-graph-impact', scope, new Map(), start + keyOffset + 5), /Graph omitted a signed TLS server public key/);
+const hybridNow = start + keyOffset + 6;
+trust.observe(target, 'returns', seal({ ...keyFixture.returns, observedAt: new Date(hybridNow).toISOString(), identitySha256: reissuedLeaf,
+  transport: { ...observation.transport, keyExchange: 'x25519mlkem768' },
+}, observer.privateKey), hybridNow);
+const exactKnownAlgorithm = algorithmImpact(hybridRef, hybridNow);
+const knownAlgorithm = verifyTargetTls(exactKnownAlgorithm, hybridNow);
+assert.deepEqual(knownAlgorithm.workflowDependencies.map(item => [item.workflow, item.confidence]), [['returns', 'confirmed']]);
+assert.deepEqual(knownAlgorithm.coverageWorkflows, []);
+
 if (process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE) {
   const directory = process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE;
   mkdirSync(directory, { recursive: true });
@@ -978,6 +1021,8 @@ if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GR
   study: study.evidence, acrossWorkflows: targetStudy.evidence, partialSource: after.evidence,
   algorithmQueries, incompleteTls: incompleteQuery.evidence,
   missingTls: missingTls.evidence, unknownRsaSize: unknownRsaSize.evidence, observedDifferentTls: observedDifferentTls.evidence,
+  exactAlgorithmLookup: { unknown: exactMissingAlgorithm.evidence, absent: exactAbsentAlgorithm.evidence,
+    rsaFamily: exactRsaFamily.evidence, rsa2048: exactRsa2048.evidence, known: exactKnownAlgorithm.evidence },
   missingCa: missingCa.evidence, unknownCa: unknownCa.evidence, differentCa: differentCa.evidence,
   matchingCa: matchingCa.evidence, missingLdapsCa: missingLdapsCa.evidence,
   missingLeaf: missingLeaf.evidence, missingLdapsLeaf: missingLdapsLeaf.evidence, differentLeaf: differentLeaf.evidence,

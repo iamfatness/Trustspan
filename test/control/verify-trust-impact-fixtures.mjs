@@ -220,20 +220,59 @@ function verifyTlsServerKey({ data, verify }, required) {
     ...(exact && { fingerprintOnlyLookupVerified: true }) };
 }
 
+function verifyAlgorithmLookups(tls, ssh, required) {
+  const tlsLookups = tls.data.exactAlgorithmLookup;
+  const sshLookups = ssh.data.exactAlgorithmLookup;
+  if (required) assert.ok(tlsLookups && sshLookups, 'Missing signed direct TLS or SSH algorithm queries');
+  if (!tlsLookups || !sshLookups) return null;
+  const tlsQuery = key => tls.verify(tlsLookups[key], 'trust-target-graph-impact');
+  const sshQuery = key => ssh.verify(sshLookups[key], 'trust-target-graph-impact');
+  const unknown = tlsQuery('unknown');
+  assert.equal(unknown.subject.ref, 'key-establishment:x25519mlkem768');
+  assert.equal(unknown.matched, 0);
+  assert.deepEqual(unknown.coverageWorkflows.map(item => item.workflow), ['returns']);
+  assert.deepEqual(unknown.coverageWorkflows[0].gaps.map(gap => [gap.vantage, gap.owner.id]), [['west-client', 'ops']]);
+  const absent = tlsQuery('absent');
+  assert.equal(absent.subject.ref, unknown.subject.ref);
+  assert.equal(absent.scanned, 2);
+  assert.equal(absent.matched, 0);
+  assert.equal(absent.truncated, false);
+  assert.deepEqual(absent.coverageWorkflows, []);
+  const hybrid = tlsQuery('known');
+  assert.equal(hybrid.subject.ref, unknown.subject.ref);
+  assert.deepEqual(hybrid.workflowDependencies.map(item => [item.workflow, item.confidence]), [['returns', 'confirmed']]);
+  assert.deepEqual(hybrid.coverageWorkflows, []);
+  assert.equal(tlsQuery('rsaFamily').affectedWorkflows, 2);
+  assert.equal(tlsQuery('rsa2048').affectedWorkflows, 1);
+  const sshUnknown = sshQuery('unknown');
+  const sshConfirmed = sshQuery('matching');
+  assert.equal(sshUnknown.coverageProtocol, 'ssh');
+  assert.equal(sshUnknown.subject.ref, sshConfirmed.subject.ref);
+  assert.equal(sshUnknown.affectedWorkflows, 1);
+  assert.equal(sshUnknown.coverageWorkflows[0].workflow, 'host-ca-access');
+  assert.ok(sshUnknown.coverageWorkflows[0].gaps[0].owner.id);
+  assert.equal(sshConfirmed.affectedWorkflows, 2);
+  assert.deepEqual(sshConfirmed.coverageWorkflows, []);
+  return { tls: true, ssh: true };
+}
+
 try {
   const [directory, revision, ...requirements] = process.argv.slice(2);
   assert.ok(directory && /^[a-f0-9]{40}$/.test(revision) &&
-    requirements.every(flag => ['--require-tls-certificate-coverage', '--require-tls-certificate-roles', '--require-tls-server-key'].includes(flag)),
-    'Usage: node test/control/verify-trust-impact-fixtures.mjs <evidence-directory> <source-commit> [--require-tls-certificate-coverage|--require-tls-certificate-roles] [--require-tls-server-key]');
+    requirements.every(flag => ['--require-tls-certificate-coverage', '--require-tls-certificate-roles', '--require-tls-server-key', '--require-algorithm-lookup'].includes(flag)),
+    'Usage: node test/control/verify-trust-impact-fixtures.mjs <evidence-directory> <source-commit> [--require-tls-certificate-coverage|--require-tls-certificate-roles] [--require-tls-server-key] [--require-algorithm-lookup]');
   const read = name => readFixture(directory, name, revision);
   const ssh = verifySsh(read('ssh-workflow'), false);
-  const sshTarget = verifySsh(read('ssh-host-ca'), true);
+  const sshFixture = read('ssh-host-ca');
+  const sshTarget = verifySsh(sshFixture, true);
   const ldaps = verifyLdaps(read('ldaps-workflow'));
   const tls = read('target-ca-coverage');
   const requireRoles = requirements.includes('--require-tls-certificate-roles');
   const caTarget = verifyCaImpact(tls, requireRoles || requirements.includes('--require-tls-certificate-coverage'), requireRoles);
   const tlsServerKey = verifyTlsServerKey(tls, requirements.includes('--require-tls-server-key'));
-  console.log(JSON.stringify({ evidenceClass: 'fixture', sourceRevision: revision, ssh, sshTarget, ldaps, caTarget, ...(tlsServerKey && { tlsServerKey }) }));
+  const algorithmLookup = verifyAlgorithmLookups(tls, sshFixture, requirements.includes('--require-algorithm-lookup'));
+  console.log(JSON.stringify({ evidenceClass: 'fixture', sourceRevision: revision, ssh, sshTarget, ldaps, caTarget,
+    ...(tlsServerKey && { tlsServerKey }), ...(algorithmLookup && { algorithmLookup }) }));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 2;

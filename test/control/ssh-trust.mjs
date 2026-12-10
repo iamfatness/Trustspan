@@ -371,6 +371,14 @@ try {
     return { result, verified };
   }
   const missingExchange = targetExchange();
+  const directExchange = () => graph.report(target, null, { algorithmRef: sshKeyExchangePurpose + ':' + hybridKex.toUpperCase(),
+    direction: 'consumers', action: 'change-policy', scope: 'target' }).evidence;
+  const exactMissingExchange = directExchange();
+  const missingDirect = verifyTrustExport(exactMissingExchange, 'trust-target-graph-impact', scope);
+  assert.equal(missingDirect.subject.ref, sshKeyExchangePurpose + ':' + hybridKex);
+  assert.equal(missingDirect.affectedWorkflows, 1);
+  assert.equal(missingDirect.coverageWorkflows[0].gaps[0].vantage, vantage);
+  assert.equal(missingDirect.coverageWorkflows[0].gaps[0].owner.id, owner.id);
   const [missingObserver] = missingExchange.verified.coverageWorkflows;
   assert.equal(missingExchange.verified.affectedWorkflows, 1);
   assert.equal(missingObserver.workflow, caWorkflow);
@@ -444,6 +452,10 @@ try {
   const matchingExchange = targetExchange();
   assert.equal(matchingExchange.verified.affectedWorkflows, 2);
   assert.deepEqual(matchingExchange.verified.coverageWorkflows, []);
+  const exactMatchingExchange = directExchange();
+  const directMatching = verifyTrustExport(exactMatchingExchange, 'trust-target-graph-impact', scope);
+  assert.equal(directMatching.affectedWorkflows, 2);
+  assert.deepEqual(directMatching.coverageWorkflows, []);
   const staleExchange = targetExchange(Date.now() + 60_001);
   assert.equal(staleExchange.verified.coverageWorkflows.length, 2);
   const wrongEndpoint = openSignedEnvelope(matchingExchange.result.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
@@ -489,6 +501,7 @@ try {
     targetUserCaImpact: reverse.evidence, sourceRevision: process.env.GITHUB_SHA ?? null,
     targetExchangeImpact: { missing: missingExchange.result.evidence, unattributed: unattributedExchange.result.evidence,
       different: differentExchange.result.evidence, rejected: rejectedExchange.result.evidence, matching: matchingExchange.result.evidence },
+    exactAlgorithmLookup: { unknown: exactMissingExchange, matching: exactMatchingExchange },
   }, null, 2) + '\n');
   console.log(real ? 'Verified isolated OpenSSH host and certificate authentication without a shell.' :
     'Verified signed SSH evidence, distinct configured and observed CBOM relationships, and offline replay.');

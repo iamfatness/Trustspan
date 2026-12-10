@@ -534,13 +534,17 @@ function targetCoverageSubject(node, graph, includeConsumers, includeTlsCertific
     return purpose || consumer ? { ...(purpose && { purpose }), ...(consumer && { consumer }),
       ...(purpose && includeTlsCertificateCoverage && { certificateCoverage: true }) } : null;
   }
-  if (node.kind !== 'algorithm') return consumer ? { consumer } : null;
-  const [purpose, family, parameter] = node.ref.split(':');
-  if (purpose === tokenSignaturePurpose && ['ES256', 'RS256'].includes(family) && parameter === undefined) return { purpose };
+  return node.kind === 'algorithm' ? algorithmCoverage(node.ref) : consumer ? { consumer } : null;
+}
+
+function algorithmCoverage(ref) {
+  const [purpose, family, parameter] = ref.split(':');
+  if (purpose === tokenSignaturePurpose && ['ES256', 'RS256'].includes(family?.toUpperCase()) && parameter === undefined) return { purpose };
   if (purpose === sshKeyExchangePurpose && typeof family === 'string' && sshKeyExchangeName.test(family) && parameter === undefined) {
     return { purpose };
   }
-  return purpose === 'server-public-key' || Object.hasOwn(tlsPurposeFields, purpose) ? { purpose, family, parameter } : null;
+  return purpose === 'server-public-key' || Object.hasOwn(tlsPurposeFields, purpose) ?
+    { purpose, family, ...(parameter !== undefined && { parameter }) } : null;
 }
 
 function tlsSelectionKnown(transport, subject) {
@@ -548,7 +552,8 @@ function tlsSelectionKnown(transport, subject) {
   if (subject.purpose === serverKeyPurpose) return Boolean(transport?.publicKeySha256);
   if (subject.purpose !== 'server-public-key') return Boolean(transport?.[tlsPurposeFields[subject.purpose]]);
   const family = transport?.publicKeyAlgorithm;
-  return Boolean(family && (!subject.parameter || subject.family !== family || transport.rsaBits || transport.curve));
+  const selectedFamily = subject.kind === 'algorithm' ? family?.toLowerCase() : family;
+  return Boolean(family && (!subject.parameter || subject.family !== selectedFamily || transport.rsaBits || transport.curve));
 }
 
 function targetCoverageGaps(graph, subject, scope) {
@@ -562,7 +567,8 @@ function targetCoverageGaps(graph, subject, scope) {
 function observerCoverageGaps(graph, subject, scope) {
   const ssh = subject.purpose === sshKeyExchangePurpose;
   const serverKey = subject.purpose === serverKeyPurpose;
-  const requireAttribution = subject.certificateCoverage || serverKey;
+  const exactAlgorithm = subject.kind === 'algorithm';
+  const requireAttribution = subject.certificateCoverage || serverKey || exactAlgorithm;
   const missing = ssh ? 'No current verified SSH host observation' : 'No current accepted TLS observation';
   const unknownMaterial = { 'trust-anchor': 'the TLS trust anchor', [serverCertificatePurpose]: 'the TLS server certificate',
     [serverKeyPurpose]: 'the TLS server public key',
@@ -574,7 +580,7 @@ function observerCoverageGaps(graph, subject, scope) {
     if (!paths.has(path)) paths.set(path, new Map());
     return paths.get(path);
   };
-  const tlsLocations = ['trust-anchor', serverCertificatePurpose].includes(subject.purpose) ?
+  const tlsLocations = exactAlgorithm || ['trust-anchor', serverCertificatePurpose].includes(subject.purpose) ?
     { ...graph.requiredHttpsLocations, ...graph.requiredLdapsLocations } :
     graph.requiredHttpsLocations;
   const locationsByPath = (ssh ? graph.requiredSshLocations : tlsLocations) ?? {};
@@ -622,13 +628,48 @@ const fingerprintSubjects = {
   audienceSha256: { kind: 'audience', name: 'Token audience', purpose: audiencePurpose },
 };
 
-function exactFingerprintSubject(input) {
-  const field = Object.keys(fingerprintSubjects).find(name => Object.hasOwn(input, name));
+function directAlgorithmSubject(value) {
+  assert.ok(typeof value === 'string' && refPattern.test(value), 'Enter a supported algorithm reference');
+  const ref = value.toLowerCase();
+  const [purpose, family, parameter, extra] = ref.split(':');
+  const name = /^[a-z0-9+_.-]{1,100}$/;
+  let valid;
+  switch (purpose) {
+    case 'certificate-signature':
+      valid = /^\d+(?:\.\d+){1,30}$/.test(family ?? '') && family.length <= 100 && parameter === undefined;
+      break;
+    case 'server-public-key':
+      valid = name.test(family ?? '') && extra === undefined && (parameter === undefined ||
+        (['rsa', 'rsa-pss'].includes(family) ? /^[1-9]\d{0,4}$/.test(parameter) && Number(parameter) <= 65536 : name.test(parameter)));
+      break;
+    case 'key-establishment':
+    case 'cipher-suite':
+      valid = name.test(family ?? '') && parameter === undefined;
+      break;
+    default:
+      valid = Boolean(algorithmCoverage(ref));
+  }
+  assert.ok(valid, 'Enter a supported algorithm reference');
+  const subject = added('algorithm', ref, ref);
+  return { ...subject, id: nodeId(subject), ...algorithmCoverage(ref) };
+}
+
+function matchingAlgorithmNodes(graph, subject) {
+  const familyOnly = subject.purpose === 'server-public-key' && subject.parameter === undefined;
+  return graph.nodes.filter(node => {
+    const ref = node.ref.toLowerCase();
+    return node.kind === 'algorithm' && (ref === subject.ref || (familyOnly && ref.startsWith(subject.ref + ':')));
+  });
+}
+
+function exactTargetSubject(input) {
+  const field = [...Object.keys(fingerprintSubjects), 'algorithmRef'].find(name => Object.hasOwn(input, name));
   if (!field) return null;
   requireShape(input, ['scope', 'direction', 'action', field]);
   assert.equal(input.scope, 'target');
   assert.equal(input.direction, 'consumers');
   assert.ok(impactActions.includes(input.action), 'Choose an impact action');
+  if (field === 'algorithmRef') return directAlgorithmSubject(input.algorithmRef);
   const subject = { ...fingerprintSubjects[field], ref: input[field] };
   assert.ok(typeof subject.ref === 'string' && sha256.test(subject.ref), 'Enter a SHA-256 ' + subject.name + ' fingerprint');
   const identified = { ...subject, id: nodeId(subject) };
@@ -636,7 +677,8 @@ function exactFingerprintSubject(input) {
     ['trust-anchor', serverCertificatePurpose]) : identified;
 }
 
-function exactFingerprintMatch(graph, subject) {
+function exactTargetMatch(graph, subject) {
+  if (subject.kind === 'algorithm') return matchingAlgorithmNodes(graph, subject).length > 0;
   if (subject.kind === 'certificate') return graph.nodes.some(node => node.id === subject.id);
   if (subject.kind === 'issuer' || subject.kind === 'audience') {
     const relation = subject.kind === 'issuer' ? 'federates-with' : 'accepts-audience';
@@ -652,10 +694,10 @@ function exactFingerprintMatch(graph, subject) {
   }));
 }
 
-function targetWorkflowInput(input, graph, fingerprint) {
-  return fingerprint ? { scope: input.scope, direction: input.direction, action: input.action,
-    subject: fingerprint.id, revision: graph.revision } :
-    { ...input, revision: graph.revision };
+function targetWorkflowInput(input, graph, exactSubject) {
+  if (!exactSubject) return { ...input, revision: graph.revision };
+  return { scope: input.scope, direction: input.direction, action: input.action, revision: graph.revision,
+    ...(exactSubject.kind === 'algorithm' ? { algorithmRef: exactSubject.ref } : { subject: exactSubject.id }) };
 }
 
 function coverageRecord(graph, action) {
@@ -1192,10 +1234,10 @@ export class TrustGraph {
 
   report(target, id, input, now = Date.now()) {
     const started = performance.now();
-    const fingerprint = exactFingerprintSubject(input);
-    if (fingerprint) {
-      assert.ok(!id, 'Search by fingerprint without choosing a workflow');
-      return this.#targetReport(target, input, now, started, fingerprint);
+    const exactSubject = exactTargetSubject(input);
+    if (exactSubject) {
+      assert.ok(!id, 'Search without choosing a workflow');
+      return this.#targetReport(target, input, now, started, exactSubject);
     }
     assert.ok(id, 'Workflow is required');
     requireShape(input, ['revision', 'subject', 'direction', 'action', ...(Object.hasOwn(input, 'scope') ? ['scope'] : [])]);
@@ -1229,7 +1271,7 @@ export class TrustGraph {
         revision: graph.revision, owner: graph.owner, nodes: graph.nodes, gaps: coverage }] }) };
   }
 
-  #targetReport(target, input, now, started, fingerprint, state = this.#targetState(target, now), anchor) {
+  #targetReport(target, input, now, started, exactSubject, state = this.#targetState(target, now), anchor) {
     const scope = this.trust.scope(target);
     const coordinatorBuild = this.trust.coordinatorBuild;
     assert.equal(input.direction, 'consumers', 'Target-wide graph queries trace consumers');
@@ -1243,7 +1285,7 @@ export class TrustGraph {
       scanned++;
       const candidate = this.view(target, workflow.id, now, true, state);
       truncated ||= candidate.truncated;
-      const matched = fingerprint ? exactFingerprintMatch(candidate, fingerprint) : candidate.nodes.some(node => node.id === input.subject);
+      const matched = exactSubject ? exactTargetMatch(candidate, exactSubject) : candidate.nodes.some(node => node.id === input.subject);
       if (!matched) {
         coverageCandidates.push(candidate);
         continue;
@@ -1252,11 +1294,11 @@ export class TrustGraph {
         truncated = true;
         continue;
       }
-      const local = targetWorkflowInput(input, candidate, fingerprint);
+      const local = targetWorkflowInput(input, candidate, exactSubject);
       records.push({ graph: candidate, input: local, result: traverseGraph(candidate, local) });
       edgeCount += candidate.edges.length;
     }
-    const subject = fingerprint ?? withTlsServerKey(
+    const subject = exactSubject ?? withTlsServerKey(
       withTlsCertificateRoles(targetCoverageSubject(anchor.result.subject, anchor.graph, includeConsumers, true), tlsCertificateRoles(records)), records);
     const coverageProtocol = coverageProtocols[subject?.purpose];
     const coverageRecords = [];
@@ -1267,9 +1309,9 @@ export class TrustGraph {
     };
     for (const { graph } of records) addCoverage(graph, targetCoverageGaps(graph, subject, scope));
     const candidates = coverageCandidates.map(graph => ({ graph, gaps: targetCoverageGaps(graph, subject, scope) }));
-    if (fingerprint) candidates.sort((a, b) => Number(b.gaps.length > 0) - Number(a.gaps.length > 0));
+    if (exactSubject) candidates.sort((a, b) => Number(b.gaps.length > 0) - Number(a.gaps.length > 0));
     for (const { graph: candidate, gaps } of candidates) {
-      if (!fingerprint && !gaps.length) continue;
+      if (!exactSubject && !gaps.length) continue;
       if (records.length + coverageRecords.length >= targetLimits.included || edgeCount + candidate.edges.length > targetLimits.edges) {
         truncated = true;
         continue;
@@ -1295,9 +1337,9 @@ export class TrustGraph {
     const payload = { schemaVersion: 1, kind: 'trust-target-graph-impact', targetSha256, at, input,
       scanned, truncated, records, queryMeasurement, ...(subject && { coverageRecords }),
       ...(coordinatorBuild && { coordinatorBuild }),
-      ...(!fingerprint && subject?.consumer && { includeConsumerCoverage: true }),
-      ...(!fingerprint && subject?.certificateCoverage && { includeTlsCertificateCoverage: true, tlsCertificateRoles: subject.certificateRoles }) };
-    return { revision: anchor?.graph.revision ?? hash({ targetSha256, at, input }), ...(fingerprint && { subject: fingerprint }),
+      ...(!exactSubject && subject?.consumer && { includeConsumerCoverage: true }),
+      ...(!exactSubject && subject?.certificateCoverage && { includeTlsCertificateCoverage: true, tlsCertificateRoles: subject.certificateRoles }) };
+    return { revision: anchor?.graph.revision ?? hash({ targetSha256, at, input }), ...(exactSubject && { subject: exactSubject }),
       scanned, truncated, queryMeasurement, workflows: records.map(({ graph, result }) => ({
       ...result, name: graph.name, nodes: graph.nodes, edges: graph.edges, revision: graph.revision,
     })), ...(subject && { coverageWorkflows }), ...(coverageProtocol && { coverageProtocol }),
@@ -1327,20 +1369,20 @@ export function verifyTargetGraphImpact(payload, scope) {
   assert.equal(payload.targetSha256, scope.selected.targetSha256);
   assert.equal(payload.input.scope, 'target');
   assert.equal(payload.input.direction, 'consumers');
-  const fingerprint = exactFingerprintSubject(payload.input);
-  assert.ok(Array.isArray(payload.records) && (fingerprint || payload.records.length >= 1));
+  const exactSubject = exactTargetSubject(payload.input);
+  assert.ok(Array.isArray(payload.records) && (exactSubject || payload.records.length >= 1));
   const coverageRecords = Object.hasOwn(payload, 'coverageRecords') ? payload.coverageRecords : [];
   assert.ok(Array.isArray(coverageRecords));
   const included = [...payload.records, ...coverageRecords];
   assert.ok(included.length <= targetLimits.included && included.reduce((sum, record) => sum + record.graph.edges.length, 0) <= targetLimits.edges);
   assert.ok(Number.isSafeInteger(payload.scanned) && payload.scanned >= included.length && payload.scanned <= targetLimits.scanned);
   assert.equal(typeof payload.truncated, 'boolean');
-  if (fingerprint) {
-    assert.ok(validTime(payload.at), 'Invalid fingerprint query capture time');
-    assert.ok(payload.truncated || included.length === payload.scanned, 'Fingerprint query omitted a scanned workflow');
-    assert.ok(Object.hasOwn(payload, 'coverageRecords'), 'Fingerprint query omitted coverage scope');
+  if (exactSubject) {
+    assert.ok(validTime(payload.at), 'Invalid target query capture time');
+    assert.ok(payload.truncated || included.length === payload.scanned, 'Exact target query omitted a scanned workflow');
+    assert.ok(Object.hasOwn(payload, 'coverageRecords'), 'Exact target query omitted coverage scope');
     assert.ok(['includeTlsCertificateCoverage', 'tlsCertificateRoles', 'includeConsumerCoverage']
-      .every(field => !Object.hasOwn(payload, field)), 'Fingerprint queries derive coverage from the typed query');
+      .every(field => !Object.hasOwn(payload, field)), 'Exact target queries derive coverage from the typed query');
   } else {
     assert.deepEqual(payload.records[0].input, payload.input);
   }
@@ -1353,14 +1395,14 @@ export function verifyTargetGraphImpact(payload, scope) {
   const coverageWorkflows = [];
   const retirementControls = [];
   const federation = [];
-  const baseCoverage = !fingerprint && Object.hasOwn(payload, 'coverageRecords') ? targetCoverageSubject(payload.records[0].result.subject,
+  const baseCoverage = !exactSubject && Object.hasOwn(payload, 'coverageRecords') ? targetCoverageSubject(payload.records[0].result.subject,
     payload.records[0].graph, payload.includeConsumerCoverage === true, payload.includeTlsCertificateCoverage === true) : null;
-  const subject = fingerprint ?? withTlsServerKey(verifyTlsCertificateRoles(payload, baseCoverage, payload.records), payload.records);
+  const subject = exactSubject ?? withTlsServerKey(verifyTlsCertificateRoles(payload, baseCoverage, payload.records), payload.records);
   const coverageProtocol = coverageProtocols[subject?.purpose];
   if (Object.hasOwn(payload, 'includeConsumerCoverage')) assert.ok(payload.includeConsumerCoverage === true && subject?.consumer,
     'Consumer coverage requires a supported trust material query');
   if (Object.hasOwn(payload, 'coverageRecords')) assert.ok(subject, 'Coverage-only records require a supported trust query');
-  if (!fingerprint && subject?.purpose === serverKeyPurpose) {
+  if (!exactSubject && subject?.purpose === serverKeyPurpose) {
     assert.ok(Object.hasOwn(payload, 'coverageRecords'), 'The server key query omitted coverage scope');
   }
   function verifyRecord(item) {
@@ -1380,9 +1422,9 @@ export function verifyTargetGraphImpact(payload, scope) {
     return gaps.length;
   }
   for (const item of payload.records) {
-    assert.deepEqual(item.input, targetWorkflowInput(payload.input, item.graph, fingerprint));
+    assert.deepEqual(item.input, targetWorkflowInput(payload.input, item.graph, exactSubject));
     const valid = verifyRecord(item);
-    if (fingerprint) assert.ok(exactFingerprintMatch(item.graph, fingerprint), 'Matched workflow lacks the requested fingerprint dependency');
+    if (exactSubject) assert.ok(exactTargetMatch(item.graph, exactSubject), 'Matched workflow lacks the requested target dependency');
     if (valid.workflowDependency) workflowDependencies.push(valid.workflowDependency);
     if (valid.retirementControls) retirementControls.push(...valid.retirementControls);
     if (valid.federation) federation.push(...valid.federation);
@@ -1396,8 +1438,8 @@ export function verifyTargetGraphImpact(payload, scope) {
     assert.deepEqual(item.input, { revision: item.graph.revision, subject: item.graph.root, direction: 'dependencies', action: payload.input.action });
     verifyRecord(item);
     const gaps = recordCoverage(item.graph);
-    if (fingerprint) {
-      assert.ok(!exactFingerprintMatch(item.graph, fingerprint), 'A fingerprint dependency was classified as a nonmatch');
+    if (exactSubject) {
+      assert.ok(!exactTargetMatch(item.graph, exactSubject), 'A target dependency was classified as a nonmatch');
     } else {
       assert.ok(!item.graph.nodes.some(node => node.id === payload.input.subject) && gaps,
         'Coverage-only workflow must have an unresolved observation and no matching dependency node');
@@ -1405,7 +1447,7 @@ export function verifyTargetGraphImpact(payload, scope) {
   }
   verifyQueryMeasurement(payload.queryMeasurement, included.map(record => record.graph), payload.scanned);
   return { kind: payload.kind, scanned: payload.scanned, matched: payload.records.length, affectedWorkflows: workflowDependencies.length,
-    ...(fingerprint && { subject: fingerprint }),
+    ...(exactSubject && { subject: exactSubject }),
     ...(ownershipGaps.length && { ownershipGaps }),
     workflowDependencies, observedAlternatives,
     ...(tlsGaps.length && { tlsAlgorithmGaps: tlsGaps }),
@@ -2185,9 +2227,19 @@ export function verifyGraphImpact(payload, scope) {
 
 export function traverseGraph(graph, input) {
   assert.ok(['consumers', 'dependencies'].includes(input.direction) && impactActions.includes(input.action), 'Choose an impact direction and action');
-  assert.match(input.subject, sha256);
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
-  assert.ok(nodes.has(input.subject), 'Choose a current graph subject');
+  let subject;
+  let starts;
+  if (Object.hasOwn(input, 'algorithmRef')) {
+    assert.ok(input.direction === 'consumers' && !Object.hasOwn(input, 'subject'), 'Trace consumers from an algorithm reference');
+    subject = directAlgorithmSubject(input.algorithmRef);
+    starts = new Set(matchingAlgorithmNodes(graph, subject).map(node => node.id));
+  } else {
+    assert.match(input.subject, sha256);
+    subject = nodes.get(input.subject);
+    starts = new Set(subject ? [subject.id] : []);
+  }
+  assert.ok(starts.size, 'Choose a current graph subject');
   const connections = new Map();
   const reverse = input.direction === 'consumers';
   for (const edge of graph.edges) {
@@ -2198,14 +2250,14 @@ export function traverseGraph(graph, input) {
   const result = new Map();
   const alternatives = new Map();
   let truncated = graph.truncated;
-  const queue = [{ id: input.subject, level: 0, route: [] }];
+  const queue = [...starts].map(id => ({ id, level: 0, route: [] }));
   const seen = new Set();
   while (queue.length) {
     queue.sort((a, b) => a.level - b.level || a.route.length - b.route.length);
     const state = queue.shift();
     if (seen.has(state.id)) continue;
     seen.add(state.id);
-    if (state.id !== input.subject) {
+    if (!starts.has(state.id)) {
       const node = nodes.get(state.id);
       result.set(state.id, { node, owner: node.owner ?? graph.owner, ownerSource: node.owner ? 'node' : 'workflow',
         confidence: resultStates[state.level], route: state.route });
@@ -2223,10 +2275,10 @@ export function traverseGraph(graph, input) {
     }
   }
   for (const edge of graph.edges) {
-    if (edge.relation !== 'alternative' || edge.to === input.subject || (!result.has(edge.from) && edge.from !== input.subject) ||
+    if (edge.relation !== 'alternative' || starts.has(edge.to) || (!result.has(edge.from) && !starts.has(edge.from)) ||
       !edge.sources.some(source => source.status === 'observed')) continue;
     alternatives.set(edge.id, { consumer: nodes.get(edge.from), alternative: nodes.get(edge.to), edge: edge.id });
   }
-  return { workflow: graph.workflow, rootAffected: result.has(graph.root), subject: nodes.get(input.subject), direction: input.direction,
+  return { workflow: graph.workflow, rootAffected: result.has(graph.root), subject, direction: input.direction,
     action: input.action, matches: [...result.values()], alternatives: [...alternatives.values()], gaps: graph.gaps, truncated };
 }
