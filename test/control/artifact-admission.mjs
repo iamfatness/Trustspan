@@ -164,20 +164,25 @@ try {
   retiredServer = createServer({ cert: readFileSync(retiredCert), key: readFileSync(retiredKey) });
   retiredServer.listen(0, 'localhost');
   await once(retiredServer, 'listening');
-  const evidence = async (lane, endpoint, { denied = false, artifactSha256 } = {}) => {
+  const evidence = async (lane, endpoint, { denied = false, artifactSha256, artifactManifest } = {}) => {
     const operationSha256 = hash(nonce());
     const location = { workflow: workflow.id, version: workflow.version, path: path.id, targetSha256: scope.selected.targetSha256,
-      lane, policy, operationSha256 };
-    const document = await runTrustProbe({ ...location, url: `https://localhost:${server.address().port}/${endpoint}`,
+      lane, policy };
+    const document = await runTrustProbe({ ...location, operationSha256, url: `https://localhost:${server.address().port}/${endpoint}`,
       caFile: cert, signingKeyFile: observerPath, expectedStatus: 200, expectedBodySha256: await digestArtifact(candidateFile),
       disallowedIdentities: [retiredIdentity],
       retiredChallenge: { url: `https://localhost:${retiredServer.address().port}/`, identitySha256: retiredIdentity } });
     const { source, profile, action, issuerSha256, audienceSha256 } = artifactDecision;
-    trust.observeDecision(targetId, workflow.id, signDecision({ ...location, source, profile, action, issuerSha256, audienceSha256,
-      artifactSha256: artifactSha256 ?? await digestArtifact(endpoint === 'rehearse' ? candidateFile : deploymentFile),
-      observedAt: new Date().toISOString(), eventSha256: hash(operationSha256), purpose: 'operation',
-      credentialSha256: hash('checkout runtime artifact signature'), result: denied ? 'denied' : 'accepted',
-      reason: denied ? 'policy-denied' : 'authorized' }, workflowVerifier.privateKey));
+    const filename = endpoint === 'rehearse' ? candidateFile : deploymentFile;
+    const decision = artifactManifest
+      ? (await createArtifactWorkflowVerifier(scope, { ...location, source, action }, {
+        decisionKey: workflowVerifier.privateKey, telemetrySource: 'artifact-fixture', telemetryKey: artifactTelemetryKey.privateKey,
+      })({ filename, manifest: artifactManifest, commit: candidateGit, operationSha256 })).evidence
+      : signDecision({ ...location, operationSha256, source, profile, action, issuerSha256, audienceSha256,
+        artifactSha256: artifactSha256 ?? await digestArtifact(filename), observedAt: new Date().toISOString(),
+        eventSha256: hash(operationSha256), purpose: 'operation', credentialSha256: hash('checkout runtime artifact signature'),
+        result: denied ? 'denied' : 'accepted', reason: denied ? 'policy-denied' : 'authorized' }, workflowVerifier.privateKey);
+    trust.observeDecision(targetId, workflow.id, decision);
     return trust.observe(targetId, workflow.id, document);
   };
 
@@ -327,30 +332,33 @@ try {
   const incident = trust.view(targetId).workflows[0].incident;
   assert.equal(incident.open, true);
   const incidentExport = () => trust.exportIncident(targetId, workflow.id, incident.id);
+  const beforePublisherCheck = verifyTrustExport(incidentExport(), 'trust-incident', scope);
+  assert.equal(beforePublisherCheck.deploymentContext.changes.find(item => item.releaseId === replacement).status, 'candidate');
+  const reusedBytes = await signArtifactManifest(candidateFile, candidateGit, 'retired-build', retired.privateKey);
+  await evidence('live', 'checkout', { artifactManifest: reusedBytes });
   const candidateDeploymentIncident = incidentExport();
   const candidateView = verifyTrustExport(candidateDeploymentIncident, 'trust-incident', scope);
+  assert.equal(candidateView.status, 'open');
   assert.equal(candidateView.deploymentContext.changes.find(item => item.releaseId === replacement).status, 'candidate');
-  await evidence('live', 'checkout', { denied: true });
-  const linkedView = verifyTrustExport(incidentExport(), 'trust-incident', scope);
-  const linked = linkedView.deploymentContext.changes.find(item => item.releaseId === replacement);
+  assert.equal((await evidence('live', 'checkout', { artifactManifest: candidateManifest })).retirement.outcome, 'rejected');
+  const recoveredDeploymentIncident = incidentExport();
+  const recoveredIncident = verifyTrustExport(recoveredDeploymentIncident, 'trust-incident', scope);
+  const linked = recoveredIncident.deploymentContext.changes.find(item => item.releaseId === replacement);
   const limited = openSignedEnvelope(incidentExport(), 'trust-incident', [scope.coordinator]).payload;
   limited.deploymentEvidence.truncated = true;
   const limitedReview = verifyTrustExport(seal(limited, coordinator.privateKey), 'trust-incident', scope).deploymentContext;
   assert.equal(limitedReview.truncated, true);
   assert.ok(limitedReview.changes.every(item => item.status === 'candidate'));
   assert.equal(linked.status, 'decision-linked');
-  assert.equal(linked.decision, 'denied');
+  assert.equal(linked.decision, 'accepted');
   assert.equal(linked.artifactSha256, successorDigest);
-  assert.equal(linkedView.status, 'open');
-  assert.deepEqual(trust.incidentResponse(targetId, workflow.id, incident.id).deploymentContext, linkedView.deploymentContext);
+  assert.equal(linked.publisherSha256, evidenceKeyId(successorPublisher.publicKey));
+  assert.equal(linked.artifactSignatureAlgorithm, 'Ed25519');
+  assert.equal(recoveredIncident.status, 'recovered');
+  assert.deepEqual(trust.incidentResponse(targetId, workflow.id, incident.id).deploymentContext, recoveredIncident.deploymentContext);
   const invalid = openSignedEnvelope(candidateDeploymentIncident, 'trust-incident', [scope.coordinator]).payload;
   invalid.deploymentEvidence.releases[0].events.shift();
   assert.throws(() => verifyTrustExport(seal(invalid, coordinator.privateKey), 'trust-incident', scope), /Missing or reordered release event/);
-  assert.equal((await evidence('live', 'checkout')).retirement.outcome, 'rejected');
-  const recoveredDeploymentIncident = incidentExport();
-  const recoveredIncident = verifyTrustExport(recoveredDeploymentIncident, 'trust-incident', scope);
-  assert.equal(recoveredIncident.status, 'recovered');
-  assert.equal(recoveredIncident.deploymentContext.changes.find(item => item.releaseId === replacement).status, 'decision-linked');
   publishStages('live', await digestArtifact(deploymentFile));
   await captureRuntime(consumers[0], 'live');
   capture(consumers[1], 'live', 'loaded', null, runtime);

@@ -933,6 +933,7 @@ export function verifyArtifactRecovery(report, expectedSource, {
   assert.equal(replacement.deployedArtifact.sha256, replacement.artifact.candidate.sha256);
   assert.notEqual(replacement.deployedArtifact.sha256, blocked.artifact.candidate.sha256);
   const incidentContext = report.candidateDeploymentIncident || report.recoveredDeploymentIncident;
+  let artifactIncidentPublisherVerified = false;
   if (requireArtifactIncidentContext || incidentContext) {
     assert.ok(report.candidateDeploymentIncident && report.recoveredDeploymentIncident, 'Current package requires both artifact incident checkpoints');
     const opened = verifyTrustExport(report.candidateDeploymentIncident, 'trust-incident', scope);
@@ -946,9 +947,23 @@ export function verifyArtifactRecovery(report, expectedSource, {
       ['promotion', 'rollback']);
     const linked = recovered.deploymentContext.changes.find(change => change.releaseId === replacement.releaseId);
     assert.equal(linked.status, 'decision-linked');
-    assert.equal(linked.decision, 'denied');
     assert.equal(linked.artifactSha256, replacement.deployedArtifact.sha256);
     assert.equal(linked.path, manifest.path);
+    if (linked.publisherSha256) {
+      assert.equal(linked.publisherSha256, replacement.artifact.candidate.signer);
+      assert.equal(linked.artifactSignatureAlgorithm, 'Ed25519');
+      assert.equal(linked.decision, 'accepted');
+      const candidate = signed(report.candidateDeploymentIncident, 'trust-incident', scope);
+      const path = candidate.checks.at(-1).paths.find(row => row.path.id === manifest.path);
+      const decision = pathChecks(path)[0].decisions.find(item => item.purpose === 'operation');
+      assert.equal(decision.decision.artifactSha256, linked.artifactSha256, 'The rejected publisher exercised the same bytes');
+      assert.equal(decision.decision.artifactSignatureAlgorithm, linked.artifactSignatureAlgorithm);
+      assert.equal(decision.decision.reason, 'retired-credential');
+      assert.notEqual(decision.decision.credentialSha256, linked.publisherSha256);
+      artifactIncidentPublisherVerified = true;
+    } else {
+      assert.equal(linked.decision, 'denied');
+    }
   }
   const scopes = new Map([[manifest.target, scope]]);
   assert.equal(verifyTrustExport(report.heldRollout, 'trust-rollout', scope, scopes).status, 'awaiting-final-evidence');
@@ -1055,7 +1070,8 @@ export function verifyArtifactRecovery(report, expectedSource, {
     ...(report.schemaVersion === 2 && { signingKeyImpactVerified: true }),
     ...(report.inventory && { artifactInventoryVerified: true }),
     ...(report.rollbackInventory && { rollbackInventoryVerified: true }),
-    ...(incidentContext && { artifactIncidentDeploymentContextVerified: true }) };
+    ...(incidentContext && { artifactIncidentDeploymentContextVerified: true }),
+    ...(artifactIncidentPublisherVerified && { artifactIncidentPublisherVerified: true }) };
 }
 
 function verifyRenewalRouting(report, scope, renewal) {
