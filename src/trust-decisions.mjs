@@ -50,7 +50,8 @@ export function validateDecision(event) {
     'profile', 'action', 'operationSha256', 'eventSha256', 'observedAt', 'purpose', 'result', 'reason', 'credentialSha256',
     'issuerSha256', 'audienceSha256', ...(Object.hasOwn(event, 'vantage') ? ['vantage'] : []),
     ...(event.profile === 'delegated-action' ? ['actorSha256', 'principalSha256'] : []),
-    ...(event.profile === 'artifact-signature' ? ['artifactSha256'] : []),
+    ...(event.profile === 'artifact-signature' ? ['artifactSha256',
+      ...(Object.hasOwn(event, 'artifactSignatureAlgorithm') ? ['artifactSignatureAlgorithm'] : [])] : []),
     ...(event.profile === 'federated-session' && Object.hasOwn(event, 'tokenSignatureAlgorithm') ? ['tokenSignatureAlgorithm'] : [])]);
   for (const field of ['targetSha256', 'version', 'path', 'policy', 'operationSha256', 'eventSha256', 'credentialSha256']) {
     assert.match(event[field], sha256);
@@ -63,6 +64,12 @@ export function validateDecision(event) {
     assert.match(event.principalSha256, sha256);
   }
   if (event.profile === 'artifact-signature') assert.match(event.artifactSha256, sha256);
+  if (Object.hasOwn(event, 'artifactSignatureAlgorithm')) {
+    assert.equal(event.artifactSignatureAlgorithm, 'Ed25519', 'Unsupported artifact signature algorithm');
+    assert.ok(event.credentialSha256 !== unknownArtifactSignerSha256 &&
+      (event.result === 'accepted' || event.result === 'denied' && event.reason === 'retired-credential'),
+      'An artifact signing algorithm requires a verified manifest for the exact bytes');
+  }
   assert.ok(profiles.includes(event.profile) && ['live', 'rehearsal'].includes(event.lane) &&
     ['operation', 'retirement'].includes(event.purpose), 'Invalid verifier decision profile or lane');
   assert.ok(Object.hasOwn(verifierDecisionReasons, event.result) && verifierDecisionReasons[event.result].includes(event.reason),

@@ -27,6 +27,12 @@ Open **Directed trust graph** and use **Find an artifact signing key**. Enter th
 
 Download the signed report for offline replay using the enrolled target verification file. The [candidate recovery rehearsal](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery) checks altered bytes, rollback, replacement, expiry, and zero matches for the superseded publisher. See the [workflow impact acceptance criteria](must-have-features.md#p0--first-partner-order-pilot) and the [owned staging drill](candidate-package.md#verify-installed-artifact-signer-impact).
 
+## Export runtime signing evidence
+
+In **Trust health**, use **Download workflow CBOM evidence**. Each required artifact verifier reports the signed decision for its workflow path and observer. An accepted operation with current receipts contributes opaque references to the verified bytes and publisher. Native verifier decisions also attest to the signature algorithm. An older decision without an algorithm still identifies the accepted artifact and publisher and leaves algorithm coverage Unknown. A rejected or inconclusive attempt stays in the evidence and adds no runtime dependency.
+
+A retirement challenge has its own evidence and status. The paired export lets a reviewer verify the latest signed operation, probe timing, and application outcome offline. Supply the matching signed release separately to verify the installed artifact on the same path. [Workflow CBOM replay](trust-operations.md#export-the-cryptographic-inventory) · [Installed replay](candidate-package.md#verify-installed-artifact-signer-impact)
+
 ## Verify a retired publisher at runtime
 
 For each required runtime verifier, set `retiredCredentialSha256` on its workflow decision rule to the retired publisher's key fingerprint. Keep its public key in the target's retired artifact policy so the verifier can authenticate a controlled challenge. Submit a signed operation decision for the approved replacement, then call the same artifact verifier with `purpose: 'retirement'`, the same operation reference, and the approved retired artifact, manifest, and producer commit. Submit the signed control to the workflow verifier endpoint. The control uses the runtime policy and never authorizes workload execution.

@@ -8,6 +8,7 @@ import { sshKeyExchangePurpose, sshOperation } from './trust-ssh.mjs';
 import { consumerBundles, verifyConsumerReport } from './trust-consumers.mjs';
 import { bundleStores } from './trust-bundles.mjs';
 import { assertCycloneDxSchema } from './trust-cbom-schema.mjs';
+import { evaluateDecision, unknownArtifactSignerSha256 } from './trust-decisions.mjs';
 
 const property = (name, value) => ({ name: 'trustspan:' + name, value: String(value) });
 const conclusiveVerifier = new Set(['accepted', 'denied', 'rejected', 'policy-violation']);
@@ -24,6 +25,9 @@ export const workflowProbeReceiptProfile = 'workflow-probe-receipt';
 export const workflowProbeReceiptProperty = 'trustspan:' + workflowProbeReceiptProfile;
 export const delegatedIdentityProfile = 'delegated-identity';
 export const delegatedIdentityProperty = 'trustspan:' + delegatedIdentityProfile;
+export const artifactRuntimeProfile = 'runtime-artifact-signing';
+export const artifactRuntimeProperty = 'trustspan:' + artifactRuntimeProfile;
+export const isRuntimeArtifactRef = reference => /^urn:trustspan:runtime-artifact(?:-signer)?:/.test(reference);
 const asset = (name, reference, cryptoProperties, properties = []) =>
   ({ type: 'cryptographic-asset', name, 'bom-ref': reference, cryptoProperties, ...(properties.length && { properties }) });
 export const cbomReference = (scope, kind, value) => 'urn:trustspan:' + kind + ':' + hash({ scope, value });
@@ -174,6 +178,44 @@ export function cbomVerifierComponents(scope, verifiers, currentProbe, tokenSign
   return { properties, assets, uses, algorithmUses, decisions };
 }
 
+export function cbomArtifactRuntime(scope, rule, check, at, maxAgeSeconds) {
+  if (rule?.profile !== 'artifact-signature') return null;
+  const cutoff = new Date(at).toISOString();
+  const probeCurrent = check.evidence && check.probeReceivedAt && check.probeReceivedAt <= cutoff && check.expiresAt > cutoff;
+  const operation = currentDecision('operation');
+  const control = currentDecision('retirement');
+  const accepted = operation?.status === 'accepted' && operation.signerRef;
+  const algorithm = accepted && algorithmAsset(scope, 'artifact-signature', operation.signatureAlgorithm, {});
+  const assets = [];
+  if (accepted) {
+    assets.push({ type: 'file', name: 'Runtime artifact ' + operation.artifactRef.slice(-12), 'bom-ref': operation.artifactRef,
+      properties: [property('source', 'signed-workflow-verifier')] });
+    assets.push(asset('Runtime artifact signer ' + operation.signerRef.slice(-12), operation.signerRef,
+      { assetType: 'related-crypto-material', relatedCryptoMaterialProperties: { type: 'public-key' } },
+      [property('source', 'signed-workflow-verifier')]));
+    if (algorithm) assets.push(algorithm);
+  }
+  const coverage = { source: rule.source, coverage: accepted ? 'observed' : 'unknown',
+    algorithmCoverage: algorithm ? 'observed' : 'unknown',
+    ...(operation && { operation }), ...(algorithm && { algorithmRef: algorithm['bom-ref'] }),
+    ...(rule.retiredCredentialSha256 && { retirement: control?.status === 'policy-violation' ? 'still-accepted' :
+      control?.status === 'rejected' ? 'rejected' : 'unknown', ...(control && { control }) }) };
+  return { coverage, assets, uses: assets.map(item => item['bom-ref']) };
+
+  function currentDecision(purpose) {
+    if (!probeCurrent) return null;
+    const record = check.decisions?.find(item => item.purpose === purpose);
+    const event = record?.decision;
+    if (!event || !record.evidence || !record.receivedAt || record.receivedAt > cutoff || record.expiresAt <= cutoff) return null;
+    const status = evaluateDecision(rule, event, at, maxAgeSeconds);
+    if (status === 'stale') return null;
+    return { status, artifactRef: cbomReference(scope, 'runtime-artifact', event.artifactSha256),
+      ...(event.credentialSha256 !== unknownArtifactSignerSha256 && { signerRef: cbomReference(scope, 'runtime-artifact-signer', event.credentialSha256) }),
+      ...(event.artifactSignatureAlgorithm && { signatureAlgorithm: event.artifactSignatureAlgorithm }),
+      receiptSha256: hash(record.evidence), receivedAt: record.receivedAt };
+  }
+}
+
 export function cbomProbeReceipt(check) {
   if (!check.evidence) return { timing: 'missing' };
   return {
@@ -294,6 +336,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         ...(fresh && check.ssh && { hostKey: check.ssh.hostKey, hostCertificate: check.ssh.hostCertificate, userCertificate: check.ssh.userCertificate }),
       } : null;
       const decisionRule = workflow.decisions?.[check.path.id];
+      const artifactRuntime = cbomArtifactRuntime(scope, decisionRule, check, now, workflow.maxAgeSeconds);
       const federated = decisionRule?.profile === 'federated-session';
       const delegatedIdentity = cbomDelegatedIdentity(scope, decisionRule, check.decisions?.find(record => record.purpose === 'operation'),
         fresh && check.evidence && check.trust === 'accepted');
@@ -307,6 +350,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       const row = { workflow: workflow.name, from: check.path.from.name, to: check.path.to.name,
         status: check.status, observedAt: check.observedAt, probeReceipt, transport, verifiers, ...(ssh && { ssh }),
         ...(delegatedIdentity && { delegatedIdentity }),
+        ...(artifactRuntime && { artifactRuntime: artifactRuntime.coverage }),
         ...(peerEvidence.length && { peerEvidence: peerEvidence.map(({ batches, ...source }) => source) }),
         ...(bundles.length && { bundles }),
         ...(check.vantage && { vantage: check.vantage }) };
@@ -393,6 +437,11 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         addUses(pathRef, [reference, ...(managedVersions.get(credential) ?? [])]);
       }
       if (verifierProjection.algorithmUses.length) addUses(pathRef, verifierProjection.algorithmUses);
+      if (artifactRuntime) {
+        app.properties.push(property(artifactRuntimeProfile, JSON.stringify(artifactRuntime.coverage)));
+        for (const component of artifactRuntime.assets) components.set(component['bom-ref'], component);
+        if (artifactRuntime.uses.length) addUses(pathRef, artifactRuntime.uses);
+      }
       if (!transport || !check.identitySha256) continue;
       const certificateRef = ref('certificate', check.identitySha256);
       const certificate = components.get(certificateRef) ?? addCertificate({ sha256: check.identitySha256 });
@@ -477,6 +526,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       ...(scoped ? [{ name: workflowScopeProperty, value: workflowScope }] : []),
       ...(tokenSignatures ? [property('profile', 'token-signature')] : []),
       ...(rows.some(row => row.delegatedIdentity) ? [property('profile', delegatedIdentityProfile)] : []),
+      ...(rows.some(row => row.artifactRuntime) ? [property('profile', artifactRuntimeProfile)] : []),
       ...(coverage.sshRequired ? [property('profile', 'ssh-access'), property('ssh-required-paths', coverage.sshRequired),
         property('ssh-host-verified', coverage.sshHostVerified), property('ssh-user-verified', coverage.sshUserVerified)] : []),
       property('runtime-covered-paths', covered), property('required-paths', rows.length),

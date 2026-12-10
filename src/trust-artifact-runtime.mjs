@@ -47,6 +47,7 @@ export function createArtifactWorkflowVerifier(scope, binding, { decisionKey, te
     const evidence = signDecision({ ...binding, profile: 'artifact-signature', operationSha256, eventSha256, observedAt, purpose,
       result: inconclusive ? 'unverified' : result.status, reason: inconclusive ? 'challenge-inconclusive' : reason.verifier,
       artifactSha256: result.artifactSha256, credentialSha256: result.signer ?? unknownArtifactSignerSha256,
+      ...(['accepted', 'retired-signer'].includes(result.reason) && { artifactSignatureAlgorithm: 'Ed25519' }),
       issuerSha256: null, audienceSha256: null }, decisionKey);
     if (purpose === 'retirement') return { authorized, evidence };
     const telemetry = signBatch(observedAt, [{ id: eventSha256, at: observedAt, operationSha256,

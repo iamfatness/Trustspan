@@ -4,7 +4,8 @@ import { pathToFileURL } from 'node:url';
 import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from './release-journal.mjs';
 import { hash, requireShape } from './release-state.mjs';
-import { cbomDeclaredComponent, cbomDeclarationProperty, cbomDelegatedIdentity, cbomProbeReceipt, cbomReference, cbomSshComponents,
+import { artifactRuntimeProfile, artifactRuntimeProperty, cbomArtifactRuntime, cbomDeclaredComponent, cbomDeclarationProperty,
+  cbomDelegatedIdentity, cbomProbeReceipt, cbomReference, cbomSshComponents, isRuntimeArtifactRef,
   cbomTlsComponents, cbomTlsServerKey, cbomVerifierComponents, cbomWorkflowReference,
   cbomWorkflowScope, delegatedIdentityProfile, delegatedIdentityProperty, isSshHostKeyRef, tlsAnchorCoverageProfile,
   tlsServerKeyCoverageProfile, tlsServerKeyProperty, workflowCbomEvidenceKind, workflowProbeReceiptProfile, workflowProbeReceiptProperty } from './trust-cbom.mjs';
@@ -78,6 +79,19 @@ function verifyCredentialCoverage({ scope, rule, decisions, millis, freshnessSec
     assert.deepEqual(components.get(asset['bom-ref']), asset, 'CBOM verifier asset differs from signed health');
   }
   return projection.decisions;
+}
+
+function verifyArtifactRuntime({ projection, properties, uses, components }) {
+  assert.deepEqual(properties.filter(item => item.name === artifactRuntimeProperty).map(item => JSON.parse(item.value)),
+    projection ? [projection.coverage] : [], 'CBOM runtime artifact signing differs from the signed verifier or enrollment');
+  const links = uses.filter(reference => isRuntimeArtifactRef(reference) ||
+    components.get(reference)?.properties?.some(item => item.name === 'trustspan:use' && item.value === 'artifact-signature'));
+  assert.deepEqual(links.sort(), [...(projection?.uses ?? [])].sort(),
+    'CBOM runtime artifact dependencies differ from signed workflow health');
+  for (const component of projection?.assets ?? []) {
+    assert.deepEqual(components.get(component['bom-ref']), component, 'CBOM runtime artifact asset differs from signed workflow health');
+  }
+  return projection?.coverage;
 }
 
 function verifyMtlsCoverage({ rules, receipts, properties, uses, components, tlsCertificateRefs, snapshot, scope, at }) {
@@ -206,6 +220,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
   }
   const tokenSignatures = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === 'token-signature');
   const delegatedIdentities = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === delegatedIdentityProfile);
+  const artifactRuntimeEvidence = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === artifactRuntimeProfile);
   const anchorCoverage = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === tlsAnchorCoverageProfile);
   const serverKeyCoverage = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === tlsServerKeyCoverageProfile);
   const probeReceiptCoverage = bom.metadata.properties.some(item => item.name === 'trustspan:profile' && item.value === workflowProbeReceiptProfile);
@@ -280,6 +295,8 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
     const sshCoverage = verifySshCoverage({ scope: targetSha256, endpoint: ssh ? endpoint : null,
       observation: sameObservation ? check.ssh : null, observedAt: check.observedAt, properties: service.properties, used: uses, components });
     const decisionRule = snapshot.requiredDecisions?.[binding.path];
+    const artifactRuntime = verifyArtifactRuntime({ projection: artifactRuntimeEvidence && cbomArtifactRuntime(targetSha256, decisionRule,
+      check, millis, freshnessSeconds), properties: service.properties, uses, components });
     const verifiers = verifyCredentialCoverage({ scope: targetSha256, rule: decisionRule,
       decisions: check.decisions, millis, freshnessSeconds, currentProbe: sameObservation, properties: service.properties, used: uses, components,
       tokenSignatures });
@@ -327,6 +344,7 @@ export function verifyCbomCoverage(inventory, health, scope, now = Date.now(), a
       ...(sshCoverage && { ssh: sshCoverage }),
       ...(verifiers.length && { verifiers }),
       ...(delegatedIdentity && { delegatedIdentity }),
+      ...(artifactRuntime && { artifactRuntime }),
       ...(transport && { observedAt: check.observedAt, certificateSha256: check.identitySha256, transport }) };
   }));
   if (workflowScope !== undefined) assert.equal(services.size, pairs.length, 'Workflow CBOM includes services outside signed health');
