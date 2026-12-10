@@ -10,6 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { digest, evidenceKeyId, openSignedEnvelope, seal, target } from '../src/operator-evidence.mjs';
 import { accessSessionKind } from '../src/release-identity.mjs';
+import { captureWorkflowCbom, inventoryCbom, webhookSignatureProperty } from '../src/trust-cbom.mjs';
+import { verifyWorkflowCbomEvidence } from '../src/trust-cbom-coverage.mjs';
 import { verificationScope } from '../src/release-journal.mjs';
 import { hash } from '../src/release-state.mjs';
 import { TrustGraph } from '../src/trust-graph.mjs';
@@ -94,6 +96,10 @@ try {
   const lookup = webhookSignerSha256 => lookupImpact({ action: 'revoke', webhookSignerSha256 });
   const algorithmLookup = (algorithm = 'ED25519', at) =>
     lookupImpact({ action: 'change-policy', algorithmRef: 'webhook-signature:' + algorithm }, at);
+  const workflowCbom = (at = clock) => stage ?
+    requestStage('reviewer', '/trust-settings/' + targetId + '/cbom?format=evidence&workflow=' + workflow) :
+    captureWorkflowCbom(trust, targetId, workflow,
+      inventoryCbom(trust, null, targetId, at, undefined, [], true, { workflowId: workflow }), at);
   const decision = { profile: 'signed-webhook', action: 'receive-order', source: 'order-webhook-verifier', signer: evidenceKeyId(decisionKey),
     issuerSha256, audienceSha256, retiredCredentialSha256 };
   const outcome = { assertion: 'order-recorded', source: 'order-inbox', provenance: 'application' };
@@ -205,6 +211,7 @@ try {
   const unpackHealth = document => openSignedEnvelope(document, 'workflow-health', [scope.coordinator]).payload;
   const signerLookups = { unobserved: await lookup(activeCredentialSha256) };
   const algorithmLookups = { unobserved: await algorithmLookup() };
+  const cbomCheckpoints = { unobserved: await workflowCbom() };
   const baselineOperation = await submit('before', 202, { keys: [predecessor, active] });
   await submit('before', 403, { id: 'msg_retire_initial', keys: [predecessor], route: '/retirement' });
   await acknowledge(baselineOperation, true);
@@ -223,6 +230,7 @@ try {
   const changed = await submit('changed_body', 403, { payload: Buffer.concat([body, Buffer.from(' ')]) });
   await acknowledge(changed, false);
   algorithmLookups.denied = await algorithmLookup();
+  cbomCheckpoints.denied = await workflowCbom();
   const expired = await submit('expired', 403, { skew: -121 });
   await acknowledge(expired, false);
   const future = await submit('future', 403, { skew: 121 });
@@ -252,6 +260,7 @@ try {
   assert.equal(unpackHealth(pending).paths[0].outcome.status, 'missing');
   signerLookups.pendingActive = await lookup(activeCredentialSha256);
   algorithmLookups.pending = await algorithmLookup();
+  cbomCheckpoints.pending = await workflowCbom();
   signerLookups.pendingRetired = await lookup(retiredCredentialSha256);
   await acknowledge(finalOperation, true);
   const recovery = stage ? await stageAction('reviewer', 'incident-export?id=' + incident.id) :
@@ -262,9 +271,16 @@ try {
   signerLookups.recovered = await lookup(activeCredentialSha256);
   signerLookups.absent = await lookup(hash('Unseen webhook signing key'));
   algorithmLookups.recovered = await algorithmLookup();
+  cbomCheckpoints.recovered = await workflowCbom();
   algorithmLookups.nonmatch = await algorithmLookup('ED448');
   if (!stage) {
     algorithmLookups.expired = await algorithmLookup('ED25519', clock + 60_001);
+    cbomCheckpoints.expired = await workflowCbom(clock + 60_001);
+    const { payload: inventory } = openSignedEnvelope(cbomCheckpoints.recovered.inventory, 'trust-cbom', [scope.coordinator]);
+    const property = inventory.bom.services[0].properties.find(item => item.name === webhookSignatureProperty);
+    property.value = JSON.stringify({ source: decision.source, status: 'unknown' });
+    assert.throws(() => verifyWorkflowCbomEvidence({ ...cbomCheckpoints.recovered, inventory: seal(inventory, coordinator.privateKey) }, scope),
+      /CBOM webhook signature differs from the signed workflow decision/);
     const archiveId = 'webhook-archive';
     const archiveOwner = { id: 'archive-support', name: 'Archive support' };
     const archive = { id: 'archive-inbox', name: 'Archive inbox', ci: { id: archiveId, owner: archiveOwner, support: archiveOwner } };
@@ -316,7 +332,7 @@ try {
   if (process.env.TRUSTSPAN_WEBHOOK_EVIDENCE) {
     const sourceRevision = process.env.GITHUB_SHA ?? 'd'.repeat(40);
     const checkpoints = { schemaVersion: 1, workflow, policy, version, path: path.id, telemetrySource,
-      baseline, degraded, unverifiedRetirement, pending, recovery, recovered, signerLookups, algorithmLookups,
+      baseline, degraded, unverifiedRetirement, pending, recovery, recovered, signerLookups, algorithmLookups, cbomCheckpoints,
       ...(advisoryDispatch && { advisoryDispatch }) };
     let packet;
     if (stage) {
