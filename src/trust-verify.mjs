@@ -300,6 +300,13 @@ function verifyPaths(paths, scope, expected) {
     assert.ok(expected.verifierCoverageBasis === true && cutoff && expected.requiredDecisions,
       'Verifier coverage basis requires scoped decisions and probe receipt cutoffs');
   }
+  const incidentCoverage = Object.hasOwn(expected, 'incidentCoverageBasis');
+  if (incidentCoverage) {
+    assert.ok(expected.incidentCoverageBasis === true && cutoff &&
+      (!expected.requiredOutcomes || expected.applicationCoverageBasis === true) &&
+      (!expected.requiredDecisions || expected.verifierCoverageBasis === true),
+    'Incident coverage basis requires its enrolled receipt proofs');
+  }
   let probeReceiptTimesVerified = 0;
   let probeReceiptTimeUnknown = 0;
   const hasTransportConfirmation = Object.hasOwn(expected, 'transportFailureConfirmation');
@@ -325,6 +332,8 @@ function verifyPaths(paths, scope, expected) {
     if (!item.evidence) {
       assert.equal(item.priorTransportFailure, undefined, 'Transport confirmation requires a current probe');
       if (hasReceiptTime) assert.equal(item.probeReceivedAt, null, 'A missing probe cannot have a receipt time');
+      if (incidentCoverage) assert.equal(item.expiresAt, new Date(Date.parse(expected.since) + expected.maxAgeSeconds * 1000).toISOString(),
+        'Missing probe deadline differs from the monitoring session');
       assert.equal(item.status, 'unverified');
       verifyOutcome(item, path, null, location, outcomes[path.id], scope, expected, reservedProbeSigners);
       verifyDecisions(item, path, null, location, decisions[path.id], scope, expected, reservedProbeSigners);
@@ -345,6 +354,8 @@ function verifyPaths(paths, scope, expected) {
     if (location) {
       assert.equal(signer, location.signer, 'Probe signer differs from the location enrollment');
       if (location.endpoint) assert.deepEqual(payload.endpoint, location.endpoint, 'Probe endpoint differs from the enrollment');
+    }
+    if (location || incidentCoverage) {
       assert.equal(item.expiresAt, new Date(Date.parse(payload.observedAt) + expected.maxAgeSeconds * 1000).toISOString(),
         'Probe freshness deadline differs from the workflow policy');
     }
