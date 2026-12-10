@@ -118,7 +118,7 @@ jobs:
           node test/control/verify-pinned-consumer.mjs rehearsal/pinned-consumer-reload.json "$GITHUB_SHA" --require-timing-expiry
           node test/control/verify-cohort-reload.mjs rehearsal/pinned-cohort-reload.json "$GITHUB_SHA" --require-reload-receipts --require-first-use-order
           node test/control/verify-cohort-reload.mjs rehearsal/unknown-predecessor-reload.json "$GITHUB_SHA" --require-reload-receipts --require-first-use-order
-          node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff
+          node test/control/negotiated-transition.mjs --verify rehearsal/negotiated-transition.json "$GITHUB_SHA" --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff --require-outcome-provenance
           node test/control/verify-webhook-runtime.mjs rehearsal/webhook-runtime-recovery.json "$GITHUB_SHA" --require-webhook-signer-lookup --require-webhook-algorithm-lookup --require-webhook-signature-cbom --require-webhook-signature-transition --require-transition-verifier-cutoff
           node test/control/verify-federated-refresh.mjs rehearsal/federated-verifier-refresh.json "$GITHUB_SHA" --require-cache-evidence --require-coordinator-cache --require-federated-credential-lookup --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry --require-federation-lookup --require-algorithm-lookup
           node "$RUNNER_TEMP/cli/test/control/verify-graph-alternative.mjs" rehearsal/graph-alternative.json "$GITHUB_SHA" --require-receipt-holds
@@ -539,7 +539,7 @@ jobs:
               node test/control/verify-cohort-reload.mjs /proof/installed-pinned-cohort-reload.json "$1" --require-reload-receipts --require-first-use-order
               node test/control/verify-cohort-reload.mjs /proof/unknown-predecessor-reload.json "$1" --require-reload-receipts --require-first-use-order
               node test/control/verify-cohort-reload.mjs /proof/installed-unknown-predecessor-reload.json "$1" --require-reload-receipts --require-first-use-order
-              node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1" --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff
+              node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1" --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff --require-outcome-provenance
               node test/control/staging-transition-outcome.mjs verify /proof/staging-transition-outcome.json "$1" --require-latest-selection --require-algorithm-lookup --require-policy-lookup
               node test/control/staging-ssh-algorithm.mjs verify /proof/staging-ssh-algorithm.json "$1" --require-authentication-readiness
               node test/control/staging-impact-scope.mjs verify /proof/staging-impact-scope.json "$1"

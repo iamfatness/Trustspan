@@ -19,9 +19,14 @@ const observerPair = (path, observer) => JSON.stringify([path, observer]);
 function validateReadinessCriteria(criteria, purpose, selections) {
   const version = criteria?.schemaVersion;
   assert.ok([1, 2, 3, 4].includes(version), 'Unsupported transition criteria version');
+  const hasOutcomeProvenance = Object.hasOwn(criteria, 'outcomeProvenance');
   requireShape(criteria, ['schemaVersion', 'purpose', 'acceptedSelections', 'minimumAdoptionPercent', 'minimumAttemptsPerCohort',
     ...([2, 3].includes(version) ? ['requireApplicationOutcome'] : []), ...(version >= 3 ? ['requireLatestAcceptedSelection'] : []),
-    ...(version === 4 ? ['requireSshAuthentication'] : [])]);
+    ...(version === 4 ? ['requireSshAuthentication'] : []), ...(hasOutcomeProvenance ? ['outcomeProvenance'] : [])]);
+  if (hasOutcomeProvenance) {
+    assert.ok([2, 3].includes(version) && criteria.requireApplicationOutcome === true &&
+      ['application', 'synthetic'].includes(criteria.outcomeProvenance), 'Choose application or synthetic provenance for a required outcome');
+  }
   if (version === 2) assert.equal(criteria.requireApplicationOutcome, true, 'Version 2 criteria require signed application outcomes');
   if (version >= 3) assert.equal(criteria.requireLatestAcceptedSelection, true, 'Criteria require the latest accepted selection');
   if (version === 3) {
@@ -43,15 +48,15 @@ function validateReadinessCriteria(criteria, purpose, selections) {
     'Choose a positive minimum attempt count');
 }
 
-function assessApplicationOutcome(cohort, acceptedSamples, check, health, scope, lowerBound, assessedAt) {
-  if (!health.requiredOutcomes?.[cohort.path]) return 'not-enrolled';
+function assessApplicationOutcome(cohort, acceptedSamples, check, health, scope, lowerBound, assessedAt, requiredProvenance) {
+  if (!health.requiredOutcomes?.[cohort.path]) return { status: 'not-enrolled' };
   const probe = check?.evidence && hash(check.evidence);
-  if (!probe || !acceptedSamples.some(sample => sample.observationSha256 === probe)) return 'unverified';
+  if (!probe || !acceptedSamples.some(sample => sample.observationSha256 === probe)) return { status: 'unverified' };
   const { outcome } = check;
   if (!outcome?.evidence || outcome.observedAt < lowerBound || outcome.observedAt > assessedAt ||
-      outcome.receivedAt > assessedAt || outcome.expiresAt <= assessedAt) return 'unverified';
-  const { payload } = openSignedEnvelope(outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
-  return payload.result;
+      outcome.receivedAt > assessedAt || outcome.expiresAt <= assessedAt) return { status: 'unverified' };
+  const { payload: { result, provenance } } = openSignedEnvelope(outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
+  return { status: requiredProvenance && provenance !== requiredProvenance ? 'provenance-mismatch' : result, provenance };
 }
 
 function latestCheckpointSamples(cohort, check, assessedAt, receiptCutoff) {
@@ -107,12 +112,13 @@ function reviewReadiness(report, health, checks, criteria, assessedAt, scope) {
     if (latestAccepted === false && attempts) reasons.push('latest-observation-not-accepted');
     const sshAuthentication = criteria.requireSshAuthentication && reviewSshAuthentication(latest, report, scope, freshnessCutoff);
     if (sshAuthentication && sshAuthentication !== 'accepted') reasons.push('ssh-authentication-' + sshAuthentication);
-    const applicationOutcome = criteria.requireApplicationOutcome &&
-      assessApplicationOutcome(cohort, acceptedSamples, check, health, scope, report.lowerBound, assessedAt);
-    if (applicationOutcome && applicationOutcome !== 'passed') reasons.push('application-outcome-' + applicationOutcome);
+    const application = criteria.requireApplicationOutcome &&
+      assessApplicationOutcome(cohort, acceptedSamples, check, health, scope, report.lowerBound, assessedAt, criteria.outcomeProvenance);
+    if (application && application.status !== 'passed') reasons.push('application-outcome-' + application.status);
     return { path: cohort.path, observer: cohort.vantage, ...measures, currentAccepted,
       ...(latestAccepted !== undefined && { latestAccepted }), ...(sshAuthentication && { sshAuthentication }),
-      ...(applicationOutcome && { applicationOutcome }), reasons };
+      ...(application && { applicationOutcome: application.status }),
+      ...(criteria.outcomeProvenance && application?.provenance && { applicationOutcomeProvenance: application.provenance }), reasons };
   });
   const reasons = report.from === report.lowerBound ? [] : ['window-predates-monitoring'];
   const aggregate = adoption(cohorts.reduce((sum, item) => sum + item.successfulAcceptedAttempts, 0), report.totals.attempts);

@@ -16,7 +16,8 @@ const selections = { legacy: ['x25519'], successor: ['mlkem768'], hybrid: [hybri
 export const businessCriteria = { schemaVersion: 2, purpose, minimumAdoptionPercent: 100, minimumAttemptsPerCohort: 1,
   acceptedSelections: selections.hybrid, requireApplicationOutcome: true };
 
-function businessTransitionOperations({ binding, observerFiles, endpoint, caFile, application, io, bindEndpoint = false }, from) {
+function businessTransitionOperations({ binding, observerFiles, endpoint, caFile, application, io, bindEndpoint = false,
+  outcomeRule = businessOutcomeRule }, from) {
   async function observe(vantage, order) {
     await delay(2);
     const request = { ...binding, vantage, operationSha256: hash({ order, vantage, version: binding.version, from }) };
@@ -25,7 +26,7 @@ function businessTransitionOperations({ binding, observerFiles, endpoint, caFile
     await io.probe(probe);
     return request;
   }
-  const outcome = (request, result) => io.outcome(signWorkflowOutcome({ ...request, ...businessOutcomeRule,
+  const outcome = (request, result) => io.outcome(signWorkflowOutcome({ ...request, ...outcomeRule,
     eventSha256: hash({ order: request.operationSha256, result }), observedAt: new Date().toISOString(), result }, application));
   const input = { workflow: binding.workflow, purpose, policy: binding.policy, lane: 'live', from, selections, includeReceipts: true };
   return { observe, outcome, input };
@@ -37,8 +38,10 @@ export async function captureBusinessTransition(context) {
   const from = new Date(started).toISOString();
   const cutoff = started + windowMs;
   const to = new Date(cutoff).toISOString();
-  const approval = approveTransitionCriteria({ schemaVersion: 1, evidenceClass, workflow, version, policy,
-    monitoringSince, from, to, selections, criteria: businessCriteria }, scope, approver, started);
+  const plan = { schemaVersion: 1, evidenceClass, workflow, version, policy, monitoringSince, from, to, selections };
+  const approval = approveTransitionCriteria({ ...plan, criteria: businessCriteria }, scope, approver, started);
+  const provenanceApproval = approveTransitionCriteria({ ...plan, criteria: { ...businessCriteria, schemaVersion: 3,
+    requireLatestAcceptedSelection: true, outcomeProvenance: 'application' } }, scope, approver, started);
   const { observe, outcome, input } = businessTransitionOperations(context, from);
   const previousGroup = tls.DEFAULT_ECDH_CURVE;
   try {
@@ -59,16 +62,17 @@ export async function captureBusinessTransition(context) {
     await io.captureImpactLookups?.('recovered');
     await outcome(await observe('settlement', 'later-order'), 'passed');
     const laterHealth = await io.health();
-    return { approval, report, pendingHealth, recoveredHealth, laterHealth, failedReport, failedHealth };
+    return { approval, provenanceApproval, report, pendingHealth, recoveredHealth, laterHealth, failedReport, failedHealth };
   } finally {
     tls.DEFAULT_ECDH_CURVE = previousGroup;
   }
 }
 
-export function verifyBusinessTransition(packet, scope, { evidenceClass = 'fixture', sourceRevision } = {}) {
-  const { approval, report, pendingHealth, recoveredHealth, laterHealth, failedReport, failedHealth } = packet;
-  const review = (health, options) => {
-    const result = verifyApprovedTransitionCoverage(report, health, approval, scope, Date.now(), options);
+export function verifyBusinessTransition(packet, scope, { evidenceClass = 'fixture', sourceRevision,
+  expectedOutcomeProvenance } = {}) {
+  const { approval, provenanceApproval, report, pendingHealth, recoveredHealth, laterHealth, failedReport, failedHealth } = packet;
+  const review = (health, options, criteriaApproval = approval) => {
+    const result = verifyApprovedTransitionCoverage(report, health, criteriaApproval, scope, Date.now(), options);
     assert.equal(result.approval.evidenceClass, evidenceClass);
     return result.readiness;
   };
@@ -99,7 +103,25 @@ export function verifyBusinessTransition(packet, scope, { evidenceClass = 'fixtu
   assert.equal(failed.aggregate.adoptionPercent, 100);
   assert.equal(failed.status, 'hold');
   assert.deepEqual(failed.cohorts.find(cohort => cohort.observer === 'settlement').reasons, ['application-outcome-failed']);
-  return { heldWithoutAcknowledgment: true, heldOnSignedFailure: true, verifiedSameOperation: true, historicalHoldPreserved: true };
+  if (expectedOutcomeProvenance) assert.ok(provenanceApproval, 'Missing signed transition outcome provenance approval');
+  let outcomeProvenance;
+  if (provenanceApproval) {
+    const strict = review(recoveredHealth, undefined, provenanceApproval);
+    assert.equal(strict.criteria.outcomeProvenance, 'application');
+    assert.deepEqual(strict.aggregate, recovered.aggregate);
+    const observed = expectedOutcomeProvenance ?? 'application';
+    const matched = observed === strict.criteria.outcomeProvenance;
+    assert.equal(strict.status, matched ? 'meets-criteria' : 'hold');
+    for (const cohort of strict.cohorts) {
+      assert.equal(cohort.latestAccepted, true);
+      assert.equal(cohort.applicationOutcomeProvenance, observed);
+      assert.equal(cohort.applicationOutcome, matched ? 'passed' : 'provenance-mismatch');
+      assert.deepEqual(cohort.reasons, matched ? [] : ['application-outcome-provenance-mismatch']);
+    }
+    outcomeProvenance = { required: strict.criteria.outcomeProvenance, observed, status: strict.status };
+  }
+  return { heldWithoutAcknowledgment: true, heldOnSignedFailure: true, verifiedSameOperation: true, historicalHoldPreserved: true,
+    ...(outcomeProvenance && { outcomeProvenance }) };
 }
 
 const latestCriteria = { ...businessCriteria, schemaVersion: 3, minimumAdoptionPercent: 60,
