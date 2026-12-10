@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
   <link rel="stylesheet" href="/demo/workspace.css?v=certificate-lifecycle">
-  <script type="module" src="/demo/workspace.mjs?v=pilot-discovery-review"></script>
+  <script type="module" src="/demo/workspace.mjs?v=cyclonedx-import"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -208,6 +208,25 @@
               <dl class="incident-facts" id="manual-reload-facts" aria-live="polite"></dl>
             </div>
             <p><a href="/evidence/staging-manual-pin.json" download>Download the signed staging evidence</a></p>
+          </section>
+          <section class="incident-detail" aria-labelledby="cyclonedx-fixture-title">
+            <h2 id="cyclonedx-fixture-title" tabindex="-1">Imported checkout trust material</h2>
+            <p>Compare CycloneDX declarations and signed HTTPS fingerprints for a synthetic checkout in Trustspan-owned Kubernetes staging.</p>
+            <p id="cyclonedx-fixture-status" class="notice" role="status"></p>
+            <button id="cyclonedx-fixture-retry" type="button" hidden>Retry loading checkpoints</button>
+            <div id="cyclonedx-fixture-results" hidden>
+              <div class="trust-field">
+                <label for="cyclonedx-fixture-checkpoint">Checkout inventory checkpoint</label>
+                <select id="cyclonedx-fixture-checkpoint">
+                  <option value="earlyProbe">Replacement key observed</option>
+                  <option value="differentLeaf">Previous certificate and key</option>
+                  <option value="unknownPublicKey">Server key Unknown</option>
+                  <option value="recovered">Reissued · same key</option>
+                </select>
+              </div>
+              <dl class="incident-facts" id="cyclonedx-fixture-facts" aria-live="polite"></dl>
+            </div>
+            <p><a href="/evidence/staging-cyclonedx-import.json" download>Download the signed inventory and workflow health</a></p>
           </section>
           <section class="incident-detail" aria-labelledby="cbom-fixture-title">
             <h2 id="cbom-fixture-title">Checkout cryptographic inventory</h2>
