@@ -59,6 +59,12 @@ const returnsEntry = { id: 'entry:returns', name: 'Returns client' };
 const returnsPath = { id: hash({ from: returnsEntry.id, to: returns.id }), from: returnsEntry, to: returns, sources: ['configured-entry'], lastSeen: null };
 const discover = () => ({ workflows: [{ id: 'checkout', name: 'Checkout', entry, edges: [path] },
   { id: 'returns', name: 'Returns', entry: returns, edges: [returnsPath] }], unmatched: [] });
+const emptyKey = hash('A public key before any workflows are confirmed');
+const emptySearch = graph.report(target, null, { scope: 'target', direction: 'consumers', action: 'revoke', tlsServerKeySha256: emptyKey }, start);
+const emptyReview = verifyTrustExport(emptySearch.evidence, 'trust-target-graph-impact', scope);
+assert.equal(emptyReview.scanned, 0);
+assert.equal(emptyReview.matched, 0);
+assert.equal(emptyReview.subject.ref, emptyKey);
 trust.discover(target, discover(), start);
 const workflow = trust.confirm(target, 'checkout', 'operator', { snapshot: hash(trust.snapshot(target)), requiredPaths: [path.id],
   successCriterion: 'Authorize and settle a payment', maxAgeSeconds: 180 }, start);
@@ -616,7 +622,7 @@ const controlService = { id: 'ledger-control', name: 'Control ledger', ci: { ...
 const delegatedPaths = [entry, controlService].map(to => ({ id: hash({ from: delegatedEntry.id, to: to.id }), from: delegatedEntry, to,
   sources: ['configured-entry'] }));
 const [affectedPath, controlPath] = delegatedPaths;
-const graphStart = 200_000;
+const graphStart = 189_000;
 const discovery = discover();
 discovery.workflows.push({ id: delegated, name: 'Delegated checkout', entry, edges: delegatedPaths });
 trust.discover(target, discovery, start + graphStart);
@@ -812,7 +818,8 @@ assert.throws(() => approveGraphAdapterReview(adapterIncidentLifecycle, reviewEv
 assert.throws(() => approveGraphAdapterReview(adapterIncidentLifecycle, reviewEvidence, scope, approver.privateKey, adapterStart + 60_008),
   /after verified workflow recovery/);
 
-const keyOffset = Date.now() - start - 50;
+const keyOffset = Math.max(graphStart + 5, Date.now() - start - 50);
+const verifyKeyTarget = report => verifyTargetTls(report, start + keyOffset + 5);
 const sharedPeerKey = hash('Checkout and returns TLS server public key');
 const keyFixture = {};
 trust.discover(target, discover(), start + keyOffset);
@@ -842,35 +849,66 @@ function peerKeyImpact(id, offset, queryScope = 'target') {
 }
 recordPeerKey('checkout', 1, sharedPeerKey, checkoutLeaf);
 const pendingPeerKey = peerKeyImpact('checkout', 1);
-const pendingKeyResult = verifyTargetTls(pendingPeerKey);
+const pendingKeyResult = verifyKeyTarget(pendingPeerKey);
 assert.equal(pendingPeerKey.coverageProtocol, 'tls-server-key');
 assert.equal(pendingKeyResult.coverageProtocol, pendingPeerKey.coverageProtocol);
 assert.equal(pendingKeyResult.affectedWorkflows, 1);
 assert.deepEqual(pendingKeyResult.coverageWorkflows[0].gaps.map(gap => gap.vantage), ['east-client', 'west-client']);
 recordPeerKey('returns', 2, null, returnsProbe.identitySha256);
 const missingPeerKey = peerKeyImpact('checkout', 2);
-const westKeyGap = verifyTargetTls(missingPeerKey).coverageWorkflows[0].gaps.find(gap => gap.vantage === 'west-client');
+const westKeyGap = verifyKeyTarget(missingPeerKey).coverageWorkflows[0].gaps.find(gap => gap.vantage === 'west-client');
 assert.equal(westKeyGap.reason, 'The signed probe did not identify the TLS server public key');
 assert.equal(westKeyGap.owner.id, owner.id);
 const reissuedLeaf = hash('Reissued returns leaf with the same TLS server public key');
 const matchingPeerProbe = recordPeerKey('returns', 3, sharedPeerKey, reissuedLeaf);
 const matchingPeerKey = peerKeyImpact('checkout', 3);
-assert.equal(verifyTargetTls(matchingPeerKey).affectedWorkflows, 2);
+assert.equal(verifyKeyTarget(matchingPeerKey).affectedWorkflows, 2);
 const scopedKey = peerKeyImpact('returns', 3, 'workflow');
 assert.equal(scopedKey.coverageProtocol, 'tls-server-key');
-const scopedKeyResult = verifyTrustExport(scopedKey.evidence, 'trust-graph-impact', scope);
+const scopedKeyResult = verifyTrustExport(scopedKey.evidence, 'trust-graph-impact', scope, new Map(), start + keyOffset + 5);
 assert.equal(scopedKeyResult.workflowDependency.confidence, 'confirmed');
 assert.deepEqual(scopedKeyResult.tlsServerKeyCoverageGaps.map(gap => gap.vantage), ['east-client']);
 assert.equal(changeReceipt.run(null, JSON.stringify(matchingPeerProbe)).changes, 1);
 const unknownKeyReceipt = peerKeyImpact('checkout', 3);
-assert.equal(verifyTargetTls(unknownKeyReceipt).coverageWorkflows[0].gaps.find(gap => gap.vantage === 'west-client').reason,
+assert.equal(verifyKeyTarget(unknownKeyReceipt).coverageWorkflows[0].gaps.find(gap => gap.vantage === 'west-client').reason,
   'Probe receipt time is Unknown');
 assert.equal(changeReceipt.run(at(keyOffset + 3), JSON.stringify(matchingPeerProbe)).changes, 1);
+const exactKeyQuery = { scope: 'target', direction: 'consumers', action: 'revoke', tlsServerKeySha256: sharedPeerKey };
+const exactKeyImpact = (offset, input = exactKeyQuery) => graph.report(target, null, input, start + keyOffset + offset);
+const exactMatch = exactKeyImpact(3);
+const knownKey = verifyKeyTarget(exactMatch);
+assert.equal(knownKey.subject.ref, sharedPeerKey);
+assert.equal(knownKey.affectedWorkflows, 2);
+assert.deepEqual(knownKey.coverageWorkflows[0].gaps.map(gap => gap.vantage), ['east-client']);
+const absentKey = hash('A public key no fixture uses');
+const exactUnknown = exactKeyImpact(3, { ...exactKeyQuery, tlsServerKeySha256: absentKey });
+const beforeCoverage = verifyKeyTarget(exactUnknown);
+assert.equal(beforeCoverage.matched, 0);
+assert.deepEqual(beforeCoverage.coverageWorkflows[0].gaps.map(gap => gap.vantage), ['east-client']);
 recordPeerKey('returns', 4, hash('Unrelated TLS server public key'), reissuedLeaf);
 recordPeerKey('returns', 5, hash('Independent observer TLS key'), returnsProbe.identitySha256, 'east-client', federation.privateKey);
 const differentPeerKey = peerKeyImpact('checkout', 5);
-assert.equal(verifyTargetTls(differentPeerKey).affectedWorkflows, 1);
-assert.deepEqual(verifyTargetTls(differentPeerKey).coverageWorkflows, []);
+assert.equal(verifyKeyTarget(differentPeerKey).affectedWorkflows, 1);
+assert.deepEqual(verifyKeyTarget(differentPeerKey).coverageWorkflows, []);
+const exactAbsence = exactKeyImpact(5, { ...exactKeyQuery, tlsServerKeySha256: absentKey });
+const verifiedAbsence = verifyKeyTarget(exactAbsence);
+assert.equal(verifiedAbsence.subject.ref, absentKey);
+assert.equal(verifiedAbsence.matched, 0);
+assert.equal(verifiedAbsence.scanned, 4);
+assert.equal(verifiedAbsence.truncated, false);
+assert.deepEqual(verifiedAbsence.coverageWorkflows, []);
+assert.throws(() => exactKeyImpact(5, { ...exactKeyQuery, tlsServerKeySha256: 'invalid' }), /SHA-256/);
+assert.throws(() => exactKeyImpact(5, { ...exactKeyQuery, revision: hash('extra field') }), /Unknown fields|Unexpected|fields|keys/i);
+assert.throws(() => graph.report(target, 'checkout', exactKeyQuery, start + keyOffset + 5), /without choosing a workflow/);
+function editExactKeyReport(edit) {
+  const { payload } = openSignedEnvelope(exactAbsence.evidence, 'trust-target-graph-impact', [scope.coordinator]);
+  edit(payload);
+  return seal(payload, coordinator.privateKey);
+}
+const omittedNonmatch = editExactKeyReport(edited => edited.coverageRecords.pop());
+assert.throws(() => verifyKeyTarget({ evidence: omittedNonmatch }), /omitted a scanned workflow/);
+const misclassifiedMatch = editExactKeyReport(edited => { edited.input.tlsServerKeySha256 = sharedPeerKey; });
+assert.throws(() => verifyKeyTarget({ evidence: misclassifiedMatch }), /classified as a nonmatch/);
 const currentKeyGraph = graph.view(target, 'checkout', start + keyOffset + 5);
 const keyDependencies = graph.report(target, 'checkout', { revision: currentKeyGraph.revision,
   subject: currentKeyGraph.root, direction: 'dependencies', action: 'revoke' }, start + keyOffset + 5);
@@ -879,7 +917,7 @@ const omittedPeerKey = editGraphQuery(keyDependencies.evidence, edited => {
   edited.edges = edited.edges.filter(edge => edge.to !== key.id);
   edited.nodes = edited.nodes.filter(node => node.id !== key.id);
 });
-assert.throws(() => verifyTrustExport(omittedPeerKey, 'trust-graph-impact', scope), /Graph omitted a signed TLS server public key/);
+assert.throws(() => verifyTrustExport(omittedPeerKey, 'trust-graph-impact', scope, new Map(), start + keyOffset + 5), /Graph omitted a signed TLS server public key/);
 if (process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE) {
   const directory = process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE;
   mkdirSync(directory, { recursive: true });
@@ -913,7 +951,8 @@ if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GR
   crossRole: crossRole.evidence, crossRoleFromLeaf: crossRoleFromLeaf.evidence,
   sameWorkflowRoles: sameWorkflowRoles.evidence, unknownBothRoles: unknownBothRoles.evidence,
   tlsServerKeyImpact: { pending: pendingPeerKey.evidence, missing: missingPeerKey.evidence, matching: matchingPeerKey.evidence,
-    scoped: scopedKey.evidence, unknownReceipt: unknownKeyReceipt.evidence, different: differentPeerKey.evidence },
+    scoped: scopedKey.evidence, unknownReceipt: unknownKeyReceipt.evidence, different: differentPeerKey.evidence,
+    exactLookup: { matching: exactMatch.evidence, unknown: exactUnknown.evidence, absent: exactAbsence.evidence } },
 }, null, 2) + '\n');
 db.close();
 console.log('Verified typed trust relationships, scoped authorities, cycle-safe impact, alternative keys, external coverage gaps, distinct TLS algorithm uses, and source refresh.');

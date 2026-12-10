@@ -489,6 +489,142 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
   function renderGraph(parent, { workflows }, selected, current) {
     const block = section(parent, 'Directed trust graph');
+    const label = item => item.name + ' · ' + words(item.kind) +
+      (['certificate', 'credential', 'artifact', 'bundle', 'issuer', 'audience'].includes(item.kind) ? ' · ' + item.ref.slice(0, 12) + '…' : '');
+
+    function displayReport(output, report, graph) {
+      const results = report.workflows ?? [report];
+      const selectedSubject = report.subject ?? results[0].subject;
+      if (selectedSubject.kind !== 'service') node(output, 'code', selectedSubject.ref, 'trust-fingerprint');
+      const heading = node(output, 'h3', (report.workflows || report.direction === 'consumers') ? 'Affected consumers' : 'Workflow dependencies');
+      heading.tabIndex = -1;
+      heading.focus();
+      if (report.scanned !== undefined) {
+        const reached = results.filter(item => item.rootAffected).length;
+        node(output, 'p', report.scanned + (report.scanned === 1 ? ' workflow searched · ' : ' workflows searched · ') +
+          reached + (reached === 1 ? ' workflow entry reached' : ' workflow entries reached'), 'meta');
+      }
+      if (!results.length) node(output, 'p', 'No workflows matched this key in the search.');
+      if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
+      for (const item of results) {
+        const group = report.workflows ? node(output, 'details', '', 'trust-draft') : output;
+        if (report.workflows) node(group, 'summary', item.name + ' · ' + item.matches.length +
+          (item.matches.length === 1 ? ' relationship' : ' relationships'));
+        const members = item.nodes ? new Map(item.nodes.map(record => [record.id, record])) : new Map(graph.nodes.map(record => [record.id, record]));
+        const links = item.edges ? new Map(item.edges.map(record => [record.id, record])) : new Map(graph.edges.map(record => [record.id, record]));
+        if (item.rootAffected) node(group, 'p', 'Reaches the workflow entry.', 'meta');
+        if (!item.matches.length) node(group, 'p', 'No dependency paths found in this direction.');
+        for (const match of item.matches) {
+          const detail = node(group, 'details', '', 'trust-draft');
+          node(detail, 'summary', label(match.node) + ' · ' + words(match.confidence));
+          node(detail, 'p', (match.ownerSource === 'node' ? 'Support group · ' : 'Workflow support group · ') + match.owner.name, 'meta');
+          const chain = node(detail, 'ol', '', 'trust-paths');
+          const route = item.direction === 'consumers' ? [...match.route].reverse() : match.route;
+          for (const id of route) {
+            const edge = links.get(id);
+            const link = node(chain, 'li', '', 'trust-path');
+            node(link, 'strong', members.get(edge.from).name + ' → ' + members.get(edge.to).name);
+            node(link, 'p', words(edge.relation), 'meta');
+            const evidence = node(link, 'ul', '', 'trust-paths');
+            for (const provenance of edge.sources) node(evidence, 'li', [provenance.name, words(provenance.status),
+              provenance.at && new Date(provenance.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+          }
+        }
+        if (item.alternatives.length) {
+          const alternatives = node(group, 'details', '', 'trust-draft');
+          node(alternatives, 'summary', 'Observed alternatives · ' + item.alternatives.length);
+          for (const item of item.alternatives) node(alternatives, 'p', item.consumer.name + ' → ' + item.alternative.name, 'meta');
+        }
+        if (report.workflows && item.gaps.length) {
+          const gaps = node(group, 'details', '', 'trust-draft');
+          node(gaps, 'summary', 'Coverage gaps · ' + item.gaps.length);
+          for (const gap of item.gaps) node(gaps, 'p', [members.get(gap.node)?.name, gap.source, gap.reason].filter(Boolean).join(' · '), 'meta');
+        }
+      }
+      if (report.coverageWorkflows?.length) {
+        const hasConsumerGaps = report.coverageWorkflows.some(item => item.gaps.some(gap => gap.consumer));
+        const certificateRoles = { 'trust-anchor': 'TLS trust anchor', 'tls-server-certificate': 'TLS server certificate' };
+        const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'federated-audience': 'Unknown audience coverage',
+          'token-signature': 'Unknown token signature coverage', 'tls-server-key': 'Unknown HTTPS server key coverage',
+          ssh: 'Unknown SSH coverage' };
+        const coverageTitle = coverageTitles[report.coverageProtocol];
+        node(output, 'h4', report.coverageProtocol === 'tls-server-key' ? coverageTitle :
+          hasConsumerGaps ? 'Unknown trust coverage' : coverageTitle ?? 'Unknown TLS coverage');
+        for (const item of report.coverageWorkflows) {
+          const group = node(output, 'details', '', 'trust-draft');
+          node(group, 'summary', item.name);
+          if (item.owner?.name) node(group, 'p', 'Workflow support group · ' + item.owner.name, 'meta');
+          const list = node(group, 'ul', '', 'trust-paths');
+          for (const gap of item.gaps) {
+            const name = item.nodes.find(candidate => candidate.id === gap.node)?.name ?? 'Path ' + gap.path.slice(0, 12);
+            const row = node(list, 'li', '', 'trust-path');
+            node(row, 'strong', name + ' · ' + (gap.vantage ?? 'Default observer'));
+            const ownerLabel = gap.ownerSource === 'workflow-fallback' ? 'Workflow support group ' : 'Support group ';
+            node(row, 'p', [certificateRoles[gap.certificateRole], gap.reason, gap.owner?.name && ownerLabel + gap.owner.name]
+              .filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      if (report.retirementControls?.length) {
+        node(output, 'h4', 'Retired credential checks');
+        const statuses = { rejected: 'Rejection verified', 'still-accepted': 'Still accepted', unknown: 'Unknown' };
+        for (const group of report.retirementControls) {
+          const details = node(output, 'details', '', 'trust-draft');
+          node(details, 'summary', group.name);
+          const list = node(details, 'ul', '', 'trust-paths');
+          for (const check of group.checks) {
+            const row = node(list, 'li', '', 'trust-path');
+            node(row, 'strong', check.service + ' · ' + (check.vantage ?? 'Default observer') + ' · ' + statuses[check.status]);
+            node(row, 'p', [check.verifier, check.owner?.name, check.at && new Date(check.at).toLocaleString()]
+              .filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      if (report.federation?.length) {
+        node(output, 'h4', 'Issuer and audience bindings');
+        for (const group of report.federation) {
+          const details = node(output, 'details', '', 'trust-draft');
+          node(details, 'summary', group.name);
+          const list = node(details, 'ul', '', 'trust-paths');
+          for (const binding of group.bindings) {
+            const row = node(list, 'li', '', 'trust-path');
+            node(row, 'strong', binding.verifier + ' · ' + (binding.vantage ?? 'Default observer') +
+              (binding.status === 'verified' ? ' · Verified' : ' · Unknown'));
+            node(row, 'p', binding.servicePath.from + ' → ' + binding.servicePath.to, 'meta');
+            const issuer = binding.issuerSha256 ?? binding.enrolledIssuerSha256;
+            const audience = binding.audienceSha256 ?? binding.enrolledAudienceSha256;
+            const enrolled = binding.status === 'unknown';
+            node(row, 'p', [issuer && (enrolled ? 'Enrolled issuer ' : 'Issuer ') + issuer.slice(0, 12),
+              audience && (enrolled ? 'Enrolled audience ' : 'Audience ') + audience.slice(0, 12), binding.owner?.name]
+              .filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      const download = node(output, 'button', 'Download signed graph report', 'plain');
+      download.type = 'button';
+      download.addEventListener('click', () => downloadTrustRecord('trust-graph-' + report.revision.slice(0, 12), report.evidence));
+    }
+
+    const lookup = node(block, 'details', '', 'trust-draft');
+    node(lookup, 'summary', 'Find an HTTPS server key');
+    const lookupForm = node(lookup, 'form', '', 'trust-form');
+    const fingerprint = field(lookupForm, 'Public key fingerprint', { hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.' });
+    fingerprint.spellcheck = false;
+    fingerprint.autocomplete = 'off';
+    const keyOutput = node(lookup, 'div');
+    let keyRequestVersion = 0;
+    fingerprint.addEventListener('input', () => {
+      keyRequestVersion++;
+      keyOutput.replaceChildren();
+    });
+    perform(lookupForm, 'Trace key consumers', async () => {
+      const request = ++keyRequestVersion;
+      keyOutput.replaceChildren();
+      const tlsServerKeySha256 = fingerprint.value.trim().toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(tlsServerKeySha256)) throw new Error('Enter a 64-character hexadecimal public key fingerprint.');
+      const report = await api('graph-impact', { tlsServerKeySha256, scope: 'target', direction: 'consumers', action: 'revoke' });
+      if (request === keyRequestVersion && current === generation) displayReport(keyOutput, report);
+    }, { pending: 'Tracing key consumers…', success: '' });
     if (!workflows.length) {
       node(block, 'p', 'Confirm a workflow to trace its trust relationships.');
       return;
@@ -503,24 +639,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
     function show(graph, route, version) {
       const nodes = new Map(graph.nodes.map(item => [item.id, item]));
-      const edges = new Map(graph.edges.map(item => [item.id, item]));
-      const label = item => item.name + ' · ' + words(item.kind) +
-        (['certificate', 'credential', 'artifact', 'bundle', 'issuer', 'audience'].includes(item.kind) ? ' · ' + item.ref.slice(0, 12) + '…' : '');
       node(content, 'p', graph.edges.length + ' relationships · ' + graph.gaps.length + ' coverage gaps' +
         (graph.truncated ? ' · Graph exceeds the relationship limit' : ''), 'meta');
-      const lookup = node(content, 'details', '', 'trust-draft');
-      node(lookup, 'summary', 'Find an HTTPS server key');
-      const lookupForm = node(lookup, 'form', '', 'trust-form');
-      const fingerprint = field(lookupForm, 'Public key fingerprint', { hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.' });
-      fingerprint.spellcheck = false;
-      fingerprint.autocomplete = 'off';
-      const serverKeys = new Map();
-      for (const edge of edges.values()) {
-        const key = nodes.get(edge.to);
-        if (edge.relation === 'authenticates-with' && key?.kind === 'credential' && edge.sources.some(source => source.kind === 'probe')) {
-          serverKeys.set(key.ref, key.id);
-        }
-      }
       const form = node(content, 'form', '', 'trust-form');
       const subject = field(form, 'Start at', { choices: [...nodes.values()].sort((a, b) => a.name.localeCompare(b.name))
         .map(item => [item.id, label(item)]), value: graph.root });
@@ -532,136 +652,16 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const action = field(form, 'Proposed action', { choices: [['change-policy', 'Change policy'], ['rotate', 'Rotate'], ['revoke', 'Revoke']], value: 'change-policy' });
       const output = node(content, 'div', '');
       let runVersion = 0;
-      const trace = perform(form, 'Trace trust relationships', async () => {
+      perform(form, 'Trace trust relationships', async () => {
         const request = ++runVersion;
         output.replaceChildren();
         const report = await api(route.replace('graph?', 'graph-impact?'), { revision: graph.revision,
           subject: subject.value, direction: direction.value, action: action.value, scope: searchScope.disabled ? 'workflow' : searchScope.value });
         if (version !== requestVersion || request !== runVersion || current !== generation) return;
-        const results = report.workflows ?? [report];
-        const selectedSubject = results[0].subject;
-        if (selectedSubject.kind !== 'service') node(output, 'code', selectedSubject.ref, 'trust-fingerprint');
-        const heading = node(output, 'h3', results[0].direction === 'consumers' ? 'Affected consumers' : 'Workflow dependencies');
-        heading.tabIndex = -1;
-        heading.focus();
-        if (report.scanned) {
-          const reached = results.filter(item => item.rootAffected).length;
-          node(output, 'p', report.scanned + (report.scanned === 1 ? ' workflow searched · ' : ' workflows searched · ') +
-            reached + (reached === 1 ? ' workflow entry reached' : ' workflow entries reached'), 'meta');
-        }
-        if (report.truncated) node(output, 'p', 'The search reached a coverage, depth, or result limit.', 'meta');
-        for (const item of results) {
-          const group = report.workflows ? node(output, 'details', '', 'trust-draft') : output;
-          if (report.workflows) node(group, 'summary', item.name + ' · ' + item.matches.length +
-            (item.matches.length === 1 ? ' relationship' : ' relationships'));
-          const members = item.nodes ? new Map(item.nodes.map(record => [record.id, record])) : nodes;
-          const links = item.edges ? new Map(item.edges.map(record => [record.id, record])) : edges;
-          if (item.rootAffected) node(group, 'p', 'Reaches the workflow entry.', 'meta');
-          if (!item.matches.length) node(group, 'p', 'No dependency paths found in this direction.');
-          for (const match of item.matches) {
-            const detail = node(group, 'details', '', 'trust-draft');
-            node(detail, 'summary', label(match.node) + ' · ' + words(match.confidence));
-            node(detail, 'p', (match.ownerSource === 'node' ? 'Support group · ' : 'Workflow support group · ') + match.owner.name, 'meta');
-            const chain = node(detail, 'ol', '', 'trust-paths');
-            const route = item.direction === 'consumers' ? [...match.route].reverse() : match.route;
-            for (const id of route) {
-              const edge = links.get(id);
-              const link = node(chain, 'li', '', 'trust-path');
-              node(link, 'strong', members.get(edge.from).name + ' → ' + members.get(edge.to).name);
-              node(link, 'p', words(edge.relation), 'meta');
-              const evidence = node(link, 'ul', '', 'trust-paths');
-              for (const provenance of edge.sources) node(evidence, 'li', [provenance.name, words(provenance.status),
-                provenance.at && new Date(provenance.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
-            }
-          }
-          if (item.alternatives.length) {
-            const alternatives = node(group, 'details', '', 'trust-draft');
-            node(alternatives, 'summary', 'Observed alternatives · ' + item.alternatives.length);
-            for (const item of item.alternatives) node(alternatives, 'p', item.consumer.name + ' → ' + item.alternative.name, 'meta');
-          }
-          if (report.workflows && item.gaps.length) {
-            const gaps = node(group, 'details', '', 'trust-draft');
-            node(gaps, 'summary', 'Coverage gaps · ' + item.gaps.length);
-            for (const gap of item.gaps) node(gaps, 'p', [members.get(gap.node)?.name, gap.source, gap.reason].filter(Boolean).join(' · '), 'meta');
-          }
-        }
-        if (report.coverageWorkflows?.length) {
-          const hasConsumerGaps = report.coverageWorkflows.some(item => item.gaps.some(gap => gap.consumer));
-          const certificateRoles = { 'trust-anchor': 'TLS trust anchor', 'tls-server-certificate': 'TLS server certificate' };
-          const coverageTitles = { 'federated-issuer': 'Unknown issuer coverage', 'federated-audience': 'Unknown audience coverage',
-            'token-signature': 'Unknown token signature coverage', 'tls-server-key': 'Unknown HTTPS server key coverage',
-            ssh: 'Unknown SSH coverage' };
-          const coverageTitle = coverageTitles[report.coverageProtocol];
-          node(output, 'h4', report.coverageProtocol === 'tls-server-key' ? coverageTitle :
-            hasConsumerGaps ? 'Unknown trust coverage' : coverageTitle ?? 'Unknown TLS coverage');
-          for (const item of report.coverageWorkflows) {
-            const group = node(output, 'details', '', 'trust-draft');
-            node(group, 'summary', item.name);
-            if (item.owner?.name) node(group, 'p', 'Workflow support group · ' + item.owner.name, 'meta');
-            const list = node(group, 'ul', '', 'trust-paths');
-            for (const gap of item.gaps) {
-              const name = item.nodes.find(candidate => candidate.id === gap.node)?.name ?? 'Path ' + gap.path.slice(0, 12);
-              const row = node(list, 'li', '', 'trust-path');
-              node(row, 'strong', name + ' · ' + (gap.vantage ?? 'Default observer'));
-              const ownerLabel = gap.ownerSource === 'workflow-fallback' ? 'Workflow support group ' : 'Support group ';
-              node(row, 'p', [certificateRoles[gap.certificateRole], gap.reason, gap.owner?.name && ownerLabel + gap.owner.name]
-                .filter(Boolean).join(' · '), 'meta');
-            }
-          }
-        }
-        if (report.retirementControls?.length) {
-          node(output, 'h4', 'Retired credential checks');
-          const statuses = { rejected: 'Rejection verified', 'still-accepted': 'Still accepted', unknown: 'Unknown' };
-          for (const group of report.retirementControls) {
-            const details = node(output, 'details', '', 'trust-draft');
-            node(details, 'summary', group.name);
-            const list = node(details, 'ul', '', 'trust-paths');
-            for (const check of group.checks) {
-              const row = node(list, 'li', '', 'trust-path');
-              node(row, 'strong', check.service + ' · ' + (check.vantage ?? 'Default observer') + ' · ' + statuses[check.status]);
-              node(row, 'p', [check.verifier, check.owner?.name, check.at && new Date(check.at).toLocaleString()]
-                .filter(Boolean).join(' · '), 'meta');
-            }
-          }
-        }
-        if (report.federation?.length) {
-          node(output, 'h4', 'Issuer and audience bindings');
-          for (const group of report.federation) {
-            const details = node(output, 'details', '', 'trust-draft');
-            node(details, 'summary', group.name);
-            const list = node(details, 'ul', '', 'trust-paths');
-            for (const binding of group.bindings) {
-              const row = node(list, 'li', '', 'trust-path');
-              node(row, 'strong', binding.verifier + ' · ' + (binding.vantage ?? 'Default observer') +
-                (binding.status === 'verified' ? ' · Verified' : ' · Unknown'));
-              node(row, 'p', binding.servicePath.from + ' → ' + binding.servicePath.to, 'meta');
-              const issuer = binding.issuerSha256 ?? binding.enrolledIssuerSha256;
-              const audience = binding.audienceSha256 ?? binding.enrolledAudienceSha256;
-              const enrolled = binding.status === 'unknown';
-              node(row, 'p', [issuer && (enrolled ? 'Enrolled issuer ' : 'Issuer ') + issuer.slice(0, 12),
-                audience && (enrolled ? 'Enrolled audience ' : 'Audience ') + audience.slice(0, 12), binding.owner?.name]
-                .filter(Boolean).join(' · '), 'meta');
-            }
-          }
-        }
-        const download = node(output, 'button', 'Download signed graph report', 'plain');
-        download.type = 'button';
-        download.addEventListener('click', () => downloadTrustRecord('trust-graph-' + graph.revision.slice(0, 12), report.evidence));
+        displayReport(output, report, graph);
       }, { pending: 'Tracing relationships…', success: '' });
       const clearResults = () => { runVersion++; output.replaceChildren(); };
       form.addEventListener('change', clearResults);
-      perform(lookupForm, 'Find key', () => {
-        clearResults();
-        const digest = fingerprint.value.trim().toLowerCase();
-        if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error('Enter a 64-character hexadecimal public key fingerprint.');
-        const key = serverKeys.get(digest);
-        if (!key) throw new Error('This workflow graph has no HTTPS observation for that fingerprint. Choose another workflow or reload the graph.');
-        subject.value = key;
-        direction.value = 'consumers';
-        updateSearchScope();
-        searchScope.value = 'target';
-        trace.focus();
-      }, { pending: 'Finding the public key…', success: 'Key selected for a consumer search across this target.' });
       if (graph.gaps.length) {
         const gaps = node(content, 'details', '', 'trust-draft');
         node(gaps, 'summary', 'Coverage gaps · ' + graph.gaps.length);
