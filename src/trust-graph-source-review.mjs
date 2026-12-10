@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createPublicKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { digest, evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
@@ -8,11 +9,25 @@ import { graphSourceObservationInRange, graphSourceReceiptKind, validateGraphSna
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 
+function openGraphSourceSnapshot(document, keys) {
+  const { payload, signer } = openSignedEnvelope(document, 'trust-graph-source', keys);
+  return { payload: validateGraphSnapshot(payload), signer };
+}
+
+function verifyGraphSourceEnvelope(bytes, expected, publicKey) {
+  assert.ok(bytes.length <= 512 * 1024, 'Signed envelope exceeds the coordinator request limit');
+  assert.equal(publicKey.asymmetricKeyType, 'ed25519', 'Use the adapter’s Ed25519 public key');
+  const envelope = JSON.parse(bytes);
+  const { payload, signer } = openGraphSourceSnapshot(envelope, [publicKey]);
+  assert.deepEqual(payload, validateGraphSnapshot(expected), 'The signed adapter snapshot differs from the expected input');
+  return { schemaVersion: payload.schemaVersion, source: payload.source, signer, coverage: payload.coverage,
+    relationships: payload.edges.length, snapshotSha256: hash(envelope) };
+}
+
 function verifySubmissionReceipt(ingestion, scope, now) {
   requireShape(ingestion, ['receipt', 'submission']);
   const receipt = verifyTrustExport(ingestion.receipt, graphSourceReceiptKind, scope, new Map(), now);
-  const { payload: submission, signer } = openSignedEnvelope(ingestion.submission, 'trust-graph-source', scope.trust.evidenceKeys);
-  validateGraphSnapshot(submission);
+  const { payload: submission, signer } = openGraphSourceSnapshot(ingestion.submission, scope.trust.evidenceKeys);
   const snapshotSha256 = hash(ingestion.submission);
   assert.equal(receipt.snapshotSha256, snapshotSha256, 'Submitted snapshot differs from its signed ingestion receipt');
   for (const field of ['targetSha256', 'workflow', 'version', 'source', 'enrollment', 'observedAt', 'coverage']) {
@@ -33,8 +48,7 @@ export function verifyGraphSourceIngestion(result, scope, now = Date.now()) {
 }
 
 export function verifyGraphSourceSubmission(submission, impact, scope, now = Date.now()) {
-  const { payload, signer } = openSignedEnvelope(submission, 'trust-graph-source', scope.trust.evidenceKeys);
-  validateGraphSnapshot(payload);
+  const { payload, signer } = openGraphSourceSnapshot(submission, scope.trust.evidenceKeys);
   assert.equal(payload.targetSha256, scope.selected.targetSha256, 'Graph evidence belongs to another target');
   assert.ok(graphSourceObservationInRange(payload.observedAt, now), 'Graph evidence is outside the receipt window');
   verifyTrustExport(impact, 'trust-graph-impact', scope, new Map(), now);
@@ -255,22 +269,24 @@ export function verifyGraphSourceLifecycle(packet, scope, now = Date.now()) {
 
 const adapterReviewKind = 'trust-graph-adapter-review';
 
-function adapterReviewClaim(lifecycle, { team, implementation, findings }, reviewedAt) {
+function adapterReviewClaim(lifecycle, { team, implementation, findings }, reviewedAt, requireRecoveryReceipts) {
   assert.ok(lifecycle.incident, 'Adapter review requires signed workflow incident recovery');
+  if (requireRecoveryReceipts) assert.equal(lifecycle.incident.recoveryReceiptTimingVerified, true,
+    'Adapter review requires recorded probe and application receipts after the restored graph checkpoint');
   assert.match(team, identifier, 'Supply the reviewed adapter team identifier');
   assert.ok(implementation?.length && findings?.length, 'Supply the exact adapter artifact and review findings');
   const { qualification, incident } = lifecycle;
   return { schemaVersion: 1, kind: adapterReviewKind, lifecycleSha256: lifecycle.lifecycleSha256,
     targetSha256: qualification.targetSha256, workflow: qualification.workflow, source: qualification.source,
     evidenceClass: qualification.evidenceClass, incident: incident.id, team, implementationSha256: digest(implementation),
-    findingsSha256: digest(findings), reviewedAt };
+    findingsSha256: digest(findings), reviewedAt, ...(requireRecoveryReceipts && { recoveryReceiptsVerified: true }) };
 }
 
 function verifyAdapterReviewClaim(document, lifecycle, evidence, scope, now) {
   const { payload, signer } = openSignedEnvelope(document, adapterReviewKind, scope.trust.approvalKeys);
   assert.ok(signer !== lifecycle.qualification.sourceSigner && signer !== evidenceKeyId(scope.coordinator),
     'Adapter review requires an independent approval key');
-  const expected = adapterReviewClaim(lifecycle, evidence, payload.reviewedAt);
+  const expected = adapterReviewClaim(lifecycle, evidence, payload.reviewedAt, Object.hasOwn(payload, 'recoveryReceiptsVerified'));
   assert.deepEqual(payload, expected, 'The adapter review differs from the lifecycle packet, team, implementation, or findings');
   const reviewed = Date.parse(payload.reviewedAt);
   assert.ok(Number.isFinite(reviewed) && payload.reviewedAt === new Date(reviewed).toISOString() &&
@@ -285,7 +301,7 @@ export function verifyGraphAdapterReview(document, packet, evidence, scope, now 
 
 export function approveGraphAdapterReview(packet, evidence, scope, signingKey, now = Date.now()) {
   const lifecycle = verifyGraphSourceLifecycle(packet, scope, now);
-  const document = seal(adapterReviewClaim(lifecycle, evidence, new Date(now).toISOString()), signingKey);
+  const document = seal(adapterReviewClaim(lifecycle, evidence, new Date(now).toISOString(), true), signingKey);
   verifyAdapterReviewClaim(document, lifecycle, evidence, scope, now);
   return document;
 }
@@ -294,15 +310,23 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   try {
     const read = file => JSON.parse(readFileSync(file, 'utf8'));
     const [source, verification, baseline, expired, restored, option, receipt, submission, ...extra] = process.argv.slice(2);
-    if (source === '--approve-adapter-review' || source === '--verify-adapter-review') {
+    if (source === '--verify-envelope') {
+      assert.ok(verification && baseline && expired && restored === undefined,
+        'Usage: node src/trust-graph-source-review.mjs --verify-envelope snapshot.json signed.json adapter-public.pem');
+      const publicKey = readFileSync(expired, 'utf8');
+      assert.match(publicKey, /^-----BEGIN PUBLIC KEY-----\r?\n/, 'Use the adapter’s Ed25519 public key');
+      console.log(JSON.stringify(verifyGraphSourceEnvelope(readFileSync(baseline), read(verification), createPublicKey(publicKey))));
+    } else if (source === '--approve-adapter-review' || source === '--verify-adapter-review') {
       const [, scopeFile, packetFile, team, implementationFile, findingsFile, keyOrReview, ...rest] = process.argv.slice(2);
-      assert.ok(scopeFile && packetFile && team && implementationFile && findingsFile && keyOrReview && !rest.length,
+      const requireRecoveryReceipts = source === '--verify-adapter-review' && rest.length === 1 && rest[0] === '--require-recovery-receipts';
+      assert.ok(scopeFile && packetFile && team && implementationFile && findingsFile && keyOrReview && (!rest.length || requireRecoveryReceipts),
         'Supply verification.json, incident-lifecycle.json, team ID, adapter artifact, findings file, and approval key or signed review');
       const scope = verificationScope(read(scopeFile));
       const lifecycle = read(packetFile);
       const evidence = { team, implementation: readFileSync(implementationFile), findings: readFileSync(findingsFile) };
       const result = source === '--approve-adapter-review' ? approveGraphAdapterReview(lifecycle, evidence, scope, readFileSync(keyOrReview)) :
         verifyGraphAdapterReview(read(keyOrReview), lifecycle, evidence, scope);
+      if (requireRecoveryReceipts) assert.equal(result.recoveryReceiptsVerified, true, 'The signed review does not verify recovery receipt times');
       console.log(JSON.stringify(result));
     } else if (source === '--verify-submission') {
       assert.ok(verification && baseline && expired && restored === undefined,

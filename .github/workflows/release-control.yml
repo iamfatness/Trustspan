@@ -167,7 +167,7 @@ jobs:
             "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/incident-lifecycle.json" --require-incident --require-recovery-receipts
           node src/trust-graph-source-review.mjs --verify-adapter-review "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/verification.json" \
             "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/incident-lifecycle.json" fixture-reviewers src/trust-graph.mjs \
-            "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/findings.txt" "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/adapter-review.json"
+            "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/findings.txt" "$TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE/adapter-review.json" --require-recovery-receipts
       - run: node test/trust-probe.mjs
       - run: node test/trust-dns.mjs
       - run: node test/trust-setup.mjs

@@ -716,6 +716,12 @@ A reviewed optional path stays in scope when an adapter reports no observations.
 
 An adapter can submit the same v1 payload using its own signer. The [reference signer](../fixtures/sign-graph-source.mjs) uses Node's standard library and signs the original UTF-8 JSON bytes. After the keyless payload check, run `node fixtures/sign-graph-source.mjs snapshot.json adapter-key.pem` to emit the JSON envelope. In its protected header, set `alg` to `EdDSA`, `typ` to `trustspan-trust-graph-source+jws`, and `kid` to the lowercase SHA-256 hex digest of the signer's DER SubjectPublicKeyInfo. Sign the ASCII string formed by joining the unpadded base64url header and payload with a period, using Ed25519. Submit the resulting `protected`, `payload`, and base64url `signature` fields as JSON to `POST /api/v1/trust-workflows/{target}/{workflow}/graph-source` with the enrolled collector credential.
 
+An adapter team can check its own signed envelope before it has coordinator access. Give the verifier the expected unsigned snapshot, the adapter's signed output, and the separately supplied Ed25519 public key. The command checks the production snapshot validator, signature, expected fields and request size. The reported snapshot digest identifies the envelope that should be retained if it is submitted. Use `--verify-submission` after enrollment to add the coordinator's scope and freshness checks.
+
+```sh
+node src/trust-graph-source-review.mjs --verify-envelope snapshot.json submitted.json adapter-public.pem
+```
+
 The standalone Python adapter signs the original snapshot bytes with OpenSSL and submits the saved envelope over HTTPS. Set `TRUSTSPAN_ADAPTER_TOKEN` in the collector's environment. Add `--ca coordinator-root.pem` if the coordinator uses a private CA. Save the submission and response for offline review. To retry an uncertain submission, run the same submit command using the saved envelope.
 
 ~~~sh
@@ -841,10 +847,10 @@ The assembly command writes a packet only after replaying its evidence against t
 
 ```sh
 node src/trust-graph-source-review.mjs --approve-adapter-review verification.json incident-lifecycle.json adapter-team adapter.tar findings.txt approver.pem > adapter-review.json
-node src/trust-graph-source-review.mjs --verify-adapter-review verification.json incident-lifecycle.json adapter-team adapter.tar findings.txt adapter-review.json
+node src/trust-graph-source-review.mjs --verify-adapter-review verification.json incident-lifecycle.json adapter-team adapter.tar findings.txt adapter-review.json --require-recovery-receipts
 ```
 
-The verification output identifies the enrolled reviewer, the signed environment class, the adapter and findings digests, and the exact incident lifecycle packet. Use the scope configuration obtained separately from the adapter team. [Must-have features](must-have-features.md#p2--enterprise-qualification-and-scale) · [Trust Observability plan](trust-observability-plan.md)
+The verification output identifies the enrolled reviewer, the signed environment class, the adapter and findings digests, and the exact incident lifecycle packet. New reviewer signatures require the recorded receipt times for the matching probe and application acknowledgment. The strict flag requires that verification in the signed review. Older reviews can still be replayed with their recorded scope. Use the scope configuration obtained separately from the adapter team. [Must-have features](must-have-features.md#p2--enterprise-qualification-and-scale) · [Trust Observability plan](trust-observability-plan.md)
 
 ### Export the cryptographic inventory
 
