@@ -531,6 +531,14 @@ const missingLdapsCa = certificateImpact(checkoutCa, targetAt + 6);
 const missingLdapsLeaf = certificateImpact(checkoutLeaf, targetAt + 6);
 assert.deepEqual(verifyTargetTls(missingLdapsCa).coverageWorkflows[0].gaps, missingCertificate(anchorRole).gaps);
 assert.deepEqual(verifyTargetTls(missingLdapsLeaf).coverageWorkflows[0].gaps, missingCertificate(leafRole).gaps);
+const certificateQuery = certificateSha256 => ({ certificateSha256, scope: 'target', direction: 'consumers', action: 'revoke' });
+const exactCertificate = (digest, now) => graph.report(target, null, certificateQuery(digest), now);
+const exactLdaps = exactCertificate(checkoutCa, targetAt + 6);
+const ldapsFingerprintReview = verifyTargetTls(exactLdaps);
+assert.equal(ldapsFingerprintReview.affectedWorkflows, 1);
+assert.equal(ldapsFingerprintReview.subject.ref, checkoutCa);
+assert.deepEqual(ldapsFingerprintReview.coverageWorkflows[0].gaps,
+  [missingCertificate(anchorRole).gaps[0], missingCertificate(leafRole).gaps[0]]);
 
 const returnsProcessorOwner = { id: 'returns-processor', name: 'Returns processor support' };
 const returnsProcessor = { id: 'returns-processor', name: 'Returns processor',
@@ -569,6 +577,15 @@ trust.observe(target, second.id, seal({ ...westProbe, vantage: 'east-client', ob
 }, federation.privateKey), targetAt + 10);
 const crossRole = certificateImpact(checkoutCa, targetAt + 10);
 const crossRoleFromLeaf = certificateImpact(checkoutCa, targetAt + 10, second.id);
+const exactMixedRoles = exactCertificate(checkoutCa, targetAt + 10);
+const mixedFingerprintReview = verifyTargetTls(exactMixedRoles);
+assert.equal(mixedFingerprintReview.affectedWorkflows, 2);
+assert.deepEqual(mixedFingerprintReview.tlsCertificateRoles, bothRoles);
+assert.deepEqual(mixedFingerprintReview.coverageWorkflows[0].gaps.map(gap => [gap.certificateRole, gap.vantage, gap.owner.id]),
+  [[anchorRole, 'west-client', returnsProcessorOwner.id]]);
+assert.throws(() => graph.report(target, null, { ...certificateQuery(checkoutCa), tlsServerKeySha256: checkoutCa }, targetAt + 10),
+  /Unexpected or missing fields/);
+assert.throws(() => exactCertificate('invalid', targetAt + 10), /X\.509 certificate fingerprint/);
 for (const report of [crossRole, crossRoleFromLeaf]) {
   const summary = verifyTargetTls(report);
   assert.equal(summary.affectedWorkflows, 2);
@@ -593,6 +610,19 @@ const sameWorkflowReview = verifyTrustExport(sameWorkflowRoles.evidence, 'trust-
 assert.deepEqual(sameWorkflowReview.tlsCertificateRoles, bothRoles);
 assert.deepEqual(sameWorkflowReview.tlsCertificateCoverageGaps, []);
 assert.equal(verifyTargetTls(certificateImpact(checkoutCa, targetAt + 11)).coverageWorkflows.length, 0);
+const absentCertificate = hash('Certificate absent from fixture workflows');
+const exactNoCertificate = exactCertificate(absentCertificate, targetAt + 11);
+const noCertificate = verifyTargetTls(exactNoCertificate);
+assert.equal(noCertificate.matched, 0);
+assert.equal(noCertificate.scanned, 2);
+assert.equal(noCertificate.truncated, false);
+assert.deepEqual(noCertificate.coverageWorkflows, []);
+const misleadingCertificateReport = openSignedEnvelope(exactNoCertificate.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
+misleadingCertificateReport.input.certificateSha256 = checkoutCa;
+assert.throws(() => verifyTargetTls({ evidence: seal(misleadingCertificateReport, coordinator.privateKey) }), /classified as a nonmatch/);
+const missingCertificateRecord = openSignedEnvelope(exactNoCertificate.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
+missingCertificateRecord.coverageRecords.pop();
+assert.throws(() => verifyTargetTls({ evidence: seal(missingCertificateRecord, coordinator.privateKey) }), /omitted a scanned workflow/);
 
 // Re-enrolling a third observer without a probe leaves both roles Unknown on that path.
 const pendingObserver = trust.confirm(target, second.id, 'operator', { snapshot: hash(trust.snapshot(target)),
@@ -609,6 +639,10 @@ const unknownBothReview = verifyTrustExport(unknownBothRoles.evidence, 'trust-gr
 const northGaps = unknownBothReview.tlsCertificateCoverageGaps.filter(gap => gap.vantage === 'north-client');
 assert.deepEqual(northGaps.map(gap => gap.certificateRole), bothRoles);
 assert.ok(northGaps.every(gap => gap.owner.id === returnsProcessorOwner.id));
+const exactUnknownCertificate = exactCertificate(absentCertificate, targetAt + 13);
+const unknownCertificate = verifyTargetTls(exactUnknownCertificate);
+assert.equal(unknownCertificate.matched, 0);
+assert.deepEqual(unknownCertificate.coverageWorkflows[0].gaps.filter(gap => gap.vantage === 'north-client'), northGaps);
 const previousRolePayload = openSignedEnvelope(unknownBothRoles.evidence, 'trust-graph-impact', [scope.coordinator]).payload;
 delete previousRolePayload.tlsCertificateRoles;
 const previousRoleReview = verifyTrustExport(seal(previousRolePayload, coordinator.privateKey), 'trust-graph-impact', scope);
@@ -950,6 +984,8 @@ if (process.env.TRUSTSPAN_GRAPH_EVIDENCE) writeFileSync(process.env.TRUSTSPAN_GR
   matchingLeaf: matchingLeaf.evidence, unknownLeafReceipt: unknownLeafReceipt.evidence, workflowLeaf: workflowLeaf.evidence,
   crossRole: crossRole.evidence, crossRoleFromLeaf: crossRoleFromLeaf.evidence,
   sameWorkflowRoles: sameWorkflowRoles.evidence, unknownBothRoles: unknownBothRoles.evidence,
+  exactCertificateLookup: { mixedRoles: exactMixedRoles.evidence, ldapsUnknown: exactLdaps.evidence,
+    noMatch: exactNoCertificate.evidence, noMatchWithUnknown: exactUnknownCertificate.evidence },
   tlsServerKeyImpact: { pending: pendingPeerKey.evidence, missing: missingPeerKey.evidence, matching: matchingPeerKey.evidence,
     scoped: scopedKey.evidence, unknownReceipt: unknownKeyReceipt.evidence, different: differentPeerKey.evidence,
     exactLookup: { matching: exactMatch.evidence, unknown: exactUnknown.evidence, absent: exactAbsence.evidence } },
