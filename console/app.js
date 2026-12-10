@@ -2140,6 +2140,11 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       put(parent, 'p', [outcome.provenance === 'synthetic' ? 'Synthetic outcome' : 'Application outcome', label(outcome.status),
         outcome.assertion, outcome.source, outcome.observedAt && new Date(outcome.observedAt).toLocaleString()].filter(Boolean).join(' · '), 'meta');
       paintReceiptTiming(parent, 'Application outcome', outcome.observedAt, outcome.receivedAt);
+      const deadline = outcome.coverageExpiresAt;
+      if (['missing', 'unverified'].includes(outcome.status) && deadline && deadline <= workflow.coverage?.at) {
+        const line = put(parent, 'p', 'Application coverage overdue · ', 'meta');
+        put(line, 'time', new Date(deadline).toLocaleString()).dateTime = deadline;
+      }
     };
     const paintEffectiveCaa = (parent, audit) => {
       if (!audit) return;

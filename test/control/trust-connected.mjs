@@ -2781,7 +2781,11 @@ try {
     /Probe receipt is outside the workflow evidence cutoff/);
   const differentAcknowledgment = structuredClone(pendingPayload);
   differentAcknowledgment.requiredOutcomes[partnerPath.id].assertion = 'different-order-assertion';
-  observation(differentAcknowledgment, partnerPath).outcome.assertion = 'different-order-assertion';
+  const differentOutcome = observation(differentAcknowledgment, partnerPath).outcome;
+  differentOutcome.assertion = 'different-order-assertion';
+  differentOutcome.coverageBasis = null;
+  differentOutcome.coverageExpiresAt = new Date(Date.parse(differentAcknowledgment.since) +
+    differentAcknowledgment.maxAgeSeconds * 1000).toISOString();
   const differentAcknowledgmentHealth = seal(differentAcknowledgment, coordinator.privateKey);
   assert.equal(verifyHealth(differentAcknowledgmentHealth).status, 'unverified');
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, pending: differentAcknowledgmentHealth }, verifying),

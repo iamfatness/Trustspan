@@ -155,7 +155,50 @@ function verifyDecisions(item, probe, rule, scope, expected) {
   if (item.status === 'healthy') assert.equal(summarizeDecisions(item.decisions), 'healthy', 'Required verifier decisions did not pass');
 }
 
-function verifyOutcome(item, path, probe, rule, scope, expected) {
+function verifyApplicationCoverageBasis(outcome, current, currentProbe, path, location, rule, scope, expected, reservedProbeSigners) {
+  if (!expected.applicationCoverageBasis) return;
+  const { coverageBasis: basis } = outcome;
+  let observedAt = expected.since;
+  if (current && current.result !== 'unverified') {
+    assert.equal(basis, undefined, 'A terminal application outcome supplies its own deadline basis');
+    observedAt = current.observedAt;
+  } else {
+    assert.ok(Object.hasOwn(outcome, 'coverageBasis'), 'Application coverage omitted its signed deadline basis');
+  }
+  if (basis !== undefined && basis !== null) {
+    assert.ok(currentProbe, 'Application deadline basis requires a current workflow probe');
+    requireShape(basis, ['probe', 'probeReceivedAt', 'outcome', 'outcomeReceivedAt']);
+    const { payload: probe, signer: probeSigner } = openSignedEnvelope(basis.probe, 'workflow-check', scope.trust.evidenceKeys);
+    const { payload: prior, signer: outcomeSigner } = openSignedEnvelope(basis.outcome, 'workflow-outcome', scope.trust.evidenceKeys);
+    validateOutcome(prior);
+    matchOutcomeRule(prior, outcomeSigner, rule);
+    assert.notEqual(prior.result, 'unverified', 'Application deadline basis requires a terminal result');
+    assert.ok(!reservedProbeSigners.has(probeSigner), 'An application or verifier key signed the coverage basis probe');
+    assert.deepEqual([probe.targetSha256, probe.workflow, probe.version, probe.policy, probe.lane, probe.path, probe.vantage],
+      [scope.selected.targetSha256, expected.workflow, expected.version, expected.policy, expected.lane, path.id, location?.id],
+      'Application deadline basis probe belongs to another enrolled workflow location');
+    for (const field of ['targetSha256', 'workflow', 'version', 'policy', 'lane', 'path', 'vantage', 'operationSha256']) {
+      assert.equal(prior[field], probe[field], 'Application deadline basis refers to another probe operation');
+    }
+    assert.notEqual(prior.operationSha256, currentProbe.operationSha256, 'The coverage basis cannot replace the current operation outcome');
+    verifyHttpsEndpointPin(probe, probeSigner, location);
+    if (location) {
+      assert.equal(probeSigner, location.signer, 'Application deadline basis probe signer differs from enrollment');
+      if (location.endpoint) assert.deepEqual(probe.endpoint, location.endpoint, 'Application deadline basis probe differs from the enrolled endpoint');
+    }
+    const probeTime = Date.parse(probe.observedAt);
+    assert.ok(Number.isFinite(probeTime) && new Date(probeTime).toISOString() === probe.observedAt &&
+      probe.observedAt >= expected.since && probe.observedAt <= expected.at,
+      'Application deadline basis probe is outside the signed window');
+    if (basis.probeReceivedAt !== null) verifyReceiptTime('Deadline basis probe', probe.observedAt, basis.probeReceivedAt, expected.at, true);
+    verifyWorkflowObservation('Deadline basis outcome', prior.observedAt, basis.outcomeReceivedAt, expected, true);
+    observedAt = prior.observedAt;
+  }
+  assert.equal(outcome.coverageExpiresAt, new Date(Date.parse(observedAt) + expected.maxAgeSeconds * 1000).toISOString(),
+    'Application coverage deadline differs from its signed basis');
+}
+
+function verifyOutcome(item, path, probe, location, rule, scope, expected, reservedProbeSigners) {
   if (!rule) {
     assert.equal(item.outcome, undefined, 'Unexpected application outcome without a signed requirement');
     return;
@@ -170,6 +213,7 @@ function verifyOutcome(item, path, probe, rule, scope, expected) {
       assert.equal(outcome.receivedAt, null, 'A missing application outcome cannot have a receipt time');
     }
     assert.notEqual(item.status, 'healthy', 'A required application outcome is missing');
+    verifyApplicationCoverageBasis(outcome, null, probe, path, location, rule, scope, expected, reservedProbeSigners);
     return;
   }
   const { payload, signer } = openSignedEnvelope(outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
@@ -186,6 +230,7 @@ function verifyOutcome(item, path, probe, rule, scope, expected) {
   const expiresAt = new Date(Date.parse(payload.observedAt) + expected.maxAgeSeconds * 1000).toISOString();
   assert.equal(outcome.expiresAt, expiresAt, 'Application outcome freshness deadline differs from the workflow policy');
   assert.equal(outcome.status, expiresAt <= expected.at ? 'stale' : payload.result);
+  verifyApplicationCoverageBasis(outcome, payload, probe, path, location, rule, scope, expected, reservedProbeSigners);
   if (item.status === 'healthy') assert.equal(outcome.status, 'passed', 'A required application assertion did not pass');
 }
 
@@ -233,6 +278,10 @@ function verifyPrecedingTransportProbe(priorTransportFailure, payload, location,
 function verifyPaths(paths, scope, expected) {
   const cutoff = Object.hasOwn(expected, 'probeReceiptCutoff');
   if (cutoff) assert.equal(expected.probeReceiptCutoff, true, 'Invalid workflow probe receipt policy');
+  if (Object.hasOwn(expected, 'applicationCoverageBasis')) {
+    assert.ok(expected.applicationCoverageBasis === true && cutoff && expected.requiredOutcomes,
+      'Application coverage basis requires scoped outcomes and probe receipt cutoffs');
+  }
   let probeReceiptTimesVerified = 0;
   let probeReceiptTimeUnknown = 0;
   const hasTransportConfirmation = Object.hasOwn(expected, 'transportFailureConfirmation');
@@ -259,7 +308,7 @@ function verifyPaths(paths, scope, expected) {
       assert.equal(item.priorTransportFailure, undefined, 'Transport confirmation requires a current probe');
       if (hasReceiptTime) assert.equal(item.probeReceivedAt, null, 'A missing probe cannot have a receipt time');
       assert.equal(item.status, 'unverified');
-      verifyOutcome(item, path, null, outcomes[path.id], scope, expected);
+      verifyOutcome(item, path, null, location, outcomes[path.id], scope, expected, reservedProbeSigners);
       verifyDecisions(item, null, decisions[path.id], scope, expected);
       return;
     }
@@ -312,7 +361,7 @@ function verifyPaths(paths, scope, expected) {
     assert.equal(hash(payload.retirement ?? null), hash(item.retirement), 'Retirement result differs from the signed probe');
     assert.ok(payload.observedAt >= expected.since && Date.parse(payload.observedAt) <= Date.parse(expected.at) + 5000,
       'Probe was outside the evidence window');
-    verifyOutcome(item, path, payload, outcomes[path.id], scope, expected);
+    verifyOutcome(item, path, payload, location, outcomes[path.id], scope, expected, reservedProbeSigners);
     verifyDecisions(item, payload, decisions[path.id], scope, expected);
     if (Object.hasOwn(item, 'priorTransportFailure') && hasTransportConfirmation) {
       const { priorTransportFailure } = item;

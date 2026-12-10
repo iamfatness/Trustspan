@@ -4329,6 +4329,10 @@ try {
   const coverageFrom = { id: 'entry:' + coverageWorkflow, name: 'Checkout automation' };
   const expiryCheckoutPath = { id: hash({ from: coverageFrom.id, to: coverageEntry.id }), from: coverageFrom, to: coverageEntry,
     sources: ['configured-entry'] };
+  const ledgerEntry = { id: 'coverage-settlement-ledger', name: 'Coverage settlement ledger',
+    ci: { id: 'coverage-ledger', owner, support: { id: 'coverage-ledger-support', name: 'Ledger support' } } };
+  const ledgerPath = { id: hash({ from: coverageEntry.id, to: ledgerEntry.id }), from: coverageEntry, to: ledgerEntry, sources: ['cmdb'] };
+  const ledgerOutcome = { assertion: 'order-recorded', source: 'coverage-ledger', provenance: 'application' };
   const seededAt = Date.now();
   const startedAt = seededAt - 120_000;
   const freshnessPolicy = hash('observer freshness policy');
@@ -4338,13 +4342,14 @@ try {
     const workflows = new TrustOperations(coverageDb, new Map([[selected.targetId, { ...scope, privateKey: coordinator.privateKey }]]));
     const existing = workflows.snapshot(selected.targetId);
     workflows.discover(selected.targetId, { ...existing, workflows: [...existing.workflows,
-      { id: coverageWorkflow, name: 'Checkout observer freshness', entry: coverageEntry, edges: [expiryCheckoutPath] }],
-      services: [...existing.services, coverageEntry] }, startedAt);
+      { id: coverageWorkflow, name: 'Checkout observer freshness', entry: coverageEntry, edges: [expiryCheckoutPath, ledgerPath] }],
+      services: [...existing.services, coverageEntry, ledgerEntry] }, startedAt);
     const currentSnapshot = workflows.snapshot(selected.targetId);
     const enrollment = workflows.confirm(selected.targetId, coverageWorkflow, 'operator-console', {
-      snapshot: hash(currentSnapshot), requiredPaths: [expiryCheckoutPath.id], successCriterion: 'Observe checkout',
+      snapshot: hash(currentSnapshot), requiredPaths: [expiryCheckoutPath.id, ledgerPath.id], successCriterion: 'Observe checkout',
       maxAgeSeconds: 60, vantages: { [expiryCheckoutPath.id]: [{ id: 'expired-observer', signer: evidenceKeyId(observer.publicKey) },
         { id: 'current-observer', signer: evidenceKeyId(partnerObserver.publicKey) }] },
+      outcomes: { [ledgerPath.id]: { ...ledgerOutcome, signer: evidenceKeyId(outcomeObserver.publicKey) } },
     }, startedAt);
     workflows.monitor(selected.targetId, coverageWorkflow, 'operator-console', { version: enrollment.version, policy: freshnessPolicy }, startedAt);
     const { payload: firstProbe } = openSignedEnvelope(workflowCheck, 'workflow-check', scope.trust.evidenceKeys);
@@ -4353,6 +4358,18 @@ try {
         policy: freshnessPolicy, vantage, observedAt: new Date(time).toISOString() }, key.privateKey);
       workflows.observe(selected.targetId, coverageWorkflow, probe, time);
     }
+    const ledgerBinding = { targetSha256: selected.targetSha256, workflow: coverageWorkflow, path: ledgerPath.id,
+      version: enrollment.version, policy: freshnessPolicy, lane: 'live' };
+    const ledgerProbe = (operationSha256, time) => workflows.observe(selected.targetId, coverageWorkflow, seal({
+      ...firstProbe, ...ledgerBinding, operationSha256, observedAt: new Date(time).toISOString(),
+    }, observer.privateKey), time);
+    const earlierOrder = hash('earlier acknowledged order');
+    const earlierTime = seededAt - 61_000;
+    ledgerProbe(earlierOrder, earlierTime);
+    workflows.observeOutcome(selected.targetId, coverageWorkflow, signWorkflowOutcome({ ...ledgerBinding, ...ledgerOutcome,
+      operationSha256: earlierOrder, eventSha256: hash('earlier application result'), observedAt: new Date(earlierTime).toISOString(),
+      result: 'passed' }, outcomeObserver.privateKey), earlierTime);
+    ledgerProbe(hash('new unacknowledged order'), seededAt);
   } finally {
     coverageDb.close();
   }
@@ -4374,6 +4391,12 @@ try {
   assert.equal(expired.supportGroup.id, 'coverage-support');
   assert.equal(offlineCoverage.staleEvidencePairs, 1);
   assert.equal(await expiredObserver.locator('time').getAttribute('datetime'), expired.staleAt);
+  const overdue = freshnessCard.getByText(/^Application coverage overdue/);
+  const ledger = offlineCoverage.pairs.find(pair => pair.path === ledgerPath.id);
+  assert.equal(offlineCoverage.applicationCoverageBasisVerified, true);
+  assert.equal(ledger.status, 'unverified');
+  assert.deepEqual(ledger.receipts.map(receipt => receipt.freshness), ['current', 'missing']);
+  assert.equal(await overdue.locator('time').getAttribute('datetime'), ledger.receipts[1].coverageDeadline);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     assert.ok(await freshnessCard.evaluate(element => element.scrollWidth <= element.clientWidth));

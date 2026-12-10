@@ -94,32 +94,39 @@ export class TrustOutcomes {
     assert.equal(inserted.changes, 1, 'This operation already has a terminal application outcome');
   }
 
-  assess(check, rule, keys, now, since, maxAgeSeconds) {
+  assess(check, rule, keys, now, since, maxAgeSeconds, { includeCoverageBasis = false } = {}) {
     const at = date(now);
     const expires = timestamp => Number.isFinite(Date.parse(timestamp)) ? date(Date.parse(timestamp) + maxAgeSeconds * 1000) : null;
     const empty = { source: rule.source, assertion: rule.assertion, provenance: rule.provenance, status: 'missing',
       observedAt: null, receivedAt: null, expiresAt: null, coverageExpiresAt: expires(since), evidence: null };
-    if (!check?.operationSha256) return empty;
+    if (!check?.operationSha256) return includeCoverageBasis ? { ...empty, coverageBasis: null } : empty;
     const binding = operationBinding(check);
     const saved = this.db.prepare('SELECT document,received_at FROM trust_outcomes WHERE scope=? AND workflow=? AND version=? AND path=?' +
       " AND stream=? AND operation=? AND observed_at BETWEEN ? AND ? AND received_at<=? ORDER BY result='unverified',observed_at DESC,event LIMIT 1")
       .get(...binding, since, at, at);
-    const coverageExpiry = () => {
-      const last = this.db.prepare('SELECT o.observed_at FROM trust_outcomes o JOIN trust_operation_checks c' +
-        ' USING(scope,workflow,version,path,stream,operation) WHERE o.scope=? AND o.workflow=? AND o.version=? AND o.path=? AND o.stream=?' +
+    const previousCoverage = () => {
+      const basisColumns = includeCoverageBasis ? ',o.received_at AS outcomeReceivedAt,o.document AS outcome,' +
+        ' p.received_at AS probeReceivedAt,p.document AS probe' : '';
+      const last = this.db.prepare('SELECT o.observed_at' + basisColumns + ' FROM trust_outcomes o JOIN trust_operation_checks c' +
+        ' USING(scope,workflow,version,path,stream,operation) JOIN trust_checks p ON p.scope=c.scope AND p.workflow=c.workflow' +
+        ' AND p.version=c.version AND p.path=c.path AND p.policy=c.stream AND p.observed_at=c.observed_at' +
+        ' WHERE o.scope=? AND o.workflow=? AND o.version=? AND o.path=? AND o.stream=?' +
         " AND o.result<>'unverified' AND o.observed_at BETWEEN ? AND ? AND o.received_at<=?" +
-        ' AND c.observed_at BETWEEN ? AND ? ORDER BY o.observed_at DESC LIMIT 1')
-      .get(...binding.slice(0, -1), since, at, at, since, at);
-      return expires(last?.observed_at ?? since);
+        ' AND c.observed_at BETWEEN ? AND ? AND (p.received_at IS NULL OR p.received_at<=?)' +
+        ' ORDER BY o.observed_at DESC,o.event LIMIT 1')
+      .get(...binding.slice(0, -1), since, at, at, since, at, at);
+      return { coverageExpiresAt: expires(last?.observed_at ?? since),
+        ...(includeCoverageBasis && { coverageBasis: last ? { probe: JSON.parse(last.probe), probeReceivedAt: last.probeReceivedAt,
+          outcome: JSON.parse(last.outcome), outcomeReceivedAt: last.outcomeReceivedAt } : null }) };
     };
-    if (!saved) return { ...empty, coverageExpiresAt: coverageExpiry() };
+    if (!saved) return { ...empty, ...previousCoverage() };
     const evidence = JSON.parse(saved.document);
     const { payload, signer } = openSignedEnvelope(evidence, 'workflow-outcome', keys);
     matchOutcomeRule(payload, signer, rule);
     const expiresAt = expires(payload.observedAt);
     return { ...empty, status: Date.parse(expiresAt) <= now ? 'stale' : payload.result,
       observedAt: payload.observedAt, receivedAt: saved.received_at, expiresAt,
-      coverageExpiresAt: payload.result === 'unverified' ? coverageExpiry() : expiresAt, evidence };
+      ...(payload.result === 'unverified' ? previousCoverage() : { coverageExpiresAt: expiresAt }), evidence };
   }
 }
 
