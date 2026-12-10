@@ -25,6 +25,8 @@ export const workflowProbeReceiptProfile = 'workflow-probe-receipt';
 export const workflowProbeReceiptProperty = 'trustspan:' + workflowProbeReceiptProfile;
 export const delegatedIdentityProfile = 'delegated-identity';
 export const delegatedIdentityProperty = 'trustspan:' + delegatedIdentityProfile;
+export const webhookSignatureProfile = 'webhook-signature';
+export const webhookSignatureProperty = 'trustspan:' + webhookSignatureProfile;
 export const artifactRuntimeProfile = 'runtime-artifact-signing';
 export const artifactRuntimeProperty = 'trustspan:' + artifactRuntimeProfile;
 export const isRuntimeArtifactRef = reference => /^urn:trustspan:runtime-artifact(?:-signer)?:/.test(reference);
@@ -62,7 +64,7 @@ function scopedAssetRefs(services, components, dependencies) {
 
 function algorithmAsset(scope, purpose, value, detail) {
   if (!value) return null;
-  const kind = purpose === 'token-signature' ? purpose : 'algorithm';
+  const kind = ['token-signature', webhookSignatureProfile].includes(purpose) ? purpose : 'algorithm';
   return asset(value, cbomReference(scope, kind, { purpose, value, detail }),
     { assetType: 'algorithm', ...(purpose === 'certificate-signature' && { oid: value }) },
     [property('use', purpose), ...Object.entries(detail).filter(([, content]) => content != null).map(([name, content]) => property(name, content))]);
@@ -176,6 +178,22 @@ export function cbomVerifierComponents(scope, verifiers, currentProbe, tokenSign
     return { purpose, status, profile, credentialRef: reference, observedAt, runtimeUse, ...signature };
   });
   return { properties, assets, uses, algorithmUses, decisions };
+}
+
+export function cbomWebhookSignature(scope, rule, check, at, maxAgeSeconds) {
+  if (rule?.profile !== 'signed-webhook') return null;
+  const cutoff = new Date(at).toISOString();
+  const record = check.decisions?.find(item => item.purpose === 'operation');
+  const event = record?.decision;
+  const current = check.evidence && check.probeReceivedAt && check.probeReceivedAt <= cutoff && check.expiresAt > cutoff &&
+    record?.evidence && record.receivedAt && record.receivedAt <= cutoff && record.expiresAt > cutoff &&
+    event?.operationSha256 === check.operationSha256 && evaluateDecision(rule, event, at, maxAgeSeconds) === 'accepted';
+  const component = current && algorithmAsset(scope, webhookSignatureProfile, event.webhookSignatureAlgorithm, {});
+  if (!component) return { coverage: { source: rule.source, status: 'unknown' }, component: null };
+  return { coverage: { source: rule.source, status: 'observed', algorithm: event.webhookSignatureAlgorithm,
+    algorithmRef: component['bom-ref'], operationSha256: event.operationSha256,
+    probeReceiptSha256: hash(check.evidence), probeReceivedAt: check.probeReceivedAt,
+    verifierReceiptSha256: hash(record.evidence), verifierReceivedAt: record.receivedAt }, component };
 }
 
 export function cbomArtifactRuntime(scope, rule, check, at, maxAgeSeconds) {
@@ -337,6 +355,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       } : null;
       const decisionRule = workflow.decisions?.[check.path.id];
       const artifactRuntime = cbomArtifactRuntime(scope, decisionRule, check, now, workflow.maxAgeSeconds);
+      const webhookSignature = cbomWebhookSignature(scope, decisionRule, check, now, workflow.maxAgeSeconds);
       const federated = decisionRule?.profile === 'federated-session';
       const delegatedIdentity = cbomDelegatedIdentity(scope, decisionRule, check.decisions?.find(record => record.purpose === 'operation'),
         fresh && check.evidence && check.trust === 'accepted');
@@ -351,6 +370,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         status: check.status, observedAt: check.observedAt, probeReceipt, transport, verifiers, ...(ssh && { ssh }),
         ...(delegatedIdentity && { delegatedIdentity }),
         ...(artifactRuntime && { artifactRuntime: artifactRuntime.coverage }),
+        ...(webhookSignature && { webhookSignature: webhookSignature.coverage }),
         ...(peerEvidence.length && { peerEvidence: peerEvidence.map(({ batches, ...source }) => source) }),
         ...(bundles.length && { bundles }),
         ...(check.vantage && { vantage: check.vantage }) };
@@ -437,6 +457,14 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
         addUses(pathRef, [reference, ...(managedVersions.get(credential) ?? [])]);
       }
       if (verifierProjection.algorithmUses.length) addUses(pathRef, verifierProjection.algorithmUses);
+      if (webhookSignature) {
+        const { component, coverage } = webhookSignature;
+        app.properties.push(property(webhookSignatureProfile, JSON.stringify(coverage)));
+        if (component) {
+          components.set(coverage.algorithmRef, component);
+          addUses(pathRef, [coverage.algorithmRef]);
+        }
+      }
       if (artifactRuntime) {
         app.properties.push(property(artifactRuntimeProfile, JSON.stringify(artifactRuntime.coverage)));
         for (const component of artifactRuntime.assets) components.set(component['bom-ref'], component);
@@ -527,6 +555,7 @@ export function inventoryCbom(trust, topology, target, now = Date.now(), artifac
       ...(tokenSignatures ? [property('profile', 'token-signature')] : []),
       ...(rows.some(row => row.delegatedIdentity) ? [property('profile', delegatedIdentityProfile)] : []),
       ...(rows.some(row => row.artifactRuntime) ? [property('profile', artifactRuntimeProfile)] : []),
+      ...(rows.some(row => row.webhookSignature) ? [property('profile', webhookSignatureProfile)] : []),
       ...(coverage.sshRequired ? [property('profile', 'ssh-access'), property('ssh-required-paths', coverage.sshRequired),
         property('ssh-host-verified', coverage.sshHostVerified), property('ssh-user-verified', coverage.sshUserVerified)] : []),
       property('runtime-covered-paths', covered), property('required-paths', rows.length),

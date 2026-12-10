@@ -7,11 +7,12 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import { verifyRiskNotification } from '../../src/trust-risk-evidence.mjs';
+import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 
 const [file, revision, ...flags] = process.argv.slice(2);
 assert.ok(file && revision && flags.every(flag => ['--require-owned-staging', '--require-webhook-signer-lookup',
-  '--require-webhook-advisory', '--require-webhook-algorithm-lookup'].includes(flag)),
-  'Usage: node test/control/verify-webhook-runtime.mjs evidence.json source-commit [--require-owned-staging] [--require-webhook-signer-lookup] [--require-webhook-advisory] [--require-webhook-algorithm-lookup]');
+  '--require-webhook-advisory', '--require-webhook-algorithm-lookup', '--require-webhook-signature-cbom'].includes(flag)),
+  'Usage: node test/control/verify-webhook-runtime.mjs evidence.json source-commit [--require-owned-staging] [--require-webhook-signer-lookup] [--require-webhook-advisory] [--require-webhook-algorithm-lookup] [--require-webhook-signature-cbom]');
 assert.match(revision, /^[a-f0-9]{40}$/);
 const { verification, evidence, checkpoints, session } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -240,6 +241,39 @@ function verifyAlgorithmLookups(lookups) {
   return true;
 }
 
+function verifyWebhookCbom(packets) {
+  requireShape(packets, ['unobserved', 'denied', 'pending', 'recovered', ...(!ownedStaging ? ['expired'] : [])]);
+  const cases = [
+    ['unobserved', 'unknown', 'missing'],
+    ['denied', 'unknown', 'failed'],
+    ['pending', 'observed', 'missing'],
+    ['recovered', 'observed', 'passed'],
+    ...(!ownedStaging ? [['expired', 'unknown', 'stale']] : []),
+  ];
+  for (const [label, status, outcome] of cases) {
+    const packet = packets[label];
+    const review = verifyWorkflowCbomEvidence(packet, scope);
+    const health = snapshot(packet.health);
+    const [check] = health.paths;
+    assert.ok(review.workflowHealthBound && review.workflowScoped);
+    assert.deepEqual([review.workflow, review.workflowRevision, review.policy, review.at], [workflow, version, policy, health.at]);
+    const [{ path: actualPath, observer, supportGroup, webhookSignature }] = review.pairs;
+    assert.deepEqual([actualPath, observer, supportGroup], [path, null, baseline.paths[0].owner.id]);
+    assert.equal(check.outcome.status, outcome);
+    const expected = { source: baseline.requiredDecisions[path].source, status };
+    if (status === 'observed') {
+      const [decision] = check.decisions;
+      assert.equal(check.operationSha256, closed.operationSha256);
+      assert.match(webhookSignature.algorithmRef, /^urn:trustspan:webhook-signature:[a-f0-9]{64}$/);
+      Object.assign(expected, { algorithm: 'Ed25519', algorithmRef: webhookSignature.algorithmRef,
+        operationSha256: check.operationSha256, probeReceiptSha256: hash(check.evidence), probeReceivedAt: check.probeReceivedAt,
+        verifierReceiptSha256: hash(decision.evidence), verifierReceivedAt: decision.receivedAt });
+    }
+    assert.deepEqual(webhookSignature, expected);
+  }
+  return true;
+}
+
 function verifyAdvisoryDispatch(proof) {
   assert.ok(ownedStaging, 'Webhook advisory receiver proof requires an owned-staging session');
   requireShape(proof, ['document', 'receiverReceipt', 'receiverPublicKey']);
@@ -288,6 +322,8 @@ function verifyAdvisoryDispatch(proof) {
   return true;
 }
 
+if (flags.includes('--require-webhook-signature-cbom')) assert.ok(fixture.cbomCheckpoints, 'Missing signed webhook signature CBOM checkpoints');
+const webhookSignatureCbomVerified = fixture.cbomCheckpoints && verifyWebhookCbom(fixture.cbomCheckpoints);
 if (flags.includes('--require-webhook-algorithm-lookup')) assert.ok(fixture.algorithmLookups, 'Missing signed webhook algorithm impact reports');
 const webhookAlgorithmLookupVerified = fixture.algorithmLookups && verifyAlgorithmLookups(fixture.algorithmLookups);
 if (flags.includes('--require-webhook-advisory')) assert.ok(fixture.advisoryDispatch, 'Missing signed webhook advisory dispatch and acceptance');
@@ -297,4 +333,4 @@ const webhookSignerLookupVerified = fixture.signerLookups && verifySignerLookups
 console.log(JSON.stringify({ evidenceClass: ownedStaging ? 'owned-staging' : 'fixture', sourceRevision: revision, workflow, webhookRuntimeVerified: true,
   duplicateDenialVerified: true, expiredRetirementWasUnknown: true, retiredPublisherDenialVerified: true, pendingOutcomeVerified: true, recoveryVerified: true,
   ...(webhookSignerLookupVerified && { webhookSignerLookupVerified }), ...(webhookAdvisoryDispatchVerified && { webhookAdvisoryDispatchVerified }),
-  ...(webhookAlgorithmLookupVerified && { webhookAlgorithmLookupVerified }) }));
+  ...(webhookAlgorithmLookupVerified && { webhookAlgorithmLookupVerified }), ...(webhookSignatureCbomVerified && { webhookSignatureCbomVerified }) }));
