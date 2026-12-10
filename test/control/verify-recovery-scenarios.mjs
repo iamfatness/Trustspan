@@ -598,7 +598,8 @@ function verifyArtifactRuntime(packet, scope, replacement, rollback) {
 
 function verifyArtifactSignerLookups(report, scope, blocked, rollback, replacement) {
   const { manifest, artifactSignerLookups: lookups } = report;
-  requireShape(lookups, ['mismatch', 'rollback', 'current', 'replaced', 'expired', 'scoped']);
+  const hasRuntime = Object.hasOwn(lookups, 'runtime');
+  requireShape(lookups, ['mismatch', 'rollback', 'current', 'replaced', 'expired', 'scoped', ...(hasRuntime ? ['runtime'] : [])]);
   const currentSigner = replacement.artifact.candidate.signer;
   const previousSigner = rollback.artifact.recovery.signer;
   const expiredAt = Date.parse(replacement.deployedArtifact.observedAt) + scope.trust.maxObservationAgeSeconds * 1000;
@@ -616,17 +617,21 @@ function verifyArtifactSignerLookups(report, scope, blocked, rollback, replaceme
     assert.deepEqual(payload.input, { scope: 'target', direction: 'consumers', action: 'revoke', artifactSignerSha256: signer });
     assert.equal(result.coverageProtocol, 'installed-artifact-signer');
     assert.equal(result.subject.ref, signer);
-    assert.deepEqual([result.scanned, result.matched, result.truncated], [name === 'scoped' ? 2 : 1, confidence ? 1 : 0, false]);
+    const scoped = name === 'scoped';
+    const matches = scoped && hasRuntime ? 2 : confidence ? 1 : 0;
+    assert.deepEqual([result.scanned, result.matched, result.truncated], [scoped ? 2 : 1, matches, false]);
     const graphs = [...payload.records, ...payload.coverageRecords].map(item => item.graph);
     const checkout = graphs.find(graph => graph.workflow === manifest.workflow);
     assert.equal(checkout.version, manifest.version);
-    assert.deepEqual(result.workflowDependencies.map(item => [item.workflow, item.owner.id, item.confidence]),
-      confidence ? [[manifest.workflow, checkout.owner.id, name === 'rollback' ? 'potential' : confidence]] : []);
-    const [gapWorkflow = {}] = result.coverageWorkflows;
-    const gaps = result.coverageWorkflows.flatMap(item => item.gaps);
+    assert.deepEqual(result.workflowDependencies.filter(item => item.workflow === manifest.workflow)
+      .map(item => [item.workflow, item.owner.id, item.confidence]),
+    confidence ? [[manifest.workflow, checkout.owner.id, name === 'rollback' ? 'potential' : confidence]] : []);
+    const installation = result.coverageWorkflows.flatMap(item => item.gaps.filter(gap => gap.source !== 'Artifact runtime verifier')
+      .map(gap => ({ workflow: item.workflow, gap })));
+    const gaps = installation.map(item => item.gap);
     assert.deepEqual(gaps.map(gap => gap.reason), reason ? [reason] : []);
     if (reason && name !== 'scoped') {
-      assert.equal(gapWorkflow.workflow, manifest.workflow);
+      assert.equal(installation[0].workflow, manifest.workflow);
       assert.equal(gaps[0].path, manifest.path);
       assert.equal(gaps[0].owner.id, checkout.owner.id);
     }
@@ -640,7 +645,7 @@ function verifyArtifactSignerLookups(report, scope, blocked, rollback, replaceme
       assert.deepEqual(evidence.deployedArtifact, release.deployedArtifact);
     }
     if (confidence) {
-      const match = payload.records[0].result.matches.find(item =>
+      const match = payload.records.find(item => item.graph.workflow === checkout.workflow).result.matches.find(item =>
         item.node.kind === 'artifact' && item.node.ref === release.deployedArtifact.sha256);
       assert.equal(match?.confidence, confidence);
       assert.ok(checkout.edges.find(edge => edge.id === match.route[0]).sources.some(source =>
@@ -651,7 +656,7 @@ function verifyArtifactSignerLookups(report, scope, blocked, rollback, replaceme
       const otherHealth = signed(other.documents[other.artifactSignerLookup.healthSha256], 'workflow-health', scope);
       const [path] = otherHealth.paths;
       const [check] = pathChecks(path);
-      assert.equal(gapWorkflow.workflow, other.workflow);
+      assert.equal(installation[0].workflow, other.workflow);
       assert.equal(gaps[0].path, path.path.id);
       assert.equal(gaps[0].owner.id, path.owner.id);
       assert.equal(check.decisions.find(item => item.purpose === 'operation').decision.credentialSha256, currentSigner);
@@ -661,9 +666,54 @@ function verifyArtifactSignerLookups(report, scope, blocked, rollback, replaceme
   }
 }
 
+function verifyArtifactRuntimeSignerLookups(report, scope, rollback, replacement) {
+  const { artifactSignerLookups: lookups, artifactRuntime } = report;
+  requireShape(lookups.runtime, ['rejected', 'pending']);
+  const incident = signed(artifactRuntime.incident, 'trust-incident', scope);
+  const closed = incident.checks.at(-1).paths[0];
+  const telemetry = verifyTrustExport(artifactRuntime.recovered, 'trust-runtime-report', scope);
+  const signer = replacement.artifact.candidate.signer;
+  for (const [document, operation, decision, outcome, bytes] of [
+    [lookups.runtime.rejected, 'settlement-mismatch', 'denied', 'failed', rollback.deployedArtifact.sha256],
+    [lookups.runtime.pending, 'settlement-recovered', 'accepted', 'missing', replacement.deployedArtifact.sha256],
+    [lookups.scoped, 'settlement-recovered', 'accepted', 'passed', replacement.deployedArtifact.sha256],
+  ]) {
+    const result = verifyTrustExport(document, 'trust-target-graph-impact', scope);
+    const payload = signed(document, 'trust-target-graph-impact', scope);
+    assert.deepEqual(payload.input, { scope: 'target', direction: 'consumers', action: 'revoke', artifactSignerSha256: signer });
+    assert.deepEqual([result.scanned, result.matched, result.truncated], [2, decision === 'accepted' ? 2 : 1, false]);
+    const workflow = incident.workflow;
+    const [{ graph }] = [...payload.records, ...payload.coverageRecords].filter(item => item.graph.workflow === workflow);
+    const health = signed(graph.documents[graph.artifactSignerLookup.healthSha256], 'workflow-health', scope);
+    const [path] = health.paths;
+    const [check] = pathChecks(path);
+    const [row] = result.artifactRuntimeSigners.find(item => item.workflow === workflow).bindings;
+    assert.deepEqual([row.path, row.vantage, row.owner.id, row.accepted, row.artifactSha256],
+      [path.path.id, check.vantage ?? null, path.owner.id, decision === 'accepted' ? 'matched' : 'unknown', bytes]);
+    const link = telemetry.operationLinks.find(item => item.operationSha256 === hash(operation));
+    const receipt = check.decisions.find(item => item.purpose === 'operation');
+    assert.equal(link.verifierReceiptSha256, hash(receipt.evidence));
+    assert.deepEqual(row.attempt, { status: decision, reason: decision === 'accepted' ? 'authorized' : 'policy-denied',
+      operationSha256: hash(operation), evidenceSha256: link.verifierReceiptSha256, receivedAt: receipt.receivedAt });
+    assert.equal(row.applicationOutcome.status, outcome);
+    assert.equal(row.applicationOutcome.evidenceSha256, outcome === 'missing' ? null : link.outcomeReceiptSha256);
+    if (outcome === 'passed') {
+      assert.deepEqual(check.outcome.evidence, closed.outcome.evidence);
+      assert.equal(check.operationSha256, closed.operationSha256);
+    }
+    const scopeGaps = result.coverageWorkflows.find(item => item.workflow === workflow).gaps;
+    assert.deepEqual(scopeGaps.map(item => item.reason), ['No current signed installed-artifact evidence',
+      ...(decision === 'denied' ? ['No current accepted runtime artifact signing decision'] : [])]);
+    assert.deepEqual(graph.artifactSignerLookup.receipts, []);
+    const mounted = payload.records.find(item => item.graph.workflow === report.manifest.workflow).graph;
+    assert.equal(mounted.artifactSignerLookup.receipts.length, 1);
+    assert.equal(mounted.policy, graph.policy);
+  }
+}
+
 export function verifyArtifactRecovery(report, expectedSource, {
   requireArtifactImpact = false, requireMonitoringPolicyChange = false, requireArtifactIncidentContext = false, requireArtifactRuntime = false,
-  requireArtifactSignerLookup = false,
+  requireArtifactSignerLookup = false, requireArtifactRuntimeSignerLookup = false,
 } = {}) {
   checkManifest(report, 'artifact-recovery', expectedSource, [1, 2]);
   if (requireArtifactImpact) assert.equal(report.schemaVersion, 2, 'Current package requires signed artifact impact evidence');
@@ -781,6 +831,8 @@ export function verifyArtifactRecovery(report, expectedSource, {
   }
   if (requireArtifactSignerLookup) assert.ok(report.artifactSignerLookups, 'Current package requires signed target-wide artifact signer evidence');
   if (report.artifactSignerLookups) verifyArtifactSignerLookups(report, scope, blocked, rollback, replacement);
+  if (requireArtifactRuntimeSignerLookup) assert.ok(report.artifactSignerLookups?.runtime, 'Current package requires signed runtime artifact signer evidence');
+  if (report.artifactSignerLookups?.runtime) verifyArtifactRuntimeSignerLookups(report, scope, rollback, replacement);
   if (requireArtifactRuntime) assert.ok(report.artifactRuntime, 'Current package requires signed artifact runtime evidence');
   if (report.artifactRuntime) {
     assert.equal(report.evidenceClass, 'fixture');
@@ -789,6 +841,7 @@ export function verifyArtifactRecovery(report, expectedSource, {
   return { scenario: report.scenario, retiredSignerDenied: true, rollbackVerified: true, replacementVerified: true,
     ...(report.artifactRuntime && { artifactRuntimeVerified: true }),
     ...(report.artifactSignerLookups && { artifactSignerLookupVerified: true }),
+    ...(report.artifactSignerLookups?.runtime && { artifactRuntimeSignerLookupVerified: true }),
     ...(report.monitoringPolicyChange && { monitoringPolicyChangeVerified: true }),
     ...(report.schemaVersion === 2 && { signingKeyImpactVerified: true }),
     ...(report.inventory && { artifactInventoryVerified: true }),
@@ -938,8 +991,8 @@ export function verifyShortCertificateRenewal(report, expectedSource, { requireR
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   const [directory, source, ...flags] = process.argv.slice(2);
-  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-renewal-routing', '--require-artifact-impact', '--require-artifact-incident-context', '--require-artifact-runtime', '--require-artifact-signer-lookup', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls', '--require-latest-transition-rollout', '--require-recorded-dispatch-holds', '--require-rollout-probe-receipts', '--require-renewal-probe-receipts', '--require-consumer-receipt-chronology', '--require-retirement-receipt-timing', '--require-recorded-completion-holds', '--require-rollout-first-use'].includes(flag)),
-    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-renewal-routing] [--require-artifact-impact] [--require-artifact-incident-context] [--require-artifact-runtime] [--require-artifact-signer-lookup] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls] [--require-latest-transition-rollout] [--require-recorded-dispatch-holds] [--require-rollout-probe-receipts] [--require-renewal-probe-receipts] [--require-consumer-receipt-chronology] [--require-retirement-receipt-timing] [--require-recorded-completion-holds] [--require-rollout-first-use]');
+  assert.ok(directory && flags.every(flag => ['--require-signed-cbom', '--require-short-renewal', '--require-renewal-routing', '--require-artifact-impact', '--require-artifact-incident-context', '--require-artifact-runtime', '--require-artifact-signer-lookup', '--require-artifact-runtime-signer-lookup', '--require-scoped-waves', '--require-dispatch-evidence', '--require-queued-withdrawal', '--require-emergency-dispatch', '--require-monitoring-policy-change', '--require-ca-retirement-controls', '--require-latest-transition-rollout', '--require-recorded-dispatch-holds', '--require-rollout-probe-receipts', '--require-renewal-probe-receipts', '--require-consumer-receipt-chronology', '--require-retirement-receipt-timing', '--require-recorded-completion-holds', '--require-rollout-first-use'].includes(flag)),
+    'Usage: node test/control/verify-recovery-scenarios.mjs evidence-directory [source-commit] [--require-signed-cbom] [--require-short-renewal] [--require-renewal-routing] [--require-artifact-impact] [--require-artifact-incident-context] [--require-artifact-runtime] [--require-artifact-signer-lookup] [--require-artifact-runtime-signer-lookup] [--require-scoped-waves] [--require-dispatch-evidence] [--require-queued-withdrawal] [--require-emergency-dispatch] [--require-monitoring-policy-change] [--require-ca-retirement-controls] [--require-latest-transition-rollout] [--require-recorded-dispatch-holds] [--require-rollout-probe-receipts] [--require-renewal-probe-receipts] [--require-consumer-receipt-chronology] [--require-retirement-receipt-timing] [--require-recorded-completion-holds] [--require-rollout-first-use]');
   const read = name => JSON.parse(readFileSync(join(directory, name), 'utf8'));
   const requireSignedCbom = flags.includes('--require-signed-cbom');
   console.log(JSON.stringify(verifyEmergencyRotation(read('emergency-rotation.json'), source, { requireSignedCbom,
@@ -956,7 +1009,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   console.log(JSON.stringify(verifyArtifactRecovery(read('artifact-recovery.json'), source,
     { requireArtifactImpact: flags.includes('--require-artifact-impact'), requireMonitoringPolicyChange: flags.includes('--require-monitoring-policy-change'),
       requireArtifactIncidentContext: flags.includes('--require-artifact-incident-context'), requireArtifactRuntime: flags.includes('--require-artifact-runtime'),
-      requireArtifactSignerLookup: flags.includes('--require-artifact-signer-lookup') })));
+      requireArtifactSignerLookup: flags.includes('--require-artifact-signer-lookup'),
+      requireArtifactRuntimeSignerLookup: flags.includes('--require-artifact-runtime-signer-lookup') })));
   const renewal = 'short-certificate-renewal.json';
   const requireRouting = flags.includes('--require-renewal-routing');
   const requireProbeReceipts = flags.includes('--require-renewal-probe-receipts');

@@ -2162,7 +2162,7 @@ try {
   await storeSearch.getByRole('heading', { name: 'Unknown trust-store coverage', exact: true }).waitFor();
   await storeLookup.press('Enter');
   console.log('Chrome verified direct trust-store digest lookup, Unknown runtime coverage, and the signed target report.');
-  const artifactLookup = page.getByText('Find an installed artifact signer', { exact: true });
+  const artifactLookup = page.getByText('Find an artifact signing key', { exact: true });
   await artifactLookup.press('Enter');
   const artifactSearch = artifactLookup.locator('..');
   const artifactSigner = evidenceKeyId(publisher.publicKey);

@@ -459,10 +459,10 @@ The [support matrix](trust-observability-support.md) records the remaining custo
 
 ## Verify installed artifact signer impact
 
-The `staging-artifact-signer.json` packet uses an **owned staging** Helm install. The installed coordinator reconciles a scoped Argo CD Application through two Git revisions. A separate observer reads the mounted bytes and signs them for the exact release, Git revision, and operation. The checkout serves those bytes over a verified HTTPS path and records the test order. Offline replay checks that an applied revision shows Unknown signing coverage until the mounted-byte observation arrives, that the order remains pending until the ledger acknowledgment arrives, and that the superseded signer returns zero matches.
+The `staging-artifact-signer.json` packet uses an **owned staging** Helm install. The installed coordinator reconciles a scoped Argo CD Application through two Git revisions. A separate observer reads the mounted bytes and signs them for the exact release, Git revision, and operation. The runtime verifier checks the bytes read from the deployment mount and signs its decision for the same checkout operation. The checkout serves those bytes over a verified HTTPS path and records the test order. The signer search shows installed coverage while runtime use still has Unknown coverage before the first operation. Offline replay checks that an applied revision shows Unknown signing coverage until the mounted-byte observation arrives, that the order remains pending until the ledger acknowledgment arrives, and that the superseded signer returns zero matches.
 
 ```sh
-node test/control/staging-artifact-signer.mjs verify staging-artifact-signer.json "$(cat SOURCE_COMMIT)"
+node test/control/staging-artifact-signer.mjs verify staging-artifact-signer.json "$(cat SOURCE_COMMIT)" --require-runtime-signer-lookup
 ```
 
 [Artifact signer search](artifact-admission.md#trace-affected-workflows-before-retiring-a-signing-key) · [Must-have impact evidence](must-have-features.md#p0--first-partner-order-pilot)
@@ -488,7 +488,7 @@ A separate settlement operation reaches the HTTPS gateway with an approved publi
 The current artifact drill also checks reverse impact from the rollback and replacement signing keys and the replacement signature algorithm. It verifies the installed digest against the signed deployment, links the consuming service to its owner, and confirms that expiry changes the dependency to Unknown. [Directed trust graph](trust-operations.md#trace-directed-trust-across-service-boundaries)
 
 ```sh
-node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom --require-artifact-impact --require-artifact-incident-context --require-artifact-runtime --require-artifact-signer-lookup --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-ca-retirement-controls --require-rollout-probe-receipts
+node test/control/verify-recovery-scenarios.mjs /path/to/extracted-evidence "$(cat /path/to/SOURCE_COMMIT)" --require-signed-cbom --require-artifact-impact --require-artifact-incident-context --require-artifact-runtime --require-artifact-signer-lookup --require-artifact-runtime-signer-lookup --require-scoped-waves --require-dispatch-evidence --require-queued-withdrawal --require-emergency-dispatch --require-ca-retirement-controls --require-rollout-probe-receipts
 ```
 
 ### Verify a workflow rollout against real Argo CD
