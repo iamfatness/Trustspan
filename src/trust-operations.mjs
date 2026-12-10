@@ -27,6 +27,8 @@ import { riskDeliveryHold } from './trust-risk.mjs';
 import { reviewedWorkflowPaths } from './trust-topology.mjs';
 import { renewalNotificationKinds } from './trust-certificate-renewals.mjs';
 import { measureWorkflowCoverage } from './trust-workflow-coverage.mjs';
+import { cacheReceiptTimingAllowed, federatedCacheReportKind, matchFederatedCache, openFederatedCache,
+  TrustFederatedCaches, verifyFederatedCacheReport } from './trust-federated-cache.mjs';
 
 const independentNotices = ['trust-risk-recommendation', 'trust-runtime-compromise-reported', ...renewalNotificationKinds]
   .map(kind => "'" + kind + "'").join(',');
@@ -80,6 +82,7 @@ export class TrustOperations {
     this.releaseStore = releaseStore;
     this.outcomes = new TrustOutcomes(db);
     this.decisions = new TrustDecisions(db);
+    this.federatedCaches = new TrustFederatedCaches(db);
     this.consumers = new TrustConsumers(db);
     this.telemetry = new TrustTelemetry(db);
     this.relationships = new TrustIncidentRelationships(db);
@@ -532,6 +535,32 @@ export class TrustOperations {
       if (workflow.policy === payload.policy && payload.lane === 'live') this.updateIncident(target, workflow, now);
       return payload;
     });
+  }
+
+  observeFederatedCache(target, id, document, now = Date.now()) {
+    const scope = this.scope(target);
+    const { payload, signer } = openFederatedCache(document, scope);
+    const receivedAt = date(now);
+    assert.ok(cacheReceiptTimingAllowed(payload.observedAt, receivedAt), 'Cache observation is outside the receipt window');
+    return this.transaction(() => {
+      const workflow = this.workflow(target, id);
+      assert.ok(workflow.policy && workflow.monitoringSince && payload.observedAt >= workflow.monitoringSince &&
+        receivedAt >= workflow.monitoringSince, 'Cache observation predates the current monitoring session');
+      const path = workflow.paths.find(item => item.id === payload.path);
+      const locations = path ? workflow.vantages?.[path.id]?.map(location => location.id) ?? [null] : [];
+      matchFederatedCache(payload, signer, { targetSha256: scope.selected.targetSha256, workflow: id, version: workflow.version,
+        policy: workflow.policy }, workflow.decisions?.[payload.path], locations);
+      return this.federatedCaches.record(payload, document, receivedAt);
+    });
+  }
+
+  federatedCacheReport(target, id, now = Date.now()) {
+    const scope = this.scope(target);
+    const health = this.healthReport(target, id, now);
+    const { payload: snapshot } = openSignedEnvelope(health, 'workflow-health', [scope.coordinator]);
+    const report = { schemaVersion: 1, kind: federatedCacheReportKind, targetSha256: scope.selected.targetSha256,
+      workflow: id, at: snapshot.at, health, sources: this.federatedCaches.sources(snapshot) };
+    return { ...verifyFederatedCacheReport(report, scope, now), evidence: seal(report, scope.privateKey) };
   }
 
   observeConsumer(target, id, document, now = Date.now()) {
@@ -1154,7 +1183,9 @@ export class TrustOperations {
         this.updateIncident(target, workflow, now);
         this.updateRuntime(target, workflow, now);
       }
-      this.telemetry.prune(this.scope(target).selected.targetSha256, now);
+      const scope = this.scope(target).selected.targetSha256;
+      this.telemetry.prune(scope, now);
+      this.federatedCaches.prune(scope, now);
     });
   }
 

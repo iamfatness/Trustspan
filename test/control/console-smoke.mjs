@@ -16,6 +16,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { digest, evidenceKeyId, measurement, nonce, openSignedEnvelope, seal, target } from '../../src/operator-evidence.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
+import { signFederatedCache } from '../../src/trust-federated-cache.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { dnsChangeApproval } from '../../src/trust-dns-actions.mjs';
 import { dnsPolicy } from '../../src/trust-dns.mjs';
@@ -4010,6 +4011,30 @@ try {
   assert.equal(observedUnavailable.status, 200, await observedUnavailable.text());
   await openView(page, 'Trust health');
   await page.getByText(/^Application outcome received · /u).waitFor();
+  const cacheReceipt = signFederatedCache({ targetSha256: selected.targetSha256, workflow: 'checkout', version: federationSetup.version,
+    path: edges[0].id, policy, lane: 'live', vantage: 'east-client', source: previousVerifier.source, action: previousVerifier.action,
+    issuerSha256: issuerDigest, audienceSha256: audienceDigest, observedAt,
+    credentials: [previousVerifier.retiredCredentialSha256] }, verifierObserver.privateKey);
+  const cacheSubmission = await send('collector', 'federated-cache', cacheReceipt);
+  assert.equal(cacheSubmission.status, 200);
+  const collectorCacheRead = await fetch(workflowAPI + '/federated-cache', { headers: { authorization: 'Bearer ' + roles.collector } });
+  assert.equal(collectorCacheRead.status, 403);
+  const cacheDetails = page.getByText('Federated verifier caches', { exact: true });
+  await cacheDetails.press('Enter');
+  const cachePanel = cacheDetails.locator('..');
+  await cachePanel.getByRole('button', { name: 'Review verifier cache evidence' }).click();
+  await cachePanel.getByText(/1 cached key observed/).waitFor();
+  await cachePanel.getByText(/Retired key in cache · present/).waitFor();
+  await cachePanel.getByText(/Cache evidence Unknown/).waitFor();
+  const pendingCacheDownload = page.waitForEvent('download');
+  await cachePanel.getByRole('button', { name: 'Download signed verifier cache report' }).click();
+  const cacheReport = verifyTrustExport(JSON.parse(readFileSync(await (await pendingCacheDownload).path(), 'utf8')),
+    'trust-federated-cache-report', scope);
+  const cacheRow = cacheReport.sources.find(item => item.observer === 'east-client');
+  assert.equal(cacheRow.evidenceSha256, hash(cacheReceipt));
+  assert.equal(cacheRow.businessOutcome, 'unverified');
+  assert.equal(cacheReport.sources.find(item => item.observer === 'west-client').status, 'unobserved');
+  console.log('Chrome verified scoped cache intake, observer coverage, and signed report download.');
   await page.getByText('Verifier decision · unverified · checkout-verifier', { exact: true }).click();
   await page.getByText(/^Verifier decision received · /u).waitFor({ state: 'visible' });
   const timedHealthDownload = page.waitForEvent('download');

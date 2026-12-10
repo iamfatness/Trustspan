@@ -1285,6 +1285,8 @@ For runtime telemetry, enroll a `federation` source for the same path and observ
 
 For a key-refresh drill, call `await verifier.cacheObservation()` in the resource server before and after the refresh. It reads the verifier's loaded resolver cache without fetching the issuer and signs eligible public-key thumbprints. A custom key resolver can supply a `jwks()` method that returns its current cache. Save each signed cache observation with the signed workflow health export from the same checkpoint. Verify the cache against the checkpoint's enrolled issuer, audience, observer location, and verifier signing key.
 
+To collect cache evidence centrally, send the signed observation as JSON to `POST /api/v1/trust-workflows/{target}/{workflow}/federated-cache` using a target-scoped collector. The coordinator checks the active workflow revision, policy, verifier key, and observer. It retains the first receipt time across retries and keeps recent cache observations for two days. In **Trust health**, open **Federated verifier caches** to review the last observation and coordinator receipt, cached key count, retired-key presence, and separate workflow outcome and verifier decisions. Missing or expired snapshots leave the current cache Unknown. A cached retired key can coexist with a signed rejection of its use. Download the report and replay it offline with `node src/trust-verify.mjs trust-federated-cache-report report.json verification.json`. [Consumer load and use](must-have-features.md#p1--planned-cryptographic-change)
+
 ```sh
 node src/trust-federated-cache.mjs cache.json workflow-health.json verification.json
 ```

@@ -315,11 +315,27 @@ try {
   assert.equal(linked.operationLinks[0].outcomeResult, 'passed');
   gatewayKeySet = createLocalJWKSet({ keys: [retired.jwk] });
   const staleCacheEvidence = await verifier.cacheObservation();
+  const acceptedCache = trust.observeFederatedCache(target, target, staleCacheEvidence, clock);
   await submit(next, 'failed-payment', 403);
   assert.ok(!acceptedOrders.has(hash('failed-payment')));
   assert.ok(health().incident.open);
   await submit(controlKey, 'control-during-refresh', 200, { control: true });
   const stale = snapshot();
+  const cacheReport = () => trust.federatedCacheReport(target, target, clock).evidence;
+  const checkCacheReport = document => verifyTrustExport(document, 'trust-federated-cache-report', scope, new Map(), clock);
+  const staleCacheReport = cacheReport();
+  const staleCoordinatorCache = checkCacheReport(staleCacheReport);
+  const affectedCache = report => report.sources.find(item => item.path === path.id);
+  assert.deepEqual(affectedCache(staleCoordinatorCache).credentials, [retiredCredentialSha256]);
+  assert.equal(affectedCache(staleCoordinatorCache).retiredCredential.cache, 'present');
+  assert.equal(affectedCache(staleCoordinatorCache).businessOutcome, 'failed');
+  assert.equal(staleCoordinatorCache.sources.find(item => item.path === controlPath.id).status, 'unobserved');
+  assert.deepEqual(trust.observeFederatedCache(target, target, staleCacheEvidence, clock + 1), acceptedCache,
+    'Retry keeps the first coordinator receipt time');
+  const mismatchedCacheReport = openSignedEnvelope(staleCacheReport, 'trust-federated-cache-report', [scope.coordinator]).payload;
+  mismatchedCacheReport.sources.find(item => item.path === path.id).receivedAt = new Date(clock + 1).toISOString();
+  assert.throws(() => checkCacheReport(seal(mismatchedCacheReport, coordinator.privateKey)),
+    /Cache receipt falls outside the signed health checkpoint/);
   const staleTelemetry = runtimeReport();
   const staleSource = staleTelemetry.sources.find(row => row.rule.source === telemetrySource);
   const unverifiedAttempt = staleSource.recent.find(item => item.event.operationSha256 === hash('failed-payment'));
@@ -413,12 +429,20 @@ try {
   assert.deepEqual(staleCache.credentials, [retiredCredentialSha256]);
   const badSigner = seal(openSignedEnvelope(staleCacheEvidence, 'workflow-federated-cache', [gateway.publicKey]).payload, probe.privateKey);
   assert.throws(() => verifyFederatedCache(badSigner, stale, scope, clock), /signed by a different verifier/);
+  assert.throws(() => trust.observeFederatedCache(target, target, badSigner, clock), /signed by a different verifier/);
   ++clock;
   gatewayKeySet = currentKeySet;
   const refreshedCacheEvidence = await verifier.cacheObservation();
   await submit(next, 'restored-payment', 200, { withAcknowledgment: false });
   assert.ok(acceptedOrders.has(hash('restored-payment')));
   const awaitingOutcome = snapshot();
+  trust.observeFederatedCache(target, target, refreshedCacheEvidence, clock + 1);
+  assert.deepEqual(affectedCache(checkCacheReport(cacheReport())).credentials, [retiredCredentialSha256],
+    'A cache snapshot received after the cutoff cannot replace current evidence');
+  const pendingCacheReport = trust.federatedCacheReport(target, target, clock + 1).evidence;
+  const pendingCoordinatorCache = checkCacheReport(pendingCacheReport);
+  assert.deepEqual(affectedCache(pendingCoordinatorCache).credentials, [retiredCredentialSha256, successorCredentialSha256].sort());
+  assert.equal(affectedCache(pendingCoordinatorCache).businessOutcome, 'missing');
   const refreshedCache = verifyFederatedCache(refreshedCacheEvidence, awaitingOutcome, scope, clock);
   assert.deepEqual(refreshedCache.credentials, [retiredCredentialSha256, successorCredentialSha256].sort());
   assert.throws(() => verifyFederatedCache(refreshedCacheEvidence, stale, scope, clock), /outside the signed health checkpoint/);
@@ -451,6 +475,9 @@ try {
   const recovered = health().incident;
   assert.equal(recovered.open, false);
   const report = trust.exportIncident(target, target, recovered.id, clock);
+  const recoveredCacheReport = cacheReport();
+  assert.equal(affectedCache(checkCacheReport(recoveredCacheReport)).retirementDecision, 'rejected');
+  assert.equal(affectedCache(checkCacheReport(recoveredCacheReport)).retiredCredential.cache, 'present');
   const recoveredHealth = snapshot();
   const rejectedRetiredCredential = retirementReport();
   const rejectedRetiredReview = verifyTrustExport(rejectedRetiredCredential, 'trust-target-graph-impact', scope, new Map(), clock);
@@ -679,6 +706,7 @@ try {
       staleCache: { at: staleCache.observedAt, credentials: [retiredCredentialSha256] },
       refreshedCache: { at: refreshedCache.observedAt, credentials: [retiredCredentialSha256, successorCredentialSha256] },
       staleCacheEvidence, refreshedCacheEvidence,
+      coordinatorCacheReports: { stale: staleCacheReport, pending: pendingCacheReport, recovered: recoveredCacheReport },
       runtimeTelemetry: { baseline: baselineTelemetry.evidence, stale: staleTelemetry.evidence, source: telemetrySource },
       baseline, stale, awaitingOutcome, awaitingRetirement, recovered: report, staleSignatureImpact, recoveredSignatureImpact,
       targetSignatureImpact: { stale: staleTargetSignature.evidence, resolved: resolvedTargetSignature.evidence,
@@ -710,6 +738,10 @@ try {
   assert.equal(expiredAlternate.reason, 'No current accepted token signature observation');
   const expiredRetirement = verifyTrustExport(retirementReport(), 'trust-target-graph-impact', scope, new Map(), clock);
   assert.equal(expiredRetirement.retirementControls[0].checks[0].status, 'unknown');
+  const expiredCache = trust.federatedCacheReport(target, target, clock);
+  assert.equal(affectedCache(expiredCache).status, 'stale');
+  assert.equal(affectedCache(expiredCache).credentials, null);
+  assert.equal(affectedCache(expiredCache).retiredCredential.cache, 'unknown');
   console.log('Verified a stale federated verifier, scoped CBOM and algorithm impact, a healthy control, and signed order recovery.');
 } finally {
   if (service) await new Promise(resolve => service.close(resolve));

@@ -9,7 +9,7 @@ import { verifyApprovedTransitionCoverage } from '../../src/trust-transition-cov
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const [file, sourceRevision, ...flags] = process.argv.slice(2);
-const supportedFlags = ['--require-cache-evidence', '--require-signature-impact', '--require-signature-cbom', '--require-signature-transition',
+const supportedFlags = ['--require-cache-evidence', '--require-coordinator-cache', '--require-signature-impact', '--require-signature-cbom', '--require-signature-transition',
   '--require-target-signature-coverage', '--require-federated-issuer-impact', '--require-retired-credential-impact',
   '--require-federated-audience-impact', '--require-verifier-transition-outcomes', '--require-gateway-telemetry', '--require-federation-lookup', '--require-algorithm-lookup'];
 assert.ok(file && flags.every(flag => supportedFlags.includes(flag)),
@@ -41,6 +41,31 @@ if (includesCacheEvidence) {
     assert.equal(verified.observedAt, expected.at);
     assert.deepEqual(verified.credentials, [...expected.credentials].sort());
   }
+}
+
+const coordinatorCacheReports = fixture.coordinatorCacheReports;
+if (flags.includes('--require-coordinator-cache')) assert.ok(coordinatorCacheReports, 'Missing signed coordinator verifier cache reports');
+if (coordinatorCacheReports) {
+  const review = name => verifyTrustExport(coordinatorCacheReports[name], 'trust-federated-cache-report', scope);
+  const [before, pending, after] = ['stale', 'pending', 'recovered'].map(name => {
+    const report = review(name);
+    assert.equal(report.workflow, fixture.workflow);
+    assert.equal(report.policy, fixture.policy);
+    assert.equal(report.version, fixture.version);
+    assert.equal(report.sources.find(source => source.path === control).status, 'unobserved');
+    const row = report.sources.find(source => source.path === affected);
+    assert.equal(row.retiredCredential.cache, 'present');
+    assert.equal(row.status, 'observed');
+    return row;
+  });
+  assert.deepEqual(before.credentials, [retiredCredentialSha256]);
+  assert.equal(before.evidenceSha256, hash(fixture.staleCacheEvidence));
+  assert.equal(before.businessOutcome, 'failed');
+  assert.deepEqual(pending.credentials, [retiredCredentialSha256, successorCredentialSha256].sort());
+  assert.equal(pending.evidenceSha256, hash(fixture.refreshedCacheEvidence));
+  assert.equal(pending.businessOutcome, 'missing');
+  assert.equal(after.retirementDecision, 'rejected');
+  assert.equal(after.businessOutcome, 'passed');
 }
 
 function paths(snapshot) {
@@ -502,6 +527,7 @@ console.log(JSON.stringify({ workflow: fixture.workflow, evidenceClass: fixture.
   healthyControlVerified: true, businessRecoveryVerified: true, predecessorRejectionVerified: true,
   ...(gatewayTelemetry && { gatewayTelemetryVerified: true }),
   ...(includesCacheEvidence && { verifierCacheReceiptsVerified: 2 }),
+  ...(coordinatorCacheReports && { coordinatorCacheReportsVerified: 3 }),
   ...(includesSignatureImpact && { tokenSignatureImpactVerified: true }),
   ...(targetSignature && { targetSignatureCoverageVerified: true }),
   ...(issuerImpact && { federatedIssuerImpactVerified: true }),
