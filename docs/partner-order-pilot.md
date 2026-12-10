@@ -163,7 +163,7 @@ When the original files are part of the approved handoff, add `--require-cbom-im
 
 ### Retain approved webhook runtime
 
-When the partner path uses the native signed-webhook receiver, set `webhookRuntimeSource` to the enrolled runtime source ID in the signed pilot plan. The plan requires the order receipt window. Before opening the incident, capture the baseline and verify that the coordinator's signed report lists the approved source on the exact partner path and observer. The pending capture saves a report linking the same approved order and verifier event to the coordinator's receipt, while the application acknowledgment is still missing.
+When the partner path uses the native signed-webhook receiver, set `webhookRuntimeSource` to the enrolled runtime source ID in the signed pilot plan. The plan requires the order receipt window. Before opening the incident, capture the baseline and verify that the coordinator's signed report lists the approved source on the exact partner path and observer. Keep the signed source baseline with the checkpoint. The capture CLI requires it before proceeding. The pending capture saves a report linking the same approved order and verifier event to the coordinator's receipt, while the application acknowledgment is still missing.
 
 As soon as the workflow reports verified recovery, save the recovered runtime report while the order is still within the source's decision window. Then use that saved checkpoint for completion after the required internal observer gap and recovery delivery are visible.
 
@@ -175,7 +175,7 @@ node src/trust-pilot-capture.mjs complete capture-config.json pilot-recovery.jso
 
 The offline recovery check uses the pending and recovered incident exports to verify the application acknowledgment and the shared webhook batch receipt. Run it with the credential-free review config as soon as the recovery file is available. Completion later checks the incident again and verifies delivery and post-recovery coverage.
 
-For manual collection, retain the signed source report with `--baseline-webhook-runtime`. Supply both signed operation reports with `--pending-webhook-runtime` and `--recovered-webhook-runtime` when building the bundle. Use `--require-webhook-runtime` when signing or independently verifying the review receipt to require this proof explicitly. Offline replay checks the same retained batch, scope, observer receipts, and signed application result. [Receiver setup](trust-operations.md#verify-incoming-signed-webhooks) · [Packaged scenario](candidate-package.md#verify-the-partner-outage-in-a-candidate-package)
+For manual collection, retain the signed source report with `--baseline-webhook-runtime`. Supply both signed operation reports with `--pending-webhook-runtime` and `--recovered-webhook-runtime` when building the bundle. Use `--require-webhook-runtime` with `verify-bundle` and when signing or replaying the review receipt to require the signed source baseline, pending order report, and recovered order report. If the handoff includes CycloneDX declarations, also pass `--require-cbom-imports` to verify the retained source documents and selections in the same packet. Offline replay checks the same retained batch, scope, observer receipts, and signed application result. [Receiver setup](trust-operations.md#verify-incoming-signed-webhooks) · [Packaged scenario](candidate-package.md#verify-the-partner-outage-in-a-candidate-package)
 
 ### Retain the independent review
 

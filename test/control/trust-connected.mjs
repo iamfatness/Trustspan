@@ -1713,6 +1713,10 @@ try {
   assert.equal(webhookSourceReview.baseline.webhookRuntime.source, 'partner-events');
   assert.equal(webhookSourceReview.baseline.webhookRuntime.path, approvedPilotPaths.partner.path);
   assert.equal(webhookSourceReview.baseline.webhookRuntime.observer, approvedPilotPaths.partner.observer);
+  const baselineWithoutRuntime = structuredClone(webhookBaseline);
+  delete baselineWithoutRuntime.baselineWebhookRuntime;
+  await assert.rejects(runWebhookCapture('pending', files('webhook-baseline-without-source.json', baselineWithoutRuntime)),
+    /Capture the signed webhook source baseline before continuing the pilot/);
   const missingSource = approvePilotEnrollment({ ...webhookPlan, webhookRuntimeSource: 'missing-webhook-source' },
     approver.privateKey, verifying);
   const missingSourceConfig = files('webhook-missing-source-config.json', { ...JSON.parse(readFileSync(webhookConfig, 'utf8')),
@@ -2170,8 +2174,22 @@ try {
   const { cbomImports: originalImports, ...olderBundleEvidence } = automatedBundle.evidence;
   const olderBundle = { ...automatedBundle, evidence: olderBundleEvidence };
   assert.equal(verifyPilotReviewBundle(olderBundle, verifying).cbomImportSources, undefined);
-  const webhookBundle = await runWebhookCapture('complete', webhookRecoveryFile, '--output', join(dir, 'webhook-pilot-bundle.json'));
+  const webhookBundleFile = join(dir, 'webhook-pilot-bundle.json');
+  const webhookBundle = await runWebhookCapture('complete', webhookRecoveryFile, '--cbom-imports', importSourcesFile, '--output', webhookBundleFile);
   const webhookReview = verifyPilotReviewBundle(webhookBundle, verifying);
+  const strictWebhookArgs = ['src/trust-pilot-review.mjs', 'verify-bundle', webhookBundleFile, pilotVerification,
+    '--require-webhook-runtime', '--require-cbom-imports'];
+  const strictWebhookReview = JSON.parse(execFileSync(process.execPath, strictWebhookArgs, { encoding: 'utf8' }));
+  assert.deepEqual(strictWebhookReview, webhookReview);
+  assert.equal(strictWebhookReview.cbomCoverage.pairs.find(pair => pair.path === internalPath.id).tlsServerKeyCoverage, 'unknown');
+  const webhookWithoutBaseline = structuredClone(webhookBundle);
+  delete webhookWithoutBaseline.evidence.baselineWebhookRuntime;
+  assert.equal(verifyPilotReviewBundle(webhookWithoutBaseline, verifying).webhookRuntime.baseline, undefined);
+  const withoutBaselineFile = files('webhook-pilot-without-source-baseline.json', webhookWithoutBaseline);
+  const missingWebhookBaseline = spawnSync(process.execPath,
+    strictWebhookArgs.map(arg => arg === webhookBundleFile ? withoutBaselineFile : arg), { encoding: 'utf8' });
+  assert.equal(missingWebhookBaseline.status, 2);
+  assert.match(missingWebhookBaseline.stderr, /requires the signed webhook source baseline/);
   assert.deepEqual(webhookBundle.evidence.recoveredWebhookRuntime, webhookRecovered.recoveredWebhookRuntime);
   assert.deepEqual(webhookBundle.evidence.baselineWebhookRuntime, webhookBaseline.baselineWebhookRuntime);
   assert.deepEqual(webhookReview.webhookRuntime.baseline, webhookSourceReview.baseline.webhookRuntime);
@@ -2325,10 +2343,12 @@ try {
   const reviewReceipt = signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, importReceiptRequirements);
   assert.throws(() => signPilotReviewReceipt(olderBundle, verifying, pilotReviewer.privateKey, importReceiptRequirements),
     /requires the original CycloneDX import sources and selections/);
-  const webhookReceiptRequirements = { ...receiptRequirements, requireWebhookRuntime: true };
+  const webhookReceiptRequirements = { ...importReceiptRequirements, requireWebhookRuntime: true };
   const webhookReviewReceipt = signPilotReviewReceipt(webhookBundle, verifying, pilotReviewer.privateKey, webhookReceiptRequirements);
   assert.deepEqual(verifyPilotReviewReceipt(webhookReviewReceipt, webhookBundle, verifying, pilotReviewer.publicKey,
     webhookReceiptRequirements).review.webhookRuntime, webhookReview.webhookRuntime);
+  assert.throws(() => signPilotReviewReceipt(webhookWithoutBaseline, verifying, pilotReviewer.privateKey, webhookReceiptRequirements),
+    /requires the signed webhook source baseline/);
   assert.throws(() => signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, webhookReceiptRequirements),
     /Pilot review requires verified webhook runtime/);
   const handoffReviewReceipt = signPilotReviewReceipt(handoffBundle, verifying, pilotReviewer.privateKey, importReceiptRequirements);
