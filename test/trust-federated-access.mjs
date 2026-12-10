@@ -439,8 +439,7 @@ try {
   trust.observeFederatedCache(target, target, refreshedCacheEvidence, clock + 1);
   assert.deepEqual(affectedCache(checkCacheReport(cacheReport())).credentials, [retiredCredentialSha256],
     'A cache snapshot received after the cutoff cannot replace current evidence');
-  ++clock;
-  const pendingCacheReport = cacheReport();
+  const pendingCacheReport = trust.federatedCacheReport(target, target, clock + 1).evidence;
   const pendingCoordinatorCache = checkCacheReport(pendingCacheReport);
   assert.deepEqual(affectedCache(pendingCoordinatorCache).credentials, [retiredCredentialSha256, successorCredentialSha256].sort());
   assert.equal(affectedCache(pendingCoordinatorCache).businessOutcome, 'missing');
