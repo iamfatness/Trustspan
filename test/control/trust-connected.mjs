@@ -637,13 +637,19 @@ try {
   assert.equal((await request(reviewerAccess, otherRoot + windowPath)).status, 403);
   const duringFallback = new Date(Date.parse(fallbackIncident.at) + 1).toISOString();
   const carryInPath = '/checkout/incident-window?' + new URLSearchParams({
-    from: duringFallback, to: reviewCheckpoint.at, includeCarryIn: 'true',
+    from: duringFallback, to: reviewCheckpoint.at, includeCarryIn: 'true', includeCheckpoints: 'true',
   });
   const carryInProof = await read(reviewerAccess, root + carryInPath);
   const carryIn = verifyTrustExport(carryInProof, 'workflow-incident-window', mainScope);
   assert.equal(carryIn.includesCarryIn, true);
   assert.equal(carryIn.includesEarlierSessions, true);
-  assert.deepEqual(carryIn.incidents, [{ id: fallbackIncident.id, openedAt: fallbackIncident.at, closedAt: null }]);
+  assert.equal(carryIn.includesCheckpoints, true);
+  assert.equal(carryIn.incidents.length, 1);
+  assert.equal(carryIn.incidents[0].id, fallbackIncident.id);
+  assert.equal(carryIn.incidents[0].openedAt, fallbackIncident.at);
+  assert.equal(carryIn.incidents[0].closedAt, null);
+  assert.match(carryIn.incidents[0].openingCheckpointSha256, /^[a-f0-9]{64}$/);
+  assert.equal(carryIn.incidents[0].closingCheckpointSha256, null);
   assert.equal((await request(reviewerAccess, otherRoot + carryInPath)).status, 403);
   assert.equal((await request(reviewerAccess, root + windowPath + '&includeCarryIn=invalid')).status, 400);
 
@@ -1802,11 +1808,12 @@ try {
   const { payload: liveApproval } = openSignedEnvelope(liveEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys);
   assert.equal(liveApproval.requireRoutingPreflight, true);
   assert.equal(liveApproval.requireNoticeSequence, true);
+  assert.equal(liveApproval.requireIncidentWindowCheckpoints, true);
   const liveBaseline = await capturePilot('baseline', { ...routingInput, enrollment: liveEnrollment }, verifying, { requireLive: true });
   assert.ok(liveBaseline.baselineRouting, 'A new live approval must collect the signed route check without any routing flag in the draft');
   const { payload: liveRouteCheck } = openSignedEnvelope(liveBaseline.baselineRouting, 'trust-pilot-routing-preflight', [verifying.coordinator]);
   assert.equal(liveRouteCheck.approvalSha256, hash(liveEnrollment));
-  for (const field of ['requireRoutingPreflight', 'requireNoticeSequence']) {
+  for (const field of ['requireRoutingPreflight', 'requireNoticeSequence', 'requireIncidentWindowCheckpoints']) {
     assert.throws(() => approvePilotEnrollment({ ...livePlan, [field]: false }, approver.privateKey, verifying),
       /must be required when specified/);
   }
@@ -2466,7 +2473,7 @@ try {
   assert.throws(() => signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, webhookReceiptRequirements),
     /Pilot review requires verified webhook runtime/);
   const handoffReviewReceipt = signPilotReviewReceipt(handoffBundle, verifying, pilotReviewer.privateKey, importReceiptRequirements);
-  const routingReceiptRequirements = { ...receiptRequirements, requireRoutingPreflight: true };
+  const routingReceiptRequirements = { ...receiptRequirements, requireRoutingPreflight: true, requireIncidentWindowCheckpoints: true };
   const routingReviewReceipt = signPilotReviewReceipt(routingBundle, verifying, pilotReviewer.privateKey, routingReceiptRequirements);
   const verifyReceipt = (document, bundle, scope = verifying, reviewerKey = pilotReviewer.publicKey, requirements = receiptRequirements) =>
     verifyPilotReviewReceipt(document, bundle, scope, reviewerKey, requirements);
@@ -2496,6 +2503,8 @@ try {
   });
   assert.throws(() => verifyReceipt(olderReceipt, automatedBundle), /receipt did not require connector discovery checkpoints/);
   assert.throws(() => verifyReceipt(reviewReceipt, handoffBundle), /Pilot bundle differs from the signed review receipt/);
+  assert.throws(() => verifyReceipt(reviewReceipt, automatedBundle, verifying, pilotReviewer.publicKey,
+    { requireIncidentWindowCheckpoints: true }), /receipt did not require verified incident window checkpoints/);
   assert.throws(() => verifyReceipt(reviewReceipt, automatedBundle, verificationScope(otherVerification)),
     /Target verification differs from the signed review receipt/);
   assert.throws(() => verifyReceipt(reviewReceipt, automatedBundle, verifying, key().publicKey));
@@ -2564,7 +2573,7 @@ try {
     edge.to === impactGraph.nodes.find(node => node.ref === controlPath.to.id)?.id).sources;
   assert.ok(controlSources.some(source => source.kind === 'cmdb' && source.relationshipSha256.includes(hash(controlRelationship))));
   const pilotWindow = await partnerApi('incident-window?' + new URLSearchParams({
-    from: openHealth(baselineHealth).at, to: measures.verifiedRecoveryAt,
+    from: openHealth(baselineHealth).at, to: measures.verifiedRecoveryAt, includeCarryIn: 'true', includeCheckpoints: 'true',
   }));
   const pilotSnapshots = { baseline: baselineHealth, baselineGraph, pending: waitingForOrder, recovery: partnerRecovery,
     graph: dependencyGraph, pendingGraph, incidentWindow: pilotWindow, preflights: pilotPreflights };
@@ -2749,6 +2758,8 @@ try {
   assert.equal(pilotReview.incidentWindow.from, openHealth(baselineHealth).at);
   assert.equal(pilotReview.incidentWindow.to, measures.verifiedRecoveryAt);
   assert.equal(pilotReview.incidentWindow.recordedIncidents, 1);
+  assert.equal(pilotReview.incidentWindow.checkpointsVerified, true);
+  assert.equal(pilotReview.incidentWindow.includesEarlierSessions, true);
   assert.equal(pilotReview.incidentWindow.evidenceSha256, hash(pilotWindow));
   const { payload: wrongInterval } = openSignedEnvelope(pilotWindow, 'workflow-incident-window', [verifying.coordinator]);
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots,
@@ -2758,10 +2769,33 @@ try {
     incidentWindow: seal({ ...wrongInterval, incidents: [] }, coordinator.privateKey) }, verifying),
     /must contain exactly the approved incident/);
   const anAdditionalIncident = { id: hash('another incident in the approved test window'),
-    openedAt: new Date(Date.parse(wrongInterval.incidents[0].openedAt) + 1).toISOString(), closedAt: null };
+    openedAt: new Date(Date.parse(wrongInterval.incidents[0].openedAt) + 1).toISOString(), closedAt: null,
+    openingCheckpointSha256: hash('another incident opening'), closingCheckpointSha256: null };
   assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, incidentWindow: seal({
     ...wrongInterval, incidents: [...wrongInterval.incidents, anAdditionalIncident],
   }, coordinator.privateKey) }, verifying), /must contain exactly the approved incident/);
+  const windowWithoutCoverage = structuredClone(wrongInterval);
+  delete windowWithoutCoverage.includesEarlierSessions;
+  assert.throws(() => verifyPilotReview(liveEnrollment, { ...signedLiveInputs,
+    incidentWindow: seal(windowWithoutCoverage, coordinator.privateKey) }, verifying), /carry-in across monitoring sessions/);
+  for (const [field, checkpoint] of [['openingCheckpointSha256', 'opening'], ['closingCheckpointSha256', 'recovery']]) {
+    const changedWindow = structuredClone(wrongInterval);
+    changedWindow.incidents[0][field] = hash('unrelated ' + checkpoint);
+    const changed = seal(changedWindow, coordinator.privateKey);
+    verifyTrustExport(changed, 'workflow-incident-window', verifying);
+    assert.throws(() => verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, incidentWindow: changed }, verifying),
+      new RegExp('Incident window ' + checkpoint + ' checkpoint differs'));
+  }
+  const legacyWindow = await partnerApi('incident-window?' + new URLSearchParams({
+    from: wrongInterval.from, to: wrongInterval.to,
+  }));
+  assert.equal(verifyPilotReview(pilotEnrollment, { ...pilotSnapshots, incidentWindow: legacyWindow }, verifying)
+    .incidentWindow.checkpointsVerified, undefined);
+  assert.throws(() => verifyPilotReview(liveEnrollment, { ...signedLiveInputs, incidentWindow: legacyWindow }, verifying),
+    /must include signed checkpoints and carry-in/);
+  const legacyWindowBundle = { ...automatedBundle, evidence: { ...automatedBundle.evidence, incidentWindow: legacyWindow } };
+  assert.throws(() => signPilotReviewReceipt(legacyWindowBundle, verifying, pilotReviewer.privateKey, { requireIncidentWindowCheckpoints: true }),
+    /requires verified incident window checkpoints and carry-in/);
   assert.equal(pilotReview.manualDependencyRecorded, true);
   assert.equal(pilotReview.internalObserverGap.status, 'stale');
   assert.equal(pilotReview.internalObserverGap.observer, internalVantage);

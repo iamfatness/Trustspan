@@ -14,7 +14,7 @@ import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discov
 import { currentDiscoveryCoverage } from './trust-discovery-health.mjs';
 import { incidentSupportGroup } from './trust-incident-assignment.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics, verifyRetainedIncidentResponse } from './trust-incident-metrics.mjs';
-import { incidentWindowKind } from './trust-incident-window.mjs';
+import { incidentWindowKind, verifyIncidentWindowCheckpoints } from './trust-incident-window.mjs';
 import { incidentDestinationFingerprint, validateIncidentDestination } from './trust-notification-status.mjs';
 import { validateOutcomeRequirements } from './trust-outcomes.mjs';
 import { pathChecks, validateHttpsEndpointPin, validateVantages } from './trust-vantages.mjs';
@@ -374,6 +374,7 @@ export function openPilotEnrollment(document, scope) {
     ...(Object.hasOwn(payload, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
     ...(Object.hasOwn(payload, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : []),
     ...(Object.hasOwn(payload, 'requireNoticeSequence') ? ['requireNoticeSequence'] : []),
+    ...(Object.hasOwn(payload, 'requireIncidentWindowCheckpoints') ? ['requireIncidentWindowCheckpoints'] : []),
     ...(Object.hasOwn(payload, 'requireRoutingPreflight') ? ['requireRoutingPreflight'] : []),
     ...(Object.hasOwn(payload, 'requireOrderReceiptWindow') ? ['requireOrderReceiptWindow'] : []),
     ...(Object.hasOwn(payload, 'webhookRuntimeSource') ? ['webhookRuntimeSource'] : []),
@@ -386,6 +387,8 @@ export function openPilotEnrollment(document, scope) {
   if (Object.hasOwn(payload, 'requireDiscoveryCheckpoints')) assert.equal(payload.requireDiscoveryCheckpoints, true,
     'Connector discovery checkpoints must be required when specified');
   if (Object.hasOwn(payload, 'requireNoticeSequence')) assert.equal(payload.requireNoticeSequence, true, 'Notice sequencing must be required when specified');
+  if (Object.hasOwn(payload, 'requireIncidentWindowCheckpoints')) assert.equal(payload.requireIncidentWindowCheckpoints, true,
+    'Incident window checkpoints must be required when specified');
   if (Object.hasOwn(payload, 'requireRoutingPreflight')) assert.ok(payload.requireRoutingPreflight === true && payload.destinations,
     'Pilot routing preflight requires approved destinations');
   if (Object.hasOwn(payload, 'requireOrderReceiptWindow')) assert.ok(payload.requireOrderReceiptWindow === true && payload.approvedOrder,
@@ -485,6 +488,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
     ...(Object.hasOwn(plan, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : []),
     ...(Object.hasOwn(plan, 'requireNoticeSequence') ? ['requireNoticeSequence'] : []),
+    ...(Object.hasOwn(plan, 'requireIncidentWindowCheckpoints') ? ['requireIncidentWindowCheckpoints'] : []),
     ...(Object.hasOwn(plan, 'requireRoutingPreflight') ? ['requireRoutingPreflight'] : []),
     ...(Object.hasOwn(plan, 'requireOrderReceiptWindow') ? ['requireOrderReceiptWindow'] : []),
     ...(Object.hasOwn(plan, 'webhookRuntimeSource') ? ['webhookRuntimeSource'] : []),
@@ -492,6 +496,8 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
   if (Object.hasOwn(plan, 'requireCurrentOwnership')) assert.equal(plan.requireCurrentOwnership, true, 'Current ownership must be required when specified');
   if (Object.hasOwn(plan, 'requireReviewedPaths')) assert.equal(plan.requireReviewedPaths, true, 'Path review must be required when specified');
   if (Object.hasOwn(plan, 'requireNoticeSequence')) assert.equal(plan.requireNoticeSequence, true, 'Notice sequencing must be required when specified');
+  if (Object.hasOwn(plan, 'requireIncidentWindowCheckpoints')) assert.equal(plan.requireIncidentWindowCheckpoints, true,
+    'Incident window checkpoints must be required when specified');
   if (Object.hasOwn(plan, 'requireRoutingPreflight')) assert.equal(plan.requireRoutingPreflight, true, 'Routing preflight must be required when specified');
   if (plan.evidenceClass === 'live-customer') {
     assert.ok(plan.approvedOrder, 'Live pilot enrollment requires an approved test order and window');
@@ -504,7 +510,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
   if (Object.hasOwn(plan, 'requireOrderReceiptWindow')) assert.equal(plan.requireOrderReceiptWindow, true, 'Pilot receipt timing must be required when specified');
   const document = seal({ ...plan, ...(plan.evidenceClass === 'live-customer' && {
     requireCurrentOwnership: true, requireReviewedPaths: true, requireDiscoveryCheckpoints: true, requireOrderReceiptWindow: true,
-    requireRoutingPreflight: true, requireNoticeSequence: true,
+    requireRoutingPreflight: true, requireNoticeSequence: true, requireIncidentWindowCheckpoints: true,
   }),
     schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
   openPilotEnrollment(document, scope);
@@ -813,6 +819,7 @@ export function verifyPilotReview(plan, {
     assertConnectorReadiness(connectorReview);
     assert.ok(incidentWindow, 'Live pilot verification requires the signed incident window');
   }
+  if (approval?.requireIncidentWindowCheckpoints) assert.ok(incidentWindow, 'Pilot qualification requires the signed incident window');
   if (requireDiscoveryCheckpoints) assert.ok(baselineGraph, live ? 'Live pilot verification requires the signed baseline dependency graph' :
     'Pilot discovery review requires the signed baseline dependency graph');
   if (approval?.requireRoutingPreflight) assert.ok(baselineRouting, 'Supply the signed pilot routing preflight');
@@ -906,10 +913,15 @@ export function verifyPilotReview(plan, {
     assert.equal(window.monitoringSince, initial.since, 'Pilot incident window belongs to another monitoring session');
     assert.equal(window.from, initial.at, 'Pilot incident window must start at the baseline capture');
     assert.equal(window.to, closure.at, 'Pilot incident window must end at the signed recovery');
-    assert.deepEqual(window.incidents, [{ id: incident.id, openedAt: opening.at, closedAt: closure.at }],
+    assert.deepEqual(window.incidents.map(({ id, openedAt, closedAt }) => ({ id, openedAt, closedAt })),
+      [{ id: incident.id, openedAt: opening.at, closedAt: closure.at }],
       'Pilot window must contain exactly the approved incident and its verified recovery');
+    if (approval?.requireIncidentWindowCheckpoints) assert.ok(window.includesCheckpoints && window.includesEarlierSessions,
+      'Pilot incident window must include signed checkpoints and carry-in across monitoring sessions');
+    if (window.includesCheckpoints) verifyIncidentWindowCheckpoints(window.incidents[0], incident);
     reviewedIncidentWindow = { from: window.from, to: window.to, at: window.at, recordedIncidents: window.incidents.length,
-      evidenceSha256: hash(incidentWindow) };
+      ...(window.includesCheckpoints && { checkpointsVerified: true }),
+      ...(window.includesEarlierSessions && { includesEarlierSessions: true }), evidenceSha256: hash(incidentWindow) };
   }
   assert.ok(!initial.incident?.open);
   assert.deepEqual(waiting.incident, { id: incident.id, open: true });
@@ -1272,6 +1284,11 @@ export function assertPilotCbomImports(review) {
   assert.ok(review.cbomImportSources?.length, 'Pilot review requires the original CycloneDX import sources and selections');
 }
 
+export function assertPilotIncidentWindowCheckpoints(review) {
+  assert.ok(review.incidentWindow?.checkpointsVerified && review.incidentWindow.includesEarlierSessions,
+    'Pilot review requires verified incident window checkpoints and carry-in across monitoring sessions');
+}
+
 export function assertPilotRoutingPreflight(review) {
   assert.equal(review.routingPreflight?.status, 'matched', 'Pilot review requires a verified baseline routing preflight');
 }
@@ -1327,6 +1344,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       'baseline-webhook-runtime': { type: 'string' }, 'pending-webhook-runtime': { type: 'string' }, 'recovered-webhook-runtime': { type: 'string' },
       'require-notice-sequence': { type: 'boolean' }, 'require-webhook-runtime': { type: 'boolean' },
       'consumer-impact': { type: 'string' }, 'incident-window': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
+      'require-incident-window-checkpoints': { type: 'boolean' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
     assert.equal(dynatraceFile !== undefined, serviceNowFile !== undefined, 'Supply both --dynatrace and --servicenow reports');
@@ -1337,6 +1355,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const requireBaselineGraph = values['require-baseline-graph'];
     const requirePendingResponse = values['require-pending-response'];
     const requireNoticeSequence = values['require-notice-sequence'];
+    const requireIncidentWindowCheckpoints = values['require-incident-window-checkpoints'];
     const requireRoutingPreflight = values['require-routing-preflight'];
     const requireWebhookRuntime = values['require-webhook-runtime'];
     const requireCbomImports = values['require-cbom-imports'];
@@ -1354,7 +1373,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.ok(baselineRoutingFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle', 'destination-fingerprint'].includes(args[0]),
       'Supply --baseline-routing with the individual pilot exports');
     assert.ok(!(requireBaselineGraph || requirePendingResponse || requireReviewedPaths || requireNoticeSequence || requireRoutingPreflight ||
-      requireWebhookRuntime || requireCbomImports) || args[0] === 'verify-bundle',
+      requireWebhookRuntime || requireCbomImports || requireIncidentWindowCheckpoints) || args[0] === 'verify-bundle',
       'Supply strict checkpoint requirements when verifying a pilot bundle');
     if (sourceCommit !== undefined) {
       assert.equal(args[0], 'verify-bundle', 'Use --source-commit when verifying a pilot bundle');
@@ -1430,10 +1449,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const [, bundle, verification, ...extra] = args;
       assert.ok(bundle && verification && !extra.length &&
         Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph', 'require-pending-response', 'require-reviewed-paths',
-          'require-notice-sequence', 'require-routing-preflight', 'require-webhook-runtime', 'require-cbom-imports', 'source-commit'].includes(key)),
+          'require-notice-sequence', 'require-incident-window-checkpoints', 'require-routing-preflight', 'require-webhook-runtime',
+          'require-cbom-imports', 'source-commit'].includes(key)),
         'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json ' +
         '[--require-live-evidence] [--require-baseline-graph] [--require-pending-response] [--require-reviewed-paths] ' +
-        '[--require-notice-sequence] [--require-routing-preflight] [--require-webhook-runtime] [--require-cbom-imports] [--source-commit COMMIT]');
+        '[--require-notice-sequence] [--require-incident-window-checkpoints] [--require-routing-preflight] ' +
+        '[--require-webhook-runtime] [--require-cbom-imports] [--source-commit COMMIT]');
       const review = verifyPilotReviewBundle(read(bundle), verificationScope(read(verification)), requireLive);
       if (requireCbomImports) assertPilotCbomImports(review);
       if (requireReviewedPaths) assertReviewedPilotPaths(review.pathReview);
@@ -1442,6 +1463,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       if (requireNoticeSequence) assert.equal(review.noticeSequenceVerified, true,
         'The pilot bundle is missing complete signed notice sequences through pending response and recovery');
       if (requireRoutingPreflight) assertPilotRoutingPreflight(review);
+      if (requireIncidentWindowCheckpoints) assertPilotIncidentWindowCheckpoints(review);
       if (requireWebhookRuntime) assertPilotWebhookRuntime(review);
       if (sourceCommit !== undefined) {
         assert.equal(review.coordinatorBuildVerified, true, 'The pilot bundle is missing a verified coordinator build');

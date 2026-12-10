@@ -10,6 +10,7 @@ import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics, verifyRetainedIncidentResponse } from '../../src/trust-incident-metrics.mjs';
 import { incidentBackupRouteId, notificationHealthKind } from '../../src/trust-notification-status.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { verifyIncidentWindowCheckpoints } from '../../src/trust-incident-window.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
 
 const route = 'stage-support';
@@ -308,9 +309,17 @@ function verify(packet, sourceRevision, flag) {
       assert.equal(verified[field], primary[field], 'The signed incident window belongs to another workflow session');
     }
     assert.equal(verified.from, verified.monitoringSince);
-    assert.deepEqual(verified.incidents, [primary, fallback, ownershipChange].map(drill =>
-      ({ id: drill.incident, openedAt: drill.openedAt, closedAt: drill.recoveryVerifiedAt })), 'The signed incident window differs from the recorded drills');
-    incidentWindow = { from: verified.from, to: verified.to, incidents: verified.incidents, evidenceSha256: hash(packet.incidentWindow) };
+    assert.deepEqual(verified.incidents.map(({ id, openedAt, closedAt }) => ({ id, openedAt, closedAt })),
+      [primary, fallback, ownershipChange].map(drill =>
+        ({ id: drill.incident, openedAt: drill.openedAt, closedAt: drill.recoveryVerifiedAt })), 'The signed incident window differs from the recorded drills');
+    if (verified.includesCheckpoints) {
+      for (const [index, drill] of [packet, packet.fallback, packet.ownershipChange].entries()) {
+        const { payload } = openSignedEnvelope(drill.incident, 'trust-incident', [scope.coordinator]);
+        verifyIncidentWindowCheckpoints(verified.incidents[index], payload);
+      }
+    }
+    incidentWindow = { from: verified.from, to: verified.to, incidents: verified.incidents, evidenceSha256: hash(packet.incidentWindow),
+      ...(verified.includesCheckpoints && { checkpointsVerified: true }) };
   }
   let cbomEvidence;
   if (packet.cbomEvidence) {
@@ -449,7 +458,8 @@ if (mode === 'wait') {
         drained: read(join(file, 'notification-health-drained.json')) } }),
     ownershipChange: { ...readCase(file), refreshed: read(join(file, 'workflow-new-owner.json')),
       observations: records.filter(record => record.kind === ownership).map(record => record.document) } };
-  verify(packet, source, '--require-pending-response');
+  const review = verify(packet, source, '--require-pending-response');
+  assert.equal(review.incidentWindow?.checkpointsVerified, true);
   console.log(JSON.stringify(packet));
 } else {
   console.log(JSON.stringify(verify(read(file === '-' ? 0 : file), source, flag)));

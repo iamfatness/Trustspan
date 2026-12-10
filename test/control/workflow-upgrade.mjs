@@ -100,9 +100,13 @@ if (mode === 'enroll') {
   const health = await request('health-export');
   verifyTrustExport(health, 'workflow-health', scope);
   const { payload: checkpoint } = openSignedEnvelope(health, 'workflow-health', [scope.coordinator]);
-  const report = await request('incident-window?' + new URLSearchParams({ from: checkpoint.since, to: checkpoint.at }));
+  const report = await request('incident-window?' + new URLSearchParams({
+    from: checkpoint.since, to: checkpoint.at, includeCarryIn: 'true', includeCheckpoints: 'true',
+  }));
   const window = verifyTrustExport(report, 'workflow-incident-window', scope);
   assert.equal(window.to, checkpoint.at);
+  assert.equal(window.includesCheckpoints, true);
+  assert.equal(window.includesEarlierSessions, true);
   write('workflow-incident-window.json', report);
 } else if (mode === 'cbom-evidence') {
   const endpoint = 'https://localhost:' + port + '/api/v1/trust-settings/' + scope.selected.targetId;

@@ -534,8 +534,9 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
   const { document: graph } = await captureGraph('dependencies', view => view.root);
   const { document: consumerImpact } = await captureGraph('consumers', view =>
     view.nodes.find(node => node.kind === 'certificate' && node.ref === partner.certificateSha256)?.id);
-  const incidentWindow = await request(workflow + '/incident-window?' + new URLSearchParams({ from: initial.at, to: closure.at }),
-    'signed incident window');
+  const incidentWindow = await request(workflow + '/incident-window?' + new URLSearchParams({
+    from: initial.at, to: closure.at, includeCarryIn: 'true', includeCheckpoints: 'true',
+  }), 'signed incident window');
   return createPilotReviewBundle(approval, { baseline: prior.baseline, pending: prior.pending, pendingGraph: prior.pendingGraph,
     ...(hasBaselineGraph && { baselineGraph: prior.baselineGraph }),
     ...(prior.baselineRouting && { baselineRouting: prior.baselineRouting }),
