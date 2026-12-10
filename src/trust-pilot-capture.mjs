@@ -7,6 +7,7 @@ import { openSignedEnvelope } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
+import { currentDiscoveryCoverage, discoveryHealthKind } from './trust-discovery-health.mjs';
 import { verifyRetainedIncidentResponse } from './trust-incident-metrics.mjs';
 import { assertPilotDiscoveryContinuity, createPilotReviewBundle, pilotDestinationReceipts, pilotPathCheck, pilotWorkflowRoute,
   verifyPilotBaselineGraph, verifyPilotCheckpointOwnership, verifyPilotConnectorPaths, verifyPilotControlCheckpoint, verifyPilotEnrollment,
@@ -16,8 +17,13 @@ import { verifyTrustExport } from './trust-verify.mjs';
 import { assertPilotRoutingReady, verifyPilotRoutingPreflight } from './trust-pilot-routing.mjs';
 
 const captureKind = 'trust-pilot-capture';
+const inspectionKind = 'trust-pilot-baseline-inspection';
+const inspectionDocuments = {
+  discovery: discoveryHealthKind, health: 'workflow-health', graph: 'trust-graph-impact',
+  routing: 'trust-pilot-routing-preflight', webhookRuntime: 'trust-runtime-report',
+};
 const captureFields = ['schemaVersion', 'kind', 'enrollmentSha256', 'baseline'];
-const modes = ['baseline', 'pending', 'recovery', 'complete'];
+const modes = ['baseline', 'pending', 'recovery', 'complete', 'inspect-baseline'];
 
 function captureOrigin(value) {
   const url = new URL(value);
@@ -34,12 +40,17 @@ function captureChecks(reviewed, scope) {
     return openSignedEnvelope(document, kind, [scope.coordinator]).payload;
   };
 
-  function checkpoint(document, name) {
+  function signedCheckpoint(document) {
     const health = signed(document, 'workflow-health');
     for (const field of ['workflow', 'version', 'policy']) {
       assert.equal(health[field], enrollment[field], 'Workflow health differs from the approved pilot ' + field);
     }
     if (coordinatorBuild) assert.deepEqual(health.coordinatorBuild, coordinatorBuild, 'Workflow health differs from the approved coordinator build');
+    return health;
+  }
+
+  function checkpoint(document, name) {
+    const health = signedCheckpoint(document);
     const route = pilotWorkflowRoute(health, enrollment);
     const { pathOwnership } = verifyPilotConnectorPaths(route, enrollment, reviewed.connectorReview, reviewed.evidenceClass);
     verifyPilotCheckpointOwnership(health, enrollment, pathOwnership, reviewed.requireCurrentOwnership);
@@ -204,7 +215,7 @@ function captureChecks(reviewed, scope) {
       routingPreflight, baselineWebhook, pendingWebhook };
   }
 
-  return { signed, checkpoint, baselineHealth, verifyBaselineRouting, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse,
+  return { signed, signedCheckpoint, checkpoint, baselineHealth, verifyBaselineRouting, pendingHealth, verifyPendingCaptureGraph, verifyPendingResponse,
     verifyRecoveredIncident, reviewRecovery, verifySaved };
 }
 
@@ -295,9 +306,87 @@ export function verifyPilotReapproval(previous, replacement, scope, requireLive 
     targetSha256: first.targetSha256, workflow: first.workflow, previous: first, replacement: next, changes };
 }
 
+function reviewBaselineInspection(evidence, reviewed, scope) {
+  requireShape(evidence, Object.keys(inspectionDocuments));
+  const { enrollment, enrollmentSha256, approvedOrder, coordinatorBuild } = reviewed;
+  const { signed, signedCheckpoint, baselineHealth } = captureChecks(reviewed, scope);
+  function assess(document, required, review) {
+    if (!required) {
+      assert.equal(document, null, 'Unexpected evidence for a check outside the approved inspection');
+      return { status: 'not-required' };
+    }
+    if (!document) return { status: 'unavailable', reason: 'A signed coordinator response was unavailable' };
+    const evidenceSha256 = hash(document);
+    try {
+      return { status: 'ready', evidenceSha256, ...review(document) };
+    } catch (error) {
+      return { status: 'hold', evidenceSha256, reason: error.message.split('\n')[0] };
+    }
+  }
+
+  let discovery;
+  const discoveryCheck = assess(evidence.discovery, reviewed.requireDiscoveryCheckpoints, document => {
+    discovery = signed(document, discoveryHealthKind);
+    if (coordinatorBuild) assert.deepEqual(discovery.coordinatorBuild, coordinatorBuild, 'Discovery differs from the approved coordinator build');
+    assert.ok(discovery.configurationSha256, 'Discovery lacks a signed connector configuration');
+    const { coverage, snapshotAt } = discovery;
+    assert.ok(!approvedOrder || discovery.at <= approvedOrder.to, 'Discovery was captured after the approved order window');
+    const eligible = currentDiscoveryCoverage(discovery);
+    return { status: eligible ? 'ready' : 'hold', coverage, snapshotAt,
+      ...(coverage.reason === 'refresh-failed' && discovery.failure?.issues && { issues: discovery.failure.issues }) };
+  });
+  let initial;
+  const healthCheck = assess(evidence.health, true, document => {
+    initial = signedCheckpoint(document);
+    baselineHealth(document);
+    return { at: initial.at, monitoringSince: initial.since };
+  });
+  function requireHealth() {
+    assert.ok(initial, 'Supply signed workflow health for the approved revision and policy');
+    return initial;
+  }
+  const graphCheck = assess(evidence.graph, true, document => {
+    const query = signed(document, 'trust-graph-impact');
+    assert.equal(query.input.action, 'rotate', 'Baseline graph must use the rotate impact query');
+    const baseline = requireHealth();
+    const result = verifyPilotBaselineGraph(query, baseline, reviewed, approvedOrder?.to);
+    if (discovery && result.discovery) {
+      assert.ok(discovery.at >= baseline.at && Date.parse(discovery.at) < Date.parse(baseline.at) + baseline.maxAgeSeconds * 1000,
+        'Discovery was captured outside the signed baseline health window');
+      const separate = { configurationSha256: discovery.configurationSha256, snapshotAt: discovery.snapshotAt,
+        snapshotSha256: discovery.success?.snapshotSha256 };
+      const [earlier, later] = discovery.at <= result.at ? [separate, result.discovery] : [result.discovery, separate];
+      assertPilotDiscoveryContinuity(earlier, later);
+    }
+    return { at: result.at, graphRevision: result.graphRevision };
+  });
+  const routingCheck = assess(evidence.routing, reviewed.requireRoutingPreflight, document => {
+    const result = verifyPilotRoutingPreflight(document, reviewed, enrollmentSha256, scope, requireHealth());
+    return { status: result.status === 'matched' ? 'ready' : 'hold', at: result.at, routes: result.checks };
+  });
+  const webhookCheck = assess(evidence.webhookRuntime, Boolean(reviewed.webhookRuntimeSource), document =>
+    verifyPilotWebhookBaseline(document, reviewed, requireHealth(), scope));
+  const checks = { discovery: discoveryCheck, health: healthCheck, graph: graphCheck, routing: routingCheck, webhookRuntime: webhookCheck };
+  const ready = Object.values(checks).every(check => ['ready', 'not-required'].includes(check.status));
+  return { schemaVersion: 1, kind: 'trust-pilot-baseline-inspection-review', status: ready ? 'ready' : 'hold',
+    evidenceClass: reviewed.evidenceClass, targetSha256: enrollment.targetSha256,
+    workflow: enrollment.workflow, workflowRevision: enrollment.version, policy: enrollment.policy, enrollmentSha256,
+    ...(coordinatorBuild && { coordinatorBuild }), checks };
+}
+
+export function verifyPilotBaselineInspection(packet, { enrollment, authorization, preflights }, scope, requireLive = false) {
+  requireShape(packet, ['schemaVersion', 'kind', 'evidence', 'review']);
+  assert.equal(packet.schemaVersion, 1);
+  assert.equal(packet.kind, inspectionKind, 'Supply a pilot baseline inspection');
+  const reviewed = verifyPilotEnrollment(enrollment, authorization, preflights, scope, requireLive);
+  const result = reviewBaselineInspection(packet.evidence, reviewed, scope);
+  assert.deepEqual(result, packet.review, 'Pilot inspection differs from the signed evidence and approved enrollment');
+  return result;
+}
+
 export async function capturePilot(mode, { origin, token, enrollment: approval, authorization, preflights }, scope,
   { prior, requireLive = false, fetcher = fetch, cbomImports } = {}) {
-  assert.ok(modes.includes(mode), 'Choose baseline, pending, recovery, or complete');
+  assert.ok(modes.includes(mode), 'Choose inspect-baseline, baseline, pending, recovery, or complete');
   assert.ok(cbomImports === undefined || mode === 'complete', 'Include CycloneDX imports with the completed pilot bundle');
   const site = captureOrigin(origin);
   assert.ok(typeof token === 'string' && /^[\x21-\x7e]+$/.test(token), 'Use a scoped reviewer token');
@@ -323,7 +412,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
     return response.json();
   }
 
-  async function captureGraph(direction, selectSubject) {
+  async function captureGraph(direction, selectSubject, inspect = false) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const view = await request(settings + '/graph?' + query, 'current graph revision');
       const subject = selectSubject(view);
@@ -332,6 +421,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
         const report = await request(settings + '/graph-impact?' + query, 'signed ' + direction + ' query',
           { revision: view.revision, subject, direction, action: 'rotate' });
         const signedQuery = signed(report.evidence, 'trust-graph-impact');
+        if (inspect) return { document: report.evidence };
         const { graph, input, result, coordinatorBuild: build } = signedQuery;
         assert.ok(graph.workflow === enrollment.workflow && graph.version === enrollment.version && graph.policy === enrollment.policy &&
           graph.revision === view.revision && input.direction === direction && input.subject === subject && input.action === 'rotate' &&
@@ -348,6 +438,29 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
 
   const captureWebhookRuntime = async (includeWindowReceipts = true) => (await request(
     workflow + '/runtime-report' + (includeWindowReceipts ? '?includeWindowReceipts=true' : ''), 'signed pilot webhook runtime report')).evidence;
+  if (mode === 'inspect-baseline') {
+    assert.equal(prior, undefined, 'Baseline inspection uses a fresh set of signed documents');
+    const retain = async (field, collect) => {
+      try {
+        const document = await collect();
+        openSignedEnvelope(document, inspectionDocuments[field], [scope.coordinator]);
+        return document;
+      } catch {
+        return null;
+      }
+    };
+    const health = await retain('health', () => request(workflow + '/health-export', 'signed workflow health'));
+    const [discovery, graph, routing, webhookRuntime] = await Promise.all([
+      reviewed.requireDiscoveryCheckpoints ? retain('discovery', () =>
+        request('/api/v1/trust-workflows/' + target + '/discovery-health', 'signed discovery health')) : null,
+      retain('graph', async () => (await captureGraph('dependencies', view => view.root, true)).document),
+      reviewed.requireRoutingPreflight ? retain('routing', () =>
+        request(workflow + '/pilot-routing-preflight', 'signed pilot routing preflight', approval)) : null,
+      reviewed.webhookRuntimeSource ? retain('webhookRuntime', () => captureWebhookRuntime(false)) : null,
+    ]);
+    const evidence = { discovery, health, graph, routing, webhookRuntime };
+    return { schemaVersion: 1, kind: inspectionKind, evidence, review: reviewBaselineInspection(evidence, reviewed, scope) };
+  }
   if (mode === 'baseline') {
     assert.equal(prior, undefined, 'Baseline capture starts a new evidence packet');
     const baseline = await request(workflow + '/health-export', 'signed baseline health');
@@ -468,19 +581,21 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       options: { 'require-live-evidence': { type: 'boolean' }, 'cbom-imports': { type: 'string' }, output: { type: 'string' } } });
     const offlineStage = ['verify-baseline', 'verify-pending', 'verify-recovery'].includes(mode) ? mode.slice(7) : undefined;
     const reapproval = mode === 'verify-reapproval';
-    assert.ok((modes.includes(mode) || offlineStage || reapproval) && filename &&
-      Boolean(checkpoint) === (mode !== 'baseline') && extra.length === (reapproval ? 2 : 0),
-      'Usage: node src/trust-pilot-capture.mjs baseline|pending|recovery|complete capture-config.json [prior-capture.json] ' +
+    const verifyInspection = mode === 'verify-inspection';
+    assert.ok((modes.includes(mode) || offlineStage || reapproval || verifyInspection) && filename &&
+      Boolean(checkpoint) === !['baseline', 'inspect-baseline'].includes(mode) && extra.length === (reapproval ? 2 : 0),
+      'Usage: node src/trust-pilot-capture.mjs inspect-baseline|baseline|pending|recovery|complete capture-config.json [prior-capture.json] ' +
       '[--require-live-evidence] [--cbom-imports FILE for complete] [--output new-capture.json]\n' +
       '       node src/trust-pilot-capture.mjs verify-baseline|verify-pending|verify-recovery review-config.json saved-capture.json ' +
       '[--require-live-evidence] [--output review.json]\n' +
+      '       node src/trust-pilot-capture.mjs verify-inspection review-config.json inspection.json [--require-live-evidence]\n' +
       '       node src/trust-pilot-capture.mjs verify-reapproval previous-config.json previous-baseline.json ' +
       'replacement-config.json replacement-baseline.json [--require-live-evidence] [--output review.json]');
     const cbomImportsFile = values['cbom-imports'];
     assert.ok(cbomImportsFile === undefined || mode === 'complete', 'Use --cbom-imports with complete');
     const destination = values.output === undefined ? undefined : resolve(values.output);
     if (destination !== undefined) assert.ok(!lstatSync(destination, { throwIfNoEntry: false }), 'Pilot capture output already exists');
-    const { config, scope, input } = readPilotConfig(filename, Boolean(offlineStage || reapproval));
+    const { config, scope, input } = readPilotConfig(filename, Boolean(offlineStage || reapproval || verifyInspection));
     const prior = checkpoint && readJSON(checkpoint);
     const requireLive = values['require-live-evidence'];
     let artifact;
@@ -488,6 +603,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const next = readPilotConfig(extra[0], true);
       assert.equal(hash(next.scope.verification), hash(scope.verification), 'Use the same independently trusted verification file for both baselines');
       artifact = verifyPilotReapproval({ capture: prior, input }, { capture: readJSON(extra[1]), input: next.input }, scope, requireLive);
+    } else if (verifyInspection) {
+      artifact = verifyPilotBaselineInspection(prior, input, scope, requireLive);
     } else if (offlineStage) {
       artifact = verifyCheckpoint(offlineStage, prior, input, scope, requireLive);
     } else {
@@ -497,6 +614,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const content = JSON.stringify(artifact) + '\n';
     if (destination === undefined) process.stdout.write(content);
     else publishCapture(destination, content);
+    const inspection = verifyInspection ? artifact : mode === 'inspect-baseline' ? artifact.review : null;
+    if (inspection?.status === 'hold') process.exitCode = 1;
   } catch (error) {
     console.error(error.message.split('\n')[0]);
     process.exitCode = 2;
