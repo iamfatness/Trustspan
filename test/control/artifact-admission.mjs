@@ -548,18 +548,23 @@ try {
   ++clock;
   assert.equal(await settle('settlement-policy-stale', candidateFile, candidateManifest, candidateGit), true);
   const stillAccepted = trust.healthReport(targetId, settlement.id, clock);
+  const stillAcceptedImpact = lookupSigner(retired, clock);
   let pendingSignerImpact;
   ++clock;
   assert.equal(await settle('settlement-recovered', candidateFile, candidateManifest, candidateGit, () => {
     pendingSignerImpact = lookupSigner(successorPublisher, clock);
   }), true);
   const missing = trust.healthReport(targetId, settlement.id, clock);
+  const missingImpact = lookupSigner(retired, clock);
   const operation = hash('settlement-recovered');
   await checkRetirement(operation, baselineFile);
   const mismatched = trust.healthReport(targetId, settlement.id, clock);
+  const mismatchedImpact = lookupSigner(retired, clock);
   await checkRetirement(operation, retiredFile);
   const rejected = trust.healthReport(targetId, settlement.id, clock);
-  const artifactRuntimeRetirement = { stillAccepted, missing, mismatched, rejected };
+  const rejectedImpact = lookupSigner(retired, clock);
+  const artifactRuntimeRetirement = { stillAccepted, missing, mismatched, rejected,
+    impact: { stillAccepted: stillAcceptedImpact, missing: missingImpact, mismatched: mismatchedImpact, rejected: rejectedImpact } };
   const { incident: settlementIncident } = openSignedEnvelope(failed, 'workflow-health', [scope.coordinator]).payload;
   const settlementRecovery = trust.exportIncident(targetId, settlement.id, settlementIncident.id);
   assert.equal(verifyTrustExport(settlementRecovery, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
