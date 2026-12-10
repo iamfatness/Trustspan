@@ -1651,6 +1651,8 @@ node src/trust-portfolio.mjs portfolio-input.json --roster reviewer-roster.json 
 
 Provide the roster independently of the evidence manifest. The verifier rejects missing or unexpected workflows and changed verification files. The report records the roster digest under `scope`. Without a roster, `scope.source` is `submitted-workflows` and the totals describe the entries supplied in the packet. Retain the roster with the signed exports for offline replay.
 
+For each workflow whose transition readiness is part of a fixed-scope review, include `transitionApprovalSha256` in that workflow's roster entry. Compute it from the exact signed transition approval using the same canonical JSON hash command as for the verification file. Connected capture and offline review require the matching approval when the roster pins its digest. This also applies when an operator supplies a previously captured transition report. Older rosters with no approval digest can still be replayed.
+
 To hand off a fixed-scope review, sign it with a reviewer-held Ed25519 key separate from the target coordinator, evidence publishers, and target approvers. Signing requires the roster and signed incident coverage across monitoring sessions for every workflow. Share the manifest, referenced exports, roster, and signed review. Obtain the reviewer public key from the reviewer through a trusted channel before verification. The verifier checks that the submitted evidence and roster match the signed digests and recomputes the report at the signing time using the recorded reporting cutoff.
 
 ```sh
