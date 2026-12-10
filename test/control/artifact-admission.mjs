@@ -13,9 +13,9 @@ import { digestArtifact, observeAdmission, observeDeployedArtifact, signArtifact
 import { verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
 import { hash } from '../../src/release-state.mjs';
 import { ReleaseStore } from '../../src/release-store.mjs';
-import { inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
+import { captureWorkflowCbom, inventoryCbom, signCbom } from '../../src/trust-cbom.mjs';
 import { createArtifactWorkflowVerifier } from '../../src/trust-artifact-runtime.mjs';
-import { verifyCbomCoverage } from '../../src/trust-cbom-coverage.mjs';
+import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { signConsumerEvidence } from '../../src/trust-consumers.mjs';
 import { signDecision } from '../../src/trust-decisions.mjs';
 import { TrustGraph } from '../../src/trust-graph.mjs';
@@ -421,7 +421,7 @@ try {
   delete relabeled.graph.documents[provenSigner.sources[0].reference];
   assert.throws(() => verifyTrustExport(seal(relabeled, coordinator.privateKey), 'trust-graph-impact', scope), /Artifact release proof is missing/);
   const { bom, mtlsReceipts } = inventoryCbom(trust, { map: () => ({ certificates: [] }) }, targetId, inventoryAt, inventory, [], true);
-  const files = bom.components.filter(item => item.type === 'file');
+  const files = bom.components.filter(item => item['bom-ref'].startsWith('urn:trustspan:artifact:'));
   assert.equal(files.length, 3);
   const installedRef = files.find(item => item.properties.some(property => property.value.startsWith('observed:')))['bom-ref'];
   assert.ok(bom.dependencies.some(item => item.ref === bom.services[0]['bom-ref'] && item.dependsOn.includes(installedRef)));
@@ -429,7 +429,11 @@ try {
   const inventoryProof = signCbom(bom, trust.scope(targetId), mtlsReceipts);
   const inventoryHealth = trust.healthReport(targetId, workflow.id, inventoryAt);
   const coverage = (document, release) => verifyCbomCoverage(document, inventoryHealth, scope, Date.now(), release);
-  assert.equal(coverage(inventoryProof, releaseExport).artifactDeployment.artifactRef, installedRef);
+  const installedCoverage = coverage(inventoryProof, releaseExport);
+  assert.equal(installedCoverage.artifactDeployment.artifactRef, installedRef);
+  const legacyRuntime = installedCoverage.pairs[0].artifactRuntime;
+  assert.deepEqual([legacyRuntime.coverage, legacyRuntime.algorithmCoverage], ['observed', 'unknown']);
+  assert.notEqual(legacyRuntime.operation.artifactRef, installedRef);
   const scopedInventory = inventoryCbom(trust, { map: () => ({ certificates: [] }) }, targetId, inventoryAt, inventory, [], true,
     { workflowId: workflow.id });
   const scopedCoverage = coverage(signCbom(scopedInventory.bom, trust.scope(targetId), scopedInventory.mtlsReceipts), releaseExport);
@@ -538,12 +542,18 @@ try {
     return recorded;
   }
   const runtimeReport = () => trust.runtimeReport(targetId, settlement.id, clock, { includeWindowReceipts: true }).evidence;
+  const runtimeCbom = (at = clock) => {
+    const inventory = inventoryCbom(trust, null, targetId, at, undefined, [], true, { workflowId: settlement.id });
+    return captureWorkflowCbom(trust, targetId, settlement.id, inventory, at);
+  };
+  const artifactRuntimeCbom = { noObservation: runtimeCbom() };
   ++clock;
   assert.equal(await settle('settlement-ready', candidateFile, candidateManifest, candidateGit), true);
   ++clock;
   assert.equal(await settle('settlement-mismatch', baselineFile, candidateManifest, candidateGit), false);
   const failed = trust.healthReport(targetId, settlement.id, clock);
   const rejectedRuntime = runtimeReport();
+  artifactRuntimeCbom.denied = runtimeCbom();
   const rejectedSignerImpact = lookupSigner(successorPublisher, clock);
   ++clock;
   assert.equal(await settle('settlement-policy-stale', candidateFile, candidateManifest, candidateGit), true);
@@ -553,6 +563,7 @@ try {
   ++clock;
   assert.equal(await settle('settlement-recovered', candidateFile, candidateManifest, candidateGit, () => {
     pendingSignerImpact = lookupSigner(successorPublisher, clock);
+    artifactRuntimeCbom.pending = runtimeCbom();
   }), true);
   const missing = trust.healthReport(targetId, settlement.id, clock);
   const missingImpact = lookupSigner(retired, clock);
@@ -563,6 +574,16 @@ try {
   await checkRetirement(operation, retiredFile);
   const rejected = trust.healthReport(targetId, settlement.id, clock);
   const rejectedImpact = lookupSigner(retired, clock);
+  artifactRuntimeCbom.recovered = runtimeCbom();
+  artifactRuntimeCbom.expired = runtimeCbom(clock + 60_000);
+  const { payload: cbomClaim } = openSignedEnvelope(artifactRuntimeCbom.pending.inventory, 'trust-cbom', [scope.coordinator]);
+  const pathLinks = cbomClaim.bom.dependencies.find(item => item.ref === cbomClaim.bom.services[0]['bom-ref']);
+  const unsupported = pathLinks.dependsOn.find(ref => ref.startsWith('urn:trustspan:runtime-artifact:'));
+  assert.ok(unsupported);
+  pathLinks.dependsOn = pathLinks.dependsOn.filter(ref => ref !== unsupported);
+  cbomClaim.bom.components = cbomClaim.bom.components.filter(component => component['bom-ref'] !== unsupported);
+  const forgedCbom = { ...artifactRuntimeCbom.pending, inventory: seal(cbomClaim, trust.scope(targetId).privateKey) };
+  assert.throws(() => verifyWorkflowCbomEvidence(forgedCbom, scope, clock), /runtime artifact dependencies differ/);
   const artifactRuntimeRetirement = { stillAccepted, missing, mismatched, rejected,
     impact: { stillAccepted: stillAcceptedImpact, missing: missingImpact, mismatched: mismatchedImpact, rejected: rejectedImpact } };
   const { incident: settlementIncident } = openSignedEnvelope(failed, 'workflow-health', [scope.coordinator]).payload;
@@ -598,7 +619,7 @@ try {
       candidateDeploymentIncident, recoveredDeploymentIncident,
       monitoringPolicyChange: { switchedHealth, switchedPolicy, resumedMonitoring },
       inventory: inventoryProof, health: inventoryHealth, rollbackInventory, rollbackHealth,
-      rollbackImpact, replacementImpact, algorithmImpact, expiredImpact, artifactRuntime, artifactRuntimeRetirement,
+      rollbackImpact, replacementImpact, algorithmImpact, expiredImpact, artifactRuntime, artifactRuntimeRetirement, artifactRuntimeCbom,
       artifactSignerLookups: { mismatch: mismatchSignerImpact, rollback: rollbackSignerImpact, current: currentSignerImpact,
         replaced: replacedSignerImpact, expired: expiredSignerImpact, scoped: scopedSignerImpact,
         runtime: { rejected: rejectedSignerImpact, pending: pendingSignerImpact } } }, null, 2) + '\n');

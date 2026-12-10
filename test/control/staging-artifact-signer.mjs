@@ -12,6 +12,8 @@ import { accessSessionKind } from '../../src/release-identity.mjs';
 import { verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
 import { approvalRequest, gitCommit, hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { createArtifactWorkflowVerifier } from '../../src/trust-artifact-runtime.mjs';
+import { cbomReference } from '../../src/trust-cbom.mjs';
+import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { httpsProbeAuthority, pathChecks } from '../../src/trust-vantages.mjs';
@@ -104,6 +106,7 @@ async function capture(directory, revision, context) {
   }
   const base = '/trust-workflows/' + workflow + '/' + workflow;
   const getHealth = () => api('reviewer', base + '/health-export');
+  const getCbom = () => api('reviewer', '/trust-settings/' + workflow + '/cbom?format=evidence&workflow=' + workflow);
   const lookup = async fingerprint => (await api('reviewer', '/trust-settings/' + workflow + '/graph-impact', query(fingerprint))).evidence;
   const { path } = json(join(directory, 'workflow.json'));
   const observerKey = read('observer.key');
@@ -214,6 +217,7 @@ async function capture(directory, revision, context) {
   const releases = {};
   const reports = {};
   const health = {};
+  const runtimeCbom = {};
   for (const [index, stage] of stages.entries()) {
     const baseline = index === 0 ? 'bootstrap' : 'predecessor';
     const previousAsset = 'predecessor';
@@ -251,9 +255,13 @@ async function capture(directory, revision, context) {
       'node', '/app/src/release-cli.mjs', 'observe-artifact', '--config', '/observer/verification.json',
       '--artifact', '/artifact/checkout.bin', '--request', '/dev/stdin', '--key', '/observer/deployment.key'], JSON.stringify(request)));
     assert.equal((await api('operator', releasePath + '/observe', { observation, artifactDeployment })).status, 'monitoring');
-    if (index === 0) reports.beforeRuntime = await lookup(fingerprints[index]);
+    if (index === 0) {
+      reports.beforeRuntime = await lookup(fingerprints[index]);
+      runtimeCbom.before = await getCbom();
+    }
     health[stage] = await recordOrder(stage, issued[stage], index === 1 && (async () => {
       reports.runtimePending = await lookup(fingerprints[index]);
+      runtimeCbom.pending = await getCbom();
     }));
     assert.equal((await api('operator', releasePath + '/complete', {})).status, 'verified');
     releases[stage] = await api('reviewer', releasePath + '/export');
@@ -265,13 +273,19 @@ async function capture(directory, revision, context) {
     process.stderr.write('Verified mounted bytes and checkout acknowledgment for the ' + stage + ' release\n');
   }
   reports.former = await lookup(fingerprints[0]);
-  return { verification, session, releases, receipts, reports, health, retirement };
+  runtimeCbom.recovered = await getCbom();
+  return { verification, session, releases, receipts, reports, health, retirement, runtimeCbom };
 }
 
 function verify(packet, revision, requirement) {
   const hasRetirement = Object.hasOwn(packet, 'retirement');
-  requireShape(packet, ['verification', 'session', 'releases', 'receipts', 'reports', 'health', ...(hasRetirement ? ['retirement'] : [])]);
-  if (requirement === '--require-runtime-retirement') assert.ok(hasRetirement, 'Missing owned-staging runtime retirement checkpoints');
+  const hasCbom = Object.hasOwn(packet, 'runtimeCbom');
+  requireShape(packet, ['verification', 'session', 'releases', 'receipts', 'reports', 'health', ...(hasRetirement ? ['retirement'] : []),
+    ...(hasCbom ? ['runtimeCbom'] : [])]);
+  if (requirement === '--require-runtime-cbom') assert.ok(hasCbom, 'Missing owned-staging runtime CBOM checkpoints');
+  if (hasCbom || ['--require-runtime-retirement', '--require-runtime-cbom'].includes(requirement)) {
+    assert.ok(hasRetirement, 'Missing owned-staging runtime retirement checkpoints');
+  }
   const hasRuntime = Object.hasOwn(packet.reports, 'beforeRuntime');
   if (requirement || hasRetirement) assert.ok(hasRuntime, 'Missing owned-staging runtime artifact signer reports');
   requireShape(packet.reports, ['before', 'awaitingBytes', 'predecessor', 'successor', 'former',
@@ -373,6 +387,39 @@ function verify(packet, revision, requirement) {
       }
     }
   }
+  if (hasCbom) {
+    requireShape(packet.runtimeCbom, ['before', 'pending', 'recovered']);
+    const { deployedArtifact, artifact } = proofs.successor.result;
+    const ref = (kind, value) => cbomReference(scope.selected.targetSha256, kind, value);
+    const [qualified] = pathChecks(states.successor.paths[0]);
+    for (const [label, outcome] of [['before', 'missing'], ['pending', 'missing'], ['recovered', 'passed']]) {
+      const evidence = packet.runtimeCbom[label];
+      const checkpoint = readHealth(evidence.health);
+      const verified = verifyWorkflowCbomEvidence(evidence, scope, Date.now(), label === 'recovered' ? packet.releases.successor : undefined);
+      assert.deepEqual([verified.workflow, verified.requiredPairs, verified.workflowHealthBound], [workflow, 1, true]);
+      const [{ path, observer: vantage, supportGroup, artifactRuntime }] = verified.pairs;
+      assert.deepEqual([path, vantage, supportGroup], [artifact.workflow.path, observer, owner]);
+      assert.equal(artifactRuntime.coverage, label === 'before' ? 'unknown' : 'observed');
+      assert.equal(artifactRuntime.algorithmCoverage, artifactRuntime.coverage);
+      assert.equal(artifactRuntime.retirement, label === 'recovered' ? 'rejected' : 'unknown');
+      if (label === 'before') {
+        assert.equal(artifactRuntime.operation, undefined);
+        continue;
+      }
+      const [check] = pathChecks(checkpoint.paths[0]);
+      assert.equal(check.operationSha256, qualified.operationSha256);
+      assert.deepEqual(check.decisions[0].evidence, qualified.decisions[0].evidence);
+      assert.equal(check.outcome.status, outcome);
+      assert.deepEqual([artifactRuntime.operation.artifactRef, artifactRuntime.operation.signerRef, artifactRuntime.operation.signatureAlgorithm],
+        [ref('runtime-artifact', deployedArtifact.sha256), ref('runtime-artifact-signer', artifact.candidate.signer), 'Ed25519']);
+      assert.equal(artifactRuntime.operation.receiptSha256, hash(check.decisions[0].evidence));
+      if (label === 'recovered') {
+        assert.equal(verified.artifactDeployment.artifactRef, ref('artifact', deployedArtifact.sha256));
+        assert.equal(artifactRuntime.control.receiptSha256, hash(qualified.decisions[1].evidence));
+        assert.deepEqual(check.outcome.evidence, qualified.outcome.evidence);
+      }
+    }
+  }
   assert.equal(proofs.predecessor.receipt.appUidSha256, proofs.successor.receipt.appUidSha256);
   assert.notEqual(proofs.predecessor.receipt.podUidSha256, proofs.successor.receipt.podUidSha256);
   assert.notEqual(proofs.predecessor.result.artifact.candidate.signer, proofs.successor.result.artifact.candidate.signer);
@@ -438,7 +485,8 @@ function verify(packet, revision, requirement) {
   }
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow, argoDeploymentsVerified: 2,
     mountedBytesVerified: true, heldWithoutByteObservation: true, sameOrderRecoveryVerified: true, supersededSignerExcluded: true,
-    ...(hasRuntime && { runtimeSignerLookupVerified: true }), ...(hasRetirement && { runtimeRetirementVerified: true }) };
+    ...(hasRuntime && { runtimeSignerLookupVerified: true }), ...(hasRetirement && { runtimeRetirementVerified: true }),
+    ...(hasCbom && { runtimeArtifactCbomVerified: true }) };
 }
 
 const [mode, file, revision, context] = process.argv.slice(2);
@@ -448,7 +496,8 @@ if (mode === 'prepare') {
 } else {
   assert.match(revision, gitCommit);
   const packet = mode === 'capture' ? await capture(file, revision, context) : json(file);
-  assert.ok(mode === 'capture' ? context : !context || ['--require-runtime-signer-lookup', '--require-runtime-retirement'].includes(context));
-  const result = verify(packet, revision, mode === 'capture' ? '--require-runtime-retirement' : context);
+  assert.ok(mode === 'capture' ? context : !context ||
+    ['--require-runtime-signer-lookup', '--require-runtime-retirement', '--require-runtime-cbom'].includes(context));
+  const result = verify(packet, revision, mode === 'capture' ? '--require-runtime-cbom' : context);
   console.log(JSON.stringify(mode === 'capture' ? packet : result));
 }
