@@ -161,6 +161,30 @@ assert.equal(checked.verifierReceiptsVerified, 6);
 assert.equal(checked.totals.unknown, 1, 'A missing verifier receipt remains Unknown despite transport success');
 assert.equal(checked.totals.failed, 1, 'An accepted decision for the wrong audience fails policy');
 const delegateHealth = trust.healthReport(target, workflow.id, cutoff);
+const verifierCoverage = verifyWorkflowCoverage(delegateHealth, scope, cutoff);
+assert.equal(verifierCoverage.verifierCoverageBasisVerified, true);
+assert.deepEqual(verifierCoverage.pairs[0].receipts.filter(item => item.kind === 'verifier-decision')
+  .map(({ purpose, freshness, coverageDeadline }) => [purpose, freshness, coverageDeadline]), [
+  ['operation', 'missing', time(60_020)], ['retirement', 'missing', time(60_021)],
+]);
+const { payload: silentHealth } = openSignedEnvelope(delegateHealth, 'workflow-health', [coordinator.publicKey]);
+const [op, retired] = silentHealth.paths[0].decisions;
+assert.equal(op.coverageBasis.probeReceivedAt, time(19));
+assert.equal(op.coverageBasis.decisionReceivedAt, time(20));
+assert.equal(retired.coverageBasis.decisionReceivedAt, time(21));
+const changeCoverage = change => {
+  const altered = structuredClone(silentHealth);
+  change(altered.paths[0].decisions);
+  return verifyWorkflowCoverage(seal(altered, coordinator.privateKey), scope, cutoff);
+};
+assert.throws(() => changeCoverage(records => { records[0].coverageBasis = retired.coverageBasis; }),
+  /Verifier deadline basis differs from the required decision purpose/);
+assert.throws(() => changeCoverage(records => { records[1].coverageExpiresAt = time(60_020); }),
+  /Verifier coverage deadline differs from its signed basis/);
+assert.throws(() => changeCoverage(records => { records[0].coverageBasis.decisionReceivedAt = time(60_026); }),
+  /Deadline basis decision receipt is outside the workflow evidence cutoff/);
+assert.throws(() => changeCoverage(records => { records[0].coverageBasis.probe = silentHealth.paths[0].evidence; }),
+  /Verifier deadline basis refers to another probe operation/);
 const readiness = verifyTransitionCoverage(transition.evidence, delegateHealth, scope, cutoff, {
   schemaVersion: 1, purpose, acceptedSelections: [successor], minimumAdoptionPercent: 70, minimumAttemptsPerCohort: 7,
 }).readiness;
@@ -307,5 +331,14 @@ assert.equal(recoveredIdentity.presented.actorRef, expectedActor);
 assert.equal(recoveredIdentity.presented.principalRef, expectedPrincipal);
 assert.deepEqual(inventoryAt(181016).delegatedIdentity,
   { actorRef: expectedActor, principalRef: expectedPrincipal, source: rule.source, coverage: 'unknown' });
+check('verifier-outage', 181019, 'live', 181019, pinned);
+publish('verifier-outage', 181020, { result: 'unverified', reason: 'source-unavailable' }, verifier.privateKey, pinned);
+const outageHealth = trust.healthReport(target, workflow.id, now + 181020);
+const outageCoverage = verifyWorkflowCoverage(outageHealth, scope, now + 181020);
+const outageDecision = outageCoverage.pairs[0].receipts.find(item => item.kind === 'verifier-decision' && item.purpose === 'operation');
+assert.equal(outageCoverage.verifierCoverageBasisVerified, true);
+assert.equal(outageCoverage.status, 'unverified');
+assert.equal(outageDecision.freshness, 'current');
+assert.equal(outageDecision.coverageDeadline, time(181017));
 db.close();
 console.log('Verified signed decisions, delegated identity scope, current shared causes across upgrade, rollout holds, recovery, and verifier staleness.');

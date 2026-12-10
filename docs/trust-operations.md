@@ -1521,6 +1521,8 @@ Open **Trust health** to see an expired probe, application outcome, or verifier 
 
 When the application acknowledgement is missing past its deadline, Trust health shows **Application coverage overdue** alongside the current probe. A current signed workflow-health export includes the earlier terminal application receipt and its matching probe when they set that deadline. Offline review verifies their operation, path, signer, and cutoff, and reports `applicationCoverageBasisVerified`. If the workflow has no prior qualifying outcome in the monitoring session, the deadline starts at enrollment into that session.
 
+An overdue verifier uses the same signed proof. The latest terminal operation decision and retired-credential check set independent deadlines for their respective purposes. The health export carries each relevant decision and its matching probe, and offline review reports `verifierCoverageBasisVerified`. Trust health shows the overdue decision or retired-credential check beside the affected observer.
+
 Download the signed workflow-health export and the trusted verification configuration for its target. Use the same command before a pilot fault and after its recovery.
 
 ```sh
