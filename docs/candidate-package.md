@@ -292,13 +292,20 @@ The `graph-source-qualification` directory contains a separate fixture in which 
 node src/trust-graph-source-review.mjs --verify-qualification graph-source-qualification/verification.json graph-source-qualification/qualification.json
 ```
 
+To check the envelope format without a coordinator or collector credential, pass the unsigned fixture, the adapter-signed envelope and the fixture signer's public key from `graph-source-lifecycle`:
+
+```sh
+node src/trust-graph-source-review.mjs --verify-envelope graph-source-lifecycle/adapter-snapshot.json \
+  graph-source-lifecycle/adapter-envelope.json graph-source-lifecycle/adapter-public.pem
+```
+
 The `graph-source-lifecycle` fixture combines expiry, refresh, and retry verification for one enrollment and one repeated query. The Helm acceptance job publishes `trustspan-installed-adapter-lifecycle` separately as owned-staging evidence. The Python adapter and OpenSSL sign the original snapshot and submit it over HTTPS. Offline review checks the installed build, collector scope, source expiry, refresh, duplicate and older receipts, and accountable owner after restoration. The same artifact also carries `path-scope.json`. It shows a call awaiting review, confirmed as optional, Unknown while its source is unavailable, and absent after a complete refresh. An operator removes the call from scope and the coordinator starts a new monitoring revision. The signed incident stays open after transport succeeds and closes after the application acknowledges the same checkout operation. Verify the packet offline with `node test/control/staging-graph-path-scope.mjs path-scope.json verification.json <source-commit>`. New candidate runs also publish a signed review from a separate staged reviewer, the exact Python adapter, and the findings. The separate review can be replayed offline using the following command alongside the fixture review. Independent team qualification remains open. [Adapter acceptance procedure](trust-operations.md#exercise-an-independently-implemented-graph-source)
 
 ```sh
 node src/trust-graph-source-review.mjs --verify-lifecycle graph-source-lifecycle/verification.json graph-source-lifecycle/lifecycle.json
 node src/trust-graph-source-review.mjs --verify-adapter-review installed-adapter-lifecycle/verification.json \
   installed-adapter-lifecycle/lifecycle.json owned-staging-reviewers installed-adapter-lifecycle/graph-source-adapter.py \
-  installed-adapter-lifecycle/findings.txt installed-adapter-lifecycle/adapter-review.json
+  installed-adapter-lifecycle/findings.txt installed-adapter-lifecycle/adapter-review.json --require-recovery-receipts
 ```
 
 ## Verify the shared CA cutover on a current candidate

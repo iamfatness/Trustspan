@@ -52,8 +52,8 @@ jobs:
           sudo unshare --net -- "$(command -v node)" src/trust-graph-source-review.mjs --verify-adapter-review \
             "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/verification.json" "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/lifecycle.json" \
             owned-staging-reviewers "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/graph-source-adapter.py" \
-            "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/findings.txt" "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/adapter-review.json" \
-            | jq -e '.evidenceClass == "owned-staging"'
+            "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/findings.txt" "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/adapter-review.json" --require-recovery-receipts \
+            | jq -e '.evidenceClass == "owned-staging" and .recoveryReceiptsVerified'
           node src/trust-verify.mjs trust-graph-impact "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/after-recovery.json" \
             "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/verification.json" | jq -e '.workflowDependency.confidence == "confirmed"'
           sudo unshare --net -- "$(command -v node)" test/control/staging-graph-path-scope.mjs \

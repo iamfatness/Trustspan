@@ -130,7 +130,11 @@ jobs:
             rehearsal/graph-source-lifecycle/incident-lifecycle.json --require-incident --require-recovery-receipts
           node "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-adapter-review rehearsal/graph-source-lifecycle/verification.json \
             rehearsal/graph-source-lifecycle/incident-lifecycle.json fixture-reviewers "$RUNNER_TEMP/cli/src/trust-graph.mjs" \
-            rehearsal/graph-source-lifecycle/findings.txt rehearsal/graph-source-lifecycle/adapter-review.json
+            rehearsal/graph-source-lifecycle/findings.txt rehearsal/graph-source-lifecycle/adapter-review.json --require-recovery-receipts
+          sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-graph-source-review.mjs" --verify-envelope \
+            rehearsal/graph-source-lifecycle/adapter-snapshot.json rehearsal/graph-source-lifecycle/adapter-envelope.json \
+            rehearsal/graph-source-lifecycle/adapter-public.pem \
+            | jq -e '.coverage == "complete" and .relationships > 0'
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/portfolio-input.json --roster rehearsal/workflow-portfolio/reviewer-roster.json --verify-review rehearsal/workflow-portfolio/signed-review.json --reviewer-key rehearsal/workflow-portfolio/reviewer-public.pem
           node "$RUNNER_TEMP/cli/src/trust-portfolio.mjs" rehearsal/workflow-portfolio/handoff-cutoff.json \
             --roster rehearsal/workflow-portfolio/handoff-roster.json --verify-review rehearsal/workflow-portfolio/handoff-signed-review.json \
@@ -682,8 +686,8 @@ jobs:
             --mount "type=bind,src=$RUNNER_TEMP/evidence/installed-adapter-lifecycle,dst=/adapter,readonly" \
             --workdir /app --entrypoint node "trustspan-coordinator:$RELEASE_VERSION" \
             src/trust-graph-source-review.mjs --verify-adapter-review /adapter/verification.json /adapter/lifecycle.json \
-            owned-staging-reviewers /adapter/graph-source-adapter.py /adapter/findings.txt /adapter/adapter-review.json \
-            | jq -e '.evidenceClass == "owned-staging"'
+            owned-staging-reviewers /adapter/graph-source-adapter.py /adapter/findings.txt /adapter/adapter-review.json --require-recovery-receipts \
+            | jq -e '.evidenceClass == "owned-staging" and .recoveryReceiptsVerified'
           docker run --rm --pull never --network none --read-only \
             --mount "type=bind,src=$RUNNER_TEMP/cli,dst=/kit,readonly" \
             --mount "type=bind,src=$RUNNER_TEMP/evidence/installed-adapter-lifecycle,dst=/adapter,readonly" \

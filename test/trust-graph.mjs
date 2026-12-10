@@ -243,6 +243,7 @@ assert.equal(staleSummary.workflowDependency.confidence, 'unknown');
 let ingestionReceipts;
 let ingestionBundles;
 let submittedRecovery;
+let adapterEnvelopeEvidence;
 const adapterDirectory = mkdtempSync(join(tmpdir(), 'trustspan-graph-adapter-'));
 try {
   const signingKeyFile = join(adapterDirectory, 'adapter-key.pem');
@@ -256,6 +257,28 @@ try {
   assert.throws(() => graph.observe(target, workflow.id, signSnapshot({ ...snapshot, enrollment: hash('old enrollment') }),
     start + 60_020), /enrollment|enrolled/);
   const current = signSnapshot(snapshot);
+  adapterEnvelopeEvidence = { snapshot, document: current };
+  const partialSnapshot = { ...snapshot, coverage: 'partial' };
+  const unavailableSnapshot = { ...snapshot, coverage: 'unavailable', edges: [] };
+  const wireCheck = fileURLToPath(new URL('../src/trust-graph-source-review.mjs', import.meta.url));
+  const expectedFile = join(adapterDirectory, 'expected.json');
+  const envelopeFile = join(adapterDirectory, 'signed.json');
+  const publicKeyFile = join(adapterDirectory, 'adapter-public.pem');
+  writeFileSync(publicKeyFile, runtime.publicKey);
+  const verifyWire = () => execFileSync(process.execPath, [wireCheck, '--verify-envelope', expectedFile, envelopeFile, publicKeyFile],
+    { encoding: 'utf8', stdio: 'pipe' });
+  for (const [expected, envelope] of [[snapshot, current], [partialSnapshot, signSnapshot(partialSnapshot)],
+    [unavailableSnapshot, signSnapshot(unavailableSnapshot)]]) {
+    writeFileSync(expectedFile, JSON.stringify(expected));
+    writeFileSync(envelopeFile, JSON.stringify(envelope));
+    assert.deepEqual(JSON.parse(verifyWire()), { schemaVersion: 1, source: expected.source, signer: evidenceKeyId(runtime.publicKey),
+      coverage: expected.coverage, relationships: expected.edges.length, snapshotSha256: hash(envelope) });
+  }
+  writeFileSync(expectedFile, JSON.stringify(snapshot));
+  assert.throws(verifyWire, error => error.status === 2 && /differs from the expected input/.test(error.stderr));
+  writeFileSync(envelopeFile, JSON.stringify(current));
+  writeFileSync(publicKeyFile, observer.publicKey);
+  assert.throws(verifyWire, error => error.status === 2 && /Untrusted signer/.test(error.stderr));
   submittedRecovery = current;
   const older = signSnapshot({ ...snapshot, observedAt: at(60_019), coverage: 'unavailable', edges: [] });
   const submitted = [current, current, older];
@@ -277,9 +300,7 @@ try {
   assert.throws(() => verifyTrustExport(seal({ ...valid, targetSha256: hash('another target') }, coordinator.privateKey),
     graphSourceReceiptKind, scope));
 } finally {
-  rmSync(join(adapterDirectory, 'adapter-key.pem'), { force: true });
-  rmSync(join(adapterDirectory, 'snapshot.json'), { force: true });
-  rmdirSync(adapterDirectory);
+  rmSync(adapterDirectory, { recursive: true, force: true });
 }
 const restored = reviewAt(60_023);
 assert.equal(restored.matches.find(match => match.node.id === active.root).confidence, 'confirmed');
@@ -964,6 +985,7 @@ const findings = 'The checkout incident remained open across the adapter refresh
 const reviewEvidence = { team: 'fixture-reviewers', implementation: adapterImplementation, findings: Buffer.from(findings) };
 const signedAdapterReview = approveGraphAdapterReview(adapterIncidentLifecycle, reviewEvidence, scope, approver.privateKey);
 const verifiedAdapterReview = verifyGraphAdapterReview(signedAdapterReview, adapterIncidentLifecycle, reviewEvidence, scope);
+assert.equal(verifiedAdapterReview.recoveryReceiptsVerified, true);
 assert.equal(verifiedAdapterReview.reviewer, evidenceKeyId(approver.publicKey));
 assert.equal(verifiedAdapterReview.incident, currentIncident.id);
 assert.equal(verifiedAdapterReview.evidenceClass, 'fixture');
@@ -981,6 +1003,25 @@ assert.throws(() => approveGraphAdapterReview(adapterIncidentLifecycle, reviewEv
   /requires an independent approval key/);
 assert.throws(() => approveGraphAdapterReview(adapterIncidentLifecycle, reviewEvidence, scope, approver.privateKey, adapterStart + 60_008),
   /after verified workflow recovery/);
+const { payload: legacyClosingProof } = openSignedEnvelope(incident, 'trust-incident', [scope.coordinator]);
+const closing = legacyClosingProof.checks.at(-1);
+delete closing.probeReceiptCutoff;
+delete closing.applicationCoverageBasis;
+delete closing.verifierCoverageBasis;
+delete closing.incidentCoverageBasis;
+for (const path of closing.paths) {
+  delete path.probeReceivedAt;
+  for (const location of path.locations ?? []) delete location.probeReceivedAt;
+}
+const legacyLifecycle = { ...adapterIncidentLifecycle, incident: seal(legacyClosingProof, coordinator.privateKey) };
+const legacyProof = verifyGraphSourceLifecycle(legacyLifecycle, scope);
+assert.equal(legacyProof.incident.recoveryReceiptTimingVerified, undefined);
+assert.throws(() => approveGraphAdapterReview(legacyLifecycle, reviewEvidence, scope, approver.privateKey),
+  /requires recorded probe and application receipts/);
+const { payload: legacyReviewClaim } = openSignedEnvelope(signedAdapterReview, 'trust-graph-adapter-review', scope.trust.approvalKeys);
+delete legacyReviewClaim.recoveryReceiptsVerified;
+const legacyAdapterReview = seal({ ...legacyReviewClaim, lifecycleSha256: legacyProof.lifecycleSha256 }, approver.privateKey);
+assert.equal(verifyGraphAdapterReview(legacyAdapterReview, legacyLifecycle, reviewEvidence, scope).recoveryReceiptsVerified, undefined);
 
 const keyOffset = Math.max(graphStart + 5, Date.now() - start - 50);
 const verifyKeyTarget = report => verifyTargetTls(report, start + keyOffset + 5);
@@ -1099,6 +1140,9 @@ if (process.env.TRUSTSPAN_GRAPH_LIFECYCLE_EVIDENCE) {
   writeFileSync(join(directory, 'lifecycle.json'), JSON.stringify(lifecycle, null, 2) + '\n');
   writeFileSync(join(directory, 'incident-lifecycle.json'), JSON.stringify(adapterIncidentLifecycle, null, 2) + '\n');
   writeFileSync(join(directory, 'adapter-review.json'), JSON.stringify(signedAdapterReview, null, 2) + '\n');
+  writeFileSync(join(directory, 'adapter-snapshot.json'), JSON.stringify(adapterEnvelopeEvidence.snapshot, null, 2) + '\n');
+  writeFileSync(join(directory, 'adapter-envelope.json'), JSON.stringify(adapterEnvelopeEvidence.document, null, 2) + '\n');
+  writeFileSync(join(directory, 'adapter-public.pem'), runtime.publicKey);
   for (const { file, incident } of receiptCases) {
     writeFileSync(join(directory, file + '.json'), JSON.stringify({ ...adapterIncidentLifecycle, incident }, null, 2) + '\n');
   }
