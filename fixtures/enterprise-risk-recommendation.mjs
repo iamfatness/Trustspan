@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, sign as signBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,6 +15,7 @@ import { approvalRequest, hash } from '../src/release-state.mjs';
 import { ReleaseStore } from '../src/release-store.mjs';
 import { TrustGraph } from '../src/trust-graph.mjs';
 import { signDecision } from '../src/trust-decisions.mjs';
+import { createSignedWebhookVerifier } from '../src/trust-webhook-verifier.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { profileEvidenceRetention, verifyEvidenceRetention } from '../src/trust-retention.mjs';
 import { cirgAdvisory, RiskRecommendations } from '../src/trust-risk.mjs';
@@ -451,6 +452,8 @@ try {
       algorithm: 'Ed25519', team: { id: 'artifact-support', name: 'Artifact support' } },
     { id: 'federated-checkout', profile: 'federated-session', purpose: 'token-signature', field: 'tokenSignatureAlgorithm',
       algorithm: 'RS256', team: { id: 'identity-support', name: 'Identity support' } },
+    { id: 'order-webhook', profile: 'signed-webhook', purpose: 'webhook-signature', field: 'webhookSignatureAlgorithm',
+      algorithm: 'Ed25519', team: { id: 'webhook-support', name: 'Webhook support' } },
   ].map(item => {
     const entry = { id: 'service-' + item.id, name: item.id, ci: { id: 'ci-' + item.id, name: item.id,
       owner: item.team, support: item.team, criticality: 'High' } };
@@ -470,8 +473,12 @@ try {
     const path = draft.edges[0].id;
     const source = id + '-verifier';
     const action = 'verify-transaction';
+    const webhook = profile === 'signed-webhook';
+    const endpointId = 'order-hook';
+    const issuerSha256 = webhook ? hash('Fixture webhook publisher') : null;
+    const audienceSha256 = webhook ? hash(endpointId) : null;
     const rule = { profile, source, action, signer: evidenceKeyId(signatureVerifier.publicKey),
-      issuerSha256: null, audienceSha256: null, retiredCredentialSha256: null };
+      issuerSha256, audienceSha256, retiredCredentialSha256: null };
     const enrollment = trust.confirm(targetId, id, operator.id, { snapshot: hash(signingSnapshot), requiredPaths: [path],
       maxAgeSeconds: 300, successCriterion: 'Complete the signed fixture transaction', decisions: { [path]: rule } }, signatureStart);
     const { version } = enrollment;
@@ -481,11 +488,34 @@ try {
     const recommendation = at => risk.report(targetId, current.advisory.id, 0, at).results;
     const request = { advisory: current.advisory.id, revision: current.revision, workflow: id };
     const binding = { targetSha256: scope.selected.targetSha256, workflow: id, version, path, policy, lane: 'live' };
-    function sign(probe, algorithm, at, result = 'accepted') {
+    const publisher = webhook ? key() : null;
+    let webhookObservedAt;
+    const verifyWebhook = webhook && createSignedWebhookVerifier({ binding: { ...binding, source, action }, endpointId,
+      issuerSha256, activeKeys: [publisher.publicKey], retiredKeys: [], maxSkewSeconds: 5, telemetrySource: 'webhook-runtime' },
+      { decisionKey: signatureVerifier.privateKey, telemetryKey: key().privateKey, acceptDelivery: async () => 'accepted',
+        now: () => webhookObservedAt });
+
+    async function submitDecision(probe, algorithm, at, result = 'accepted') {
+      if (verifyWebhook && (algorithm || result === 'denied')) {
+        webhookObservedAt = Date.parse(probe.observedAt);
+        const timestamp = String(Math.floor(webhookObservedAt / 1000));
+        const messageId = 'order-' + probe.operationSha256;
+        const body = Buffer.from('{"order":"received"}');
+        const signedBody = Buffer.concat([Buffer.from(endpointId + '.' + messageId + '.' + timestamp + '.'), body]);
+        const signature = 'v2a,' + signBytes(null, Buffer.from(digest(signedBody), 'hex'), publisher.privateKey).toString('base64');
+        const { authorized, evidence } = await verifyWebhook({ headers: { 'webhook-id': messageId, 'webhook-timestamp': timestamp,
+          'webhook-signature': signature }, body: result === 'accepted' ? body : Buffer.from('{"order":"changed"}'),
+        operationSha256: probe.operationSha256 });
+        assert.equal(authorized, result === 'accepted');
+        const { payload } = openSignedEnvelope(evidence, 'workflow-verifier', scope.trust.evidenceKeys);
+        assert.equal(payload.webhookSignatureAlgorithm, algorithm ?? undefined);
+        trust.observeDecision(targetId, id, evidence, at);
+        return evidence;
+      }
       const event = { ...binding, profile, source, action, purpose: 'operation', operationSha256: probe.operationSha256,
         eventSha256: hash({ operation: probe.operationSha256, result }), observedAt: probe.observedAt, result,
         reason: result === 'accepted' ? 'authorized' : 'policy-denied', credentialSha256: hash(id + ' signing key'),
-        issuerSha256: null, audienceSha256: null, ...(profile === 'artifact-signature' && { artifactSha256: hash(id + ' artifact') }),
+        issuerSha256, audienceSha256, ...(profile === 'artifact-signature' && { artifactSha256: hash(id + ' artifact') }),
         ...(algorithm && { [field]: algorithm }) };
       const evidence = signDecision(event, signatureVerifier.privateKey);
       trust.observeDecision(targetId, id, evidence, at);
@@ -500,17 +530,17 @@ try {
     }
 
     const at = signatureStart + signatureCases.indexOf(item) * 80_000;
-    sign(probe(at + 1), null, at + 1);
+    await submitDecision(probe(at + 1), null, at + 1);
     const [legacySignature] = recommendation(at + 1);
     assert.equal(legacySignature.checks[0].verifierReceiptStatus, 'verified');
     assert.equal(legacySignature.checks[0].state, 'coverage-gap');
     assert.equal(legacySignature.canNotify, false);
-    sign(probe(at + 2), null, at + 2, 'denied');
+    await submitDecision(probe(at + 2), null, at + 2, 'denied');
     const [deniedSignature] = recommendation(at + 2);
     assert.equal(deniedSignature.canNotify, false);
     assert.equal(deniedSignature.checks[0].verifierStatus, 'denied');
     assert.throws(() => risk.notify(targetId, operator.id, request, at + 2), /fresh signed match/);
-    const previousDecision = sign(probe(at + 3), algorithm, at + 3);
+    const previousDecision = await submitDecision(probe(at + 3), algorithm, at + 3);
     const [match] = recommendation(at + 3);
     assert.ok(match.canNotify);
     assert.deepEqual(match.recipients, [team]);
@@ -530,7 +560,7 @@ try {
     assert.equal(hold.reason, 'fresh-match-required');
     assert.deepEqual(hold.verifierReceiptGaps.map(row => [row.path, row.owner.id, row.probeReceiptStatus, row.verifierReceiptStatus]),
       [[path, team.id, 'verified', 'missing']]);
-    const freshDecision = sign(next, algorithm, at + 8);
+    const freshDecision = await submitDecision(next, algorithm, at + 8);
     const dispatchAt = at + 60_005;
     await trust.deliver(targetId, signingRoutes, sendSigning, dispatchAt);
     assert.deepEqual(deliveries, [{ host: team.id + '.example.invalid', id: queued.id }]);

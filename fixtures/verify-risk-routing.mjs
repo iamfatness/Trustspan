@@ -7,8 +7,9 @@ import { verificationScope } from '../src/release-journal.mjs';
 import { verifyRiskNotification } from '../src/trust-risk-evidence.mjs';
 
 const [directory, source, ...requirements] = process.argv.slice(2);
-assert.ok(directory && requirements.every(flag => ['--require-dispatch-evidence', '--require-probe-receipts', '--require-runtime-signatures'].includes(flag)),
-  'Usage: node fixtures/verify-risk-routing.mjs evidence-directory [source-commit] [--require-dispatch-evidence] [--require-probe-receipts] [--require-runtime-signatures]');
+assert.ok(directory && requirements.every(flag => ['--require-dispatch-evidence', '--require-probe-receipts',
+  '--require-runtime-signatures', '--require-webhook-signature'].includes(flag)),
+  'Usage: node fixtures/verify-risk-routing.mjs evidence-directory [source-commit] [--require-dispatch-evidence] [--require-probe-receipts] [--require-runtime-signatures] [--require-webhook-signature]');
 const read = name => JSON.parse(readFileSync(join(directory, name + '.json'), 'utf8'));
 const scope = verificationScope(read('verification'));
 
@@ -86,30 +87,31 @@ const signingWorkflows = [
 ];
 const hasSigning = signingWorkflows.some(([id]) => existsSync(join(directory, id + '-advisory-held.json')));
 if (requirements.includes('--require-runtime-signatures')) assert.ok(hasSigning, 'Current fixtures require runtime signature advisory evidence');
-if (hasSigning) {
-  for (const [workflow, purpose, algorithm, team] of signingWorkflows) {
-    const held = verifyRiskNotification(read(workflow + '-advisory-held'), scope);
-    const deliveredDocument = read(workflow + '-advisory-delivered');
-    const delivered = verifyRiskNotification(deliveredDocument, scope);
-    const { payload } = openSignedEnvelope(deliveredDocument, 'trust-risk-notification', [scope.coordinator]);
-    const { payload: health } = openSignedEnvelope(payload.workflowHealth, 'workflow-health', [scope.coordinator]);
-    const build = validateCoordinatorBuild(health.coordinatorBuild);
-    if (source) assert.equal(build.sourceRevision, source);
-    assert.deepEqual([held.workflow, delivered.workflow, held.status, delivered.status], [workflow, workflow, 'held', 'delivered']);
-    assert.equal(held.notification, delivered.notification);
-    assert.equal(held.delivery.hold.reason, 'fresh-match-required');
-    assert.deepEqual(held.delivery.hold.verifierReceiptGaps.map(gap => [gap.purpose, gap.probeReceiptStatus, gap.verifierReceiptStatus]),
-      [[purpose, 'verified', 'missing']]);
-    assert.deepEqual(delivered.delivery.recipientGroupsConfirmed, [team]);
-    assert.equal(delivered.delivery.dispatches.length, 1);
-    const [dispatch] = delivered.delivery.dispatches;
-    const [match] = dispatch.matches;
-    assert.deepEqual([match.purpose, match.algorithm, match.owner.id, match.probeReceiptStatus, match.verifierReceiptStatus],
-      [purpose, algorithm, team, 'verified', 'verified']);
-    assert.ok(match.verifierReceiptSha256 && match.verifierReceivedAt > held.delivery.hold.at && match.verifierReceivedAt <= dispatch.at);
-    assert.notEqual(match.verifierReceiptSha256, delivered.matches[0].verifierReceiptSha256);
-  }
+const hasWebhook = existsSync(join(directory, 'order-webhook-advisory-held.json'));
+if (requirements.includes('--require-webhook-signature')) assert.ok(hasWebhook, 'Current fixtures require webhook signature advisory evidence');
+const webhookWorkflows = hasWebhook ? [['order-webhook', 'webhook-signature', 'ED25519', 'webhook-support']] : [];
+for (const [workflow, purpose, algorithm, team] of [...(hasSigning ? signingWorkflows : []), ...webhookWorkflows]) {
+  const held = verifyRiskNotification(read(workflow + '-advisory-held'), scope);
+  const deliveredDocument = read(workflow + '-advisory-delivered');
+  const delivered = verifyRiskNotification(deliveredDocument, scope);
+  const { payload } = openSignedEnvelope(deliveredDocument, 'trust-risk-notification', [scope.coordinator]);
+  const { payload: health } = openSignedEnvelope(payload.workflowHealth, 'workflow-health', [scope.coordinator]);
+  const build = validateCoordinatorBuild(health.coordinatorBuild);
+  if (source) assert.equal(build.sourceRevision, source);
+  assert.deepEqual([held.workflow, delivered.workflow, held.status, delivered.status], [workflow, workflow, 'held', 'delivered']);
+  assert.equal(held.notification, delivered.notification);
+  assert.equal(held.delivery.hold.reason, 'fresh-match-required');
+  assert.deepEqual(held.delivery.hold.verifierReceiptGaps.map(gap => [gap.purpose, gap.probeReceiptStatus, gap.verifierReceiptStatus]),
+    [[purpose, 'verified', 'missing']]);
+  assert.deepEqual(delivered.delivery.recipientGroupsConfirmed, [team]);
+  assert.equal(delivered.delivery.dispatches.length, 1);
+  const [dispatch] = delivered.delivery.dispatches;
+  const [match] = dispatch.matches;
+  assert.deepEqual([match.purpose, match.algorithm, match.owner.id, match.probeReceiptStatus, match.verifierReceiptStatus],
+    [purpose, algorithm, team, 'verified', 'verified']);
+  assert.ok(match.verifierReceiptSha256 && match.verifierReceivedAt > held.delivery.hold.at && match.verifierReceivedAt <= dispatch.at);
+  assert.notEqual(match.verifierReceiptSha256, delivered.matches[0].verifierReceiptSha256);
 }
 console.log(JSON.stringify({ evidenceClass: 'fixture', formerRouteHeld: true, rerouteVerified: true, expiredMatchHeld: true, retryVerified: true,
   ...(hasDispatch && { dispatchEvidenceVerified: true }), ...(hasReceiptHold && { unknownReceiptHoldVerified: true }),
-  ...(hasSigning && { runtimeSignatureRoutingVerified: true }) }));
+  ...(hasSigning && { runtimeSignatureRoutingVerified: true }), ...(hasWebhook && { webhookSignatureRoutingVerified: true }) }));
