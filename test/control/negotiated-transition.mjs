@@ -40,8 +40,8 @@ const bodySha256 = createHash('sha256').update(body).digest('hex');
 const key = () => generateKeyPairSync('ed25519', { privateKeyEncoding: { format: 'pem', type: 'pkcs8' } });
 const pub = pair => pair.publicKey.export({ format: 'pem', type: 'spki' });
 
-function prepareBusinessTransition(trust, scope, application, observers, service) {
-  const workflow = 'checkout-migration';
+function prepareBusinessTransition(trust, scope, application, observers, service,
+  { workflow = 'checkout-migration', outcomeRule = businessOutcomeRule } = {}) {
   const from = { id: 'entry:' + workflow, name: 'Migration checkout' };
   const path = hash({ from: from.id, to: service.id });
   const discovered = trust.discover(targetId, { workflows: [{ id: workflow, name: 'Checkout migration', entry: service,
@@ -49,11 +49,11 @@ function prepareBusinessTransition(trust, scope, application, observers, service
   const { version } = trust.confirm(targetId, workflow, 'fixture-operator', { snapshot: hash(discovered), requiredPaths: [path],
     successCriterion: 'Record the checkout order', maxAgeSeconds: 120,
     vantages: { [path]: locations.map(id => ({ id, signer: evidenceKeyId(observers.get(id).publicKey) })) },
-    outcomes: { [path]: { ...businessOutcomeRule, signer: evidenceKeyId(application.publicKey) } } });
+    outcomes: { [path]: { ...outcomeRule, signer: evidenceKeyId(application.publicKey) } } });
   const policy = hash('Hybrid checkout with signed business evidence');
   const monitoringSince = new Date(Date.now()).toISOString();
   trust.monitor(targetId, workflow, 'fixture-operator', { version, policy }, Date.parse(monitoringSince));
-  return { binding: { targetSha256: scope.selected.targetSha256, workflow, version, path, policy, lane: 'live' }, monitoringSince,
+  return { binding: { targetSha256: scope.selected.targetSha256, workflow, version, path, policy, lane: 'live' }, monitoringSince, outcomeRule,
     io: { probe: document => trust.observe(targetId, workflow, document),
       outcome: document => trust.observeOutcome(targetId, workflow, document),
       transition: input => transitionReport(trust, targetId, input).evidence, health: () => trust.healthReport(targetId, workflow) } };
@@ -82,13 +82,14 @@ async function generate(file, sourceRevision) {
     const coordinator = key();
     const approver = key();
     const application = key();
+    const syntheticSigner = key();
     const observers = new Map(locations.map(location => [location, key()]));
     const manifest = { schemaVersion: 1, targetId, environment: 'loopback-tls-transition', topology: 'operator-runner',
       profile: 'gateway-tls', policySha256: hash('TLS key-establishment transition fixture') };
     const targetSha256 = selectTarget(manifest).targetSha256;
     const verification = { manifest, mode: 'report', coordinatorKey: pub(coordinator), deploymentBinding: null,
       trust: { schemaVersion: 1, environment: manifest.environment, targetSha256, maxObservationAgeSeconds: 120,
-        maxApprovalAgeSeconds: 120, evidenceKeys: [...observers.values(), application].map(pub), approvalKeys: [pub(approver)] } };
+        maxApprovalAgeSeconds: 120, evidenceKeys: [...observers.values(), application, syntheticSigner].map(pub), approvalKeys: [pub(approver)] } };
     const scope = verificationScope(verification);
     const trust = new TrustOperations(database, new Map([[targetId, { ...verificationScope(verification), privateKey: coordinator.privateKey }]]));
     const entry = { id: 'entry:checkout', name: 'Checkout ingress' };
@@ -330,13 +331,18 @@ async function generate(file, sourceRevision) {
       firstReceipt: new Date(firstReceipt).toISOString(), replayedAt: new Date(replayedAt).toISOString(),
       reconciliation: { reportMissingProbe, reportMissingUnknownTiming: seal(omittedUnknownTiming, coordinator.privateKey),
         laterHealth: trust.healthReport(targetId, workflowId, replayedAt) } };
-    const businessTransition = await captureBusinessTransition({ ...prepareBusinessTransition(trust, scope, application, observers, service),
-      scope, approver: approver.privateKey, application: application.privateKey, endpoint: endpoints.get(groups.hybrid), caFile: certificate,
-      observerFiles: Object.fromEntries(locations.map(location => [location, join(directory, location + '.key')])), evidenceClass: 'fixture' });
+    const businessContext = { scope, approver: approver.privateKey, endpoint: endpoints.get(groups.hybrid),
+      caFile: certificate, observerFiles: Object.fromEntries(locations.map(location => [location, join(directory, location + '.key')])),
+      evidenceClass: 'fixture' };
+    const captureTransition = (signer, options) => captureBusinessTransition({ ...businessContext, application: signer.privateKey,
+      ...prepareBusinessTransition(trust, scope, signer, observers, service, options) });
+    const businessTransition = await captureTransition(application);
+    const syntheticTransition = await captureTransition(syntheticSigner, { workflow: 'checkout-synthetic-migration',
+      outcomeRule: { ...businessOutcomeRule, source: 'synthetic-checkout', provenance: 'synthetic' } });
     const observerIds = Object.fromEntries([...observers].map(([location, pair]) => [location, evidenceKeyId(pair.publicKey)]));
     const evidence = seal({ schemaVersion: 1, kind: 'negotiated-tls-transition', evidenceClass: 'fixture',
       sourceRevision, path, sshPath, observerIds, report, probes, workflowHealth, delayedWorkflowHealth, approval, approvedReport,
-      approvedHealth, businessTransition, probeCutoff }, coordinator.privateKey);
+      approvedHealth, businessTransition, syntheticTransition, probeCutoff }, coordinator.privateKey);
     writeFileSync(file, JSON.stringify({ verification, evidence }, null, 2) + '\n');
   } finally {
     tls.DEFAULT_ECDH_CURVE = defaultGroups;
@@ -346,7 +352,7 @@ async function generate(file, sourceRevision) {
   }
 }
 
-function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteria, requireBusinessOutcome, requireProbeCutoff }) {
+function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteria, requireBusinessOutcome, requireProbeCutoff, requireOutcomeProvenance }) {
   const { verification, evidence } = JSON.parse(readFileSync(file, 'utf8'));
   const scope = verificationScope(verification);
   const { payload } = openSignedEnvelope(evidence, 'negotiated-tls-transition', [scope.coordinator]);
@@ -357,7 +363,11 @@ function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteri
   if (requireApprovedCriteria) assert.ok(payload.approval && payload.approvedReport && payload.approvedHealth, 'Missing signed transition criteria');
   if (requireBusinessOutcome) assert.ok(payload.businessTransition, 'Missing signed transition business outcome checkpoints');
   if (requireProbeCutoff) assert.ok(payload.probeCutoff, 'Missing signed probe receipt cutoff evidence');
-  const businessOutcome = payload.businessTransition && verifyBusinessTransition(payload.businessTransition, scope);
+  if (requireOutcomeProvenance) assert.ok(payload.businessTransition && payload.syntheticTransition, 'Missing distinct application and synthetic transition checks');
+  const businessOutcome = payload.businessTransition && verifyBusinessTransition(payload.businessTransition, scope,
+    { ...(requireOutcomeProvenance && { expectedOutcomeProvenance: 'application' }) });
+  const syntheticOutcome = payload.syntheticTransition && verifyBusinessTransition(payload.syntheticTransition, scope,
+    { expectedOutcomeProvenance: 'synthetic' }).outcomeProvenance;
   const summary = verifyTrustExport(payload.report, 'trust-transition', scope);
   const { payload: report } = openSignedEnvelope(payload.report, 'trust-transition', [scope.coordinator]);
   assert.equal(report.purpose, purpose);
@@ -481,6 +491,7 @@ function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteri
     observers: locations, freshnessSeconds: report.maxAgeSeconds, totals: summary.totals,
     ...(payload.approval && { approvedCriteriaVerified: true }),
     ...(businessOutcome && { businessOutcome }),
+    ...(syntheticOutcome && { syntheticOutcome }),
     ...(payload.delayedWorkflowHealth && { verifiedAggregateWithStaleCohort: true }),
     ...(payload.probeCutoff && { probeReceiptCutoffVerified: true }),
     ...(payload.probeCutoff?.reconciliation && { probeReconciliationVerified: true }),
@@ -490,11 +501,14 @@ function verify(file, sourceRevision, { requireReadiness, requireApprovedCriteri
 
 const [mode, file, sourceRevision, ...flags] = process.argv.slice(2);
 assert.ok(['--generate', '--verify'].includes(mode) && file &&
-  flags.every(flag => ['--require-cohort-readiness', '--require-approved-criteria', '--require-business-outcome', '--require-probe-receipt-cutoff'].includes(flag)),
-  'Usage: node test/control/negotiated-transition.mjs --generate|--verify evidence.json source-commit [--require-cohort-readiness] [--require-approved-criteria] [--require-business-outcome] [--require-probe-receipt-cutoff]');
+  flags.every(flag => ['--require-cohort-readiness', '--require-approved-criteria', '--require-business-outcome', '--require-probe-receipt-cutoff',
+    '--require-outcome-provenance'].includes(flag)),
+  'Usage: node test/control/negotiated-transition.mjs --generate|--verify evidence.json source-commit [--require-cohort-readiness] ' +
+  '[--require-approved-criteria] [--require-business-outcome] [--require-probe-receipt-cutoff] [--require-outcome-provenance]');
 assert.match(sourceRevision, /^[a-f0-9]{40}$/);
 if (mode === '--generate') await generate(file, sourceRevision);
 verify(file, sourceRevision, { requireReadiness: mode === '--generate' || flags.includes('--require-cohort-readiness'),
   requireApprovedCriteria: mode === '--generate' || flags.includes('--require-approved-criteria'),
   requireBusinessOutcome: mode === '--generate' || flags.includes('--require-business-outcome'),
-  requireProbeCutoff: mode === '--generate' || flags.includes('--require-probe-receipt-cutoff') });
+  requireProbeCutoff: mode === '--generate' || flags.includes('--require-probe-receipt-cutoff'),
+  requireOutcomeProvenance: mode === '--generate' || flags.includes('--require-outcome-provenance') });

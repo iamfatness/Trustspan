@@ -381,10 +381,10 @@ The probe cutoff drill submits a seventeenth handshake after the approved window
 
 ```sh
 node test/control/negotiated-transition.mjs --verify /path/to/negotiated-transition.json "$(cat /path/to/SOURCE_COMMIT)" \
-  --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff
+  --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff --require-outcome-provenance
 ```
 
-The fixture also approves version 2 criteria for a separate checkout workflow. Both cohorts negotiate hybrid TLS and meet the adoption target. Settlement's signed application failure holds readiness, and a later order stays held while its acknowledgment is pending. The late acknowledgment verifies the same order in a fresh review. The original cutoff stays held. A newer acknowledgment for a different operation cannot satisfy the approved window. The public demo shows these five assessments from the same packaged fixture. [Planned-change requirements](must-have-features.md#p1--planned-cryptographic-change) · [TLS transition demo](https://trustspan.app/demo/dashboard/#transition)
+The fixture also approves version 2 criteria for a separate checkout workflow. Both cohorts negotiate hybrid TLS and meet the adoption target. Settlement's signed application failure holds readiness, and a later order stays held while its acknowledgment is pending. The late acknowledgment verifies the same order in a fresh review. The original cutoff stays held. A newer acknowledgment for a different operation cannot satisfy the approved window. A second approval requires application provenance. Both cohorts reach the same hybrid adoption target with signed synthetic passes, and the provenance gate holds. The application-signed acknowledgment satisfies that gate in the paired fixture. The public demo shows the original five assessments from the same packaged fixture. [Planned-change requirements](must-have-features.md#p1--planned-cryptographic-change) · [TLS transition demo](https://trustspan.app/demo/dashboard/#transition)
 
 To replay the signed fixture used by the demo, use the candidate's verifier and the fixture's recorded source commit.
 

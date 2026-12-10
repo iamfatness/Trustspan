@@ -266,7 +266,7 @@ async function capture(state) {
     policyLookups.replaced = await lookupPolicy(policy);
     policyLookups.successor = await lookupPolicy(successor);
     const packet = { verification, transition, latestSelection, session, algorithmLookups, policyLookups };
-    verify(packet);
+    assert.equal(verify(packet).outcomeProvenance?.status, 'meets-criteria', 'Installed evidence requires the signed application provenance gate');
     return packet;
   } finally {
     checkout.closeAllConnections();
