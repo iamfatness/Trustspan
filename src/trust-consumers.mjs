@@ -80,6 +80,11 @@ export function consumerOutcome(row, health, context, scope, { requireReceiptTim
   if (row.rule.store === 'certificate-pin' && hasHttpsEndpointPin(check.endpoint) && check.identitySha256 !== exercised.event.digest) {
     return unverified('The signed HTTPS check served a different certificate from the exercised pin');
   }
+  if (row.rule.store === 'public-key-pin' && hasHttpsEndpointPin(check.endpoint)) {
+    const peerKey = check.transport?.publicKeySha256;
+    if (!peerKey) return unverified('The signed HTTPS check did not record the peer public key');
+    if (peerKey !== exercised.event.digest) return unverified('The signed HTTPS check served a different public key from the exercised pin');
+  }
   if (!check.evidence || check.trust !== 'accepted' || !(check.expiresAt > context.at) || outcome?.provenance !== 'application' ||
       !outcome.evidence || !(outcome.expiresAt > context.at) || outcome.observedAt < loaded.event.stateAt ||
       !['passed', 'failed'].includes(outcome.status) || (outcome.status === 'passed' && check.status !== 'healthy')) {

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID, X509Certificate } from 'node:crypto';
+import { createPublicKey, randomUUID, X509Certificate } from 'node:crypto';
 import { once } from 'node:events';
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer } from 'node:http';
@@ -7,7 +7,7 @@ import { createServer as createHttpsServer, request } from 'node:https';
 import { join } from 'node:path';
 import { checkServerIdentity } from 'node:tls';
 import { setTimeout as delay } from 'node:timers/promises';
-import { digest, evidenceKeyId, openSignedEnvelope } from '../../src/operator-evidence.mjs';
+import { digest, evidenceKeyId, openSignedEnvelope, seal } from '../../src/operator-evidence.mjs';
 import { accessSessionKind } from '../../src/release-identity.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { gitCommit, hash, requireShape, sha256 } from '../../src/release-state.mjs';
@@ -24,9 +24,12 @@ const outcome = { assertion: 'order-recorded', source: 'checkout-ledger', proven
 const responseBody = 'Checkout acknowledged';
 const stamp = () => new Date().toISOString();
 const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
+const keyDigest = peer => digest(peer.publicKey.export({ type: 'spki', format: 'der' }));
 
-function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuilds, requireCurrentReview, requireFirstUse }) {
-  requireShape(packet, ['verification', 'session', 'plan', 'before', 'beforeImpact', 'waiting', 'earlyProbe', 'differentLeaf', 'recovered',
+function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuilds, requireCurrentReview, requireFirstUse, publicKeyPin }) {
+  const names = ['waiting', 'earlyProbe', 'differentLeaf', ...(publicKeyPin ? ['unknownPublicKey'] : []), 'recovered'];
+  const peerDigest = check => publicKeyPin ? check.transport?.publicKeySha256 : check.identitySha256;
+  requireShape(packet, ['verification', 'session', 'plan', 'before', 'beforeImpact', ...names,
     ...(Object.hasOwn(packet, 'currentReviews') ? ['currentReviews'] : [])]);
   if (requireCurrentReview) assert.ok(packet.currentReviews, 'Current consumer and workflow checkpoints are required');
   const scope = verificationScope(packet.verification);
@@ -36,7 +39,7 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
   assert.equal(session.coordinatorBuild?.sourceRevision, revision);
   assert.equal(packet.plan.workflow, workflowId);
   assert.equal(packet.plan.requireCohortOutcomes, true);
-  const cases = ['waiting', 'earlyProbe', 'differentLeaf', 'recovered'].map(name => {
+  const cases = names.map(name => {
     const { workflowHealth } = packet[name];
     const { payload: health } = openSignedEnvelope(workflowHealth, 'workflow-health', [scope.coordinator]);
     assert.equal(health.coordinatorBuild?.sourceRevision, revision);
@@ -44,7 +47,7 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
     assert.equal(review.consumerProgress.length, 1);
     const [row] = review.consumerProgress;
     assert.equal(row.refresh, 'manual');
-    assert.equal(row.store, 'certificate-pin');
+    assert.equal(row.store, publicKeyPin ? 'public-key-pin' : 'certificate-pin');
     assert.equal(row.supportGroup, 'checkout-support');
     return { review, row, check: pathChecks(health.paths[0])[0] };
   });
@@ -53,8 +56,9 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
     'A signed checkpoint came from a different coordinator build than the staging session');
   const checkpointBuildsVerified = checkpointBuilds.every(Boolean);
   if (requireCheckpointBuilds) assert.equal(checkpointBuildsVerified, true, 'One or more signed checkpoints lack coordinator build metadata');
-  const [waiting, early, wrong, recovered] = cases;
-  assert.deepEqual(cases.map(item => item.review.consumerReadiness), ['held', 'held', 'held', 'verified']);
+  const [waiting, early, wrong] = cases;
+  const recovered = cases.at(-1);
+  assert.deepEqual(cases.map(item => item.review.consumerReadiness), names.map(name => name === 'recovered' ? 'verified' : 'held'));
   assert.equal(waiting.row.after.status, 'previous-material-observed');
   assert.deepEqual(waiting.row.after.previousStages, ['loaded', 'exercised']);
   assert.equal(waiting.row.after.replacementTiming.loadedAt, null);
@@ -63,9 +67,20 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
   assert.match(early.row.after.applicationOutcome.reason, /predates the replacement load/);
   assert.equal(wrong.row.after.status, 'replacement-verified');
   assert.equal(wrong.check.outcome.status, 'passed');
-  assert.equal(wrong.check.identitySha256, packet.plan.previousDigest);
-  assert.match(wrong.row.after.applicationOutcome.reason, /different certificate from the exercised pin/);
-  assert.equal(recovered.check.identitySha256, packet.plan.replacementDigest);
+  assert.equal(peerDigest(wrong.check), packet.plan.previousDigest);
+  assert.equal(peerDigest(recovered.check), packet.plan.replacementDigest);
+  if (publicKeyPin) {
+    assert.match(wrong.row.after.applicationOutcome.reason, /different public key from the exercised pin/);
+    const unknown = cases[3];
+    assert.equal(unknown.row.after.status, 'replacement-verified');
+    assert.equal(unknown.check.outcome.status, 'passed');
+    assert.equal(peerDigest(unknown.check), undefined);
+    assert.match(unknown.row.after.applicationOutcome.reason, /did not record the peer public key/);
+    assert.notEqual(recovered.check.identitySha256, early.check.identitySha256, 'Use a reissued leaf for the recovered public-key pin');
+    assert.equal(peerDigest(early.check), peerDigest(recovered.check));
+  } else {
+    assert.match(wrong.row.after.applicationOutcome.reason, /different certificate from the exercised pin/);
+  }
   const proof = recovered.row.after.applicationOutcome.proof;
   assert.equal(proof.operationSha256, recovered.check.operationSha256);
   const probeReceiptVerified = recovered.review.requireReceiptTiming;
@@ -93,7 +108,6 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
     assert.equal(timing.firstUseMs, early.row.after.replacementTiming.firstUseMs);
   }
   if (packet.currentReviews) {
-    const names = ['waiting', 'earlyProbe', 'differentLeaf', 'recovered'];
     requireShape(packet.currentReviews, names);
     for (const [index, name] of names.entries()) {
       const current = verifyCurrentConsumerReview(packet.currentReviews[name], scope);
@@ -125,14 +139,15 @@ function verify(packet, revision, { requireReceiptTiming, requireCheckpointBuild
   }
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow: workflowId, consumer: recovered.row.id,
     supportGroup: recovered.row.supportGroup, timing: recovered.row.after.replacementTiming,
-    heldBeforeManualLoad: true, rejectedEarlyProbe: true, rejectedDifferentLeaf: true, readiness: recovered.review.consumerReadiness,
+    heldBeforeManualLoad: true, rejectedEarlyProbe: true, readiness: recovered.review.consumerReadiness,
+    ...(publicKeyPin ? { rejectedDifferentPublicKey: true, heldWithoutPeerKey: true, acceptedReissuedLeaf: true } : { rejectedDifferentLeaf: true }),
     ...(probeReceiptVerified && { probeReceiptVerified }),
     ...(checkpointBuildsVerified && { checkpointBuildsVerified }),
     ...(packet.currentReviews && { currentConsumerReviewsVerified: true }),
     ...(firstUseReceiptVerified && { firstUseReceiptVerified }) };
 }
 
-async function capture(state) {
+async function capture(state, publicKeyPin) {
   const read = file => readFileSync(join(state, file), 'utf8');
   const { verification } = readJSON(join(state, 'config.json')).targets[0];
   const { workflow, affected: path } = readJSON(join(state, 'manual-pin-workflow.json'));
@@ -143,10 +158,11 @@ async function capture(state) {
   const stageKeys = Object.fromEntries(['issuer', 'delivery', 'runtime'].map(role => [role, read('pin-' + role + '.key')]));
   const ledgerKey = read('application-signing.key');
   const observerFile = join(state, 'observer-signing.key');
-  const material = prefix => {
+  const pinDigest = cert => publicKeyPin ? keyDigest(cert) : digest(cert.raw);
+  const material = (prefix, keyPrefix = prefix) => {
     const cert = read(prefix + '.pem');
     const x509 = new X509Certificate(cert);
-    return { context: { cert, key: read(prefix + '.key') }, digest: digest(x509.raw), issuedAt: x509.validFromDate.toISOString(),
+    return { context: { cert, key: read(keyPrefix + '.key') }, digest: pinDigest(x509), issuedAt: x509.validFromDate.toISOString(),
       validUntil: x509.validToDate.toISOString() };
   };
   const previous = material('previous-pin');
@@ -182,7 +198,7 @@ async function capture(state) {
       successCriterion: responseBody, maxAgeSeconds: 60, outcomes: { [path]: { ...outcome, signer: evidenceKeyId(ledgerKey) } },
       vantages: { [path]: [{ id: vantage, signer: evidenceKeyId(read('observer-signing.key')),
         endpoint: { ...httpsProbeAuthority(endpoint), requestTargetSha256: digest(endpoint.pathname) } }] },
-      consumers: [{ id: consumer, path, vantage, store: 'certificate-pin', refresh: 'manual', declaredDigest: previous.digest,
+      consumers: [{ id: consumer, path, vantage, store: publicKeyPin ? 'public-key-pin' : 'certificate-pin', refresh: 'manual', declaredDigest: previous.digest,
         issuer: evidenceKeyId(stageKeys.issuer), distribution: evidenceKeyId(stageKeys.delivery), runtime: evidenceKeyId(stageKeys.runtime) }],
     });
     const policy = hash('Installed manual pin policy');
@@ -214,7 +230,8 @@ async function capture(state) {
         const client = request(endpoint, { ca, agent: false, signal: AbortSignal.timeout(4000),
           headers: { 'x-trustspan-operation': operationSha256 },
           checkServerIdentity(host, certificate) {
-            return checkServerIdentity(host, certificate) ?? (digest(certificate.raw) === effective ? undefined : new Error('The client rejected the different leaf'));
+            return checkServerIdentity(host, certificate) ??
+              (pinDigest(new X509Certificate(certificate.raw)) === effective ? undefined : new Error('The client rejected the different pin'));
           },
         }, incoming => {
           let body = '';
@@ -230,9 +247,16 @@ async function capture(state) {
       exercised = { digest: effective, stateAt: stamp(), operationSha256 };
       await submitState();
     }
-    const observe = async operationSha256 => {
-      const document = await runTrustProbe({ ...probeBinding, operationSha256, url: endpoint.href, caFile: join(state, 'ca.pem'),
+    const observe = async (operationSha256, { omitPeerKey = false } = {}) => {
+      let document = await runTrustProbe({ ...probeBinding, operationSha256, url: endpoint.href, caFile: join(state, 'ca.pem'),
         bindEndpoint: true, expectedStatus: 200, expectedBodySha256: digest(responseBody), disallowedIdentities: [], signingKeyFile: observerFile });
+      if (omitPeerKey) {
+        const key = read('observer-signing.key');
+        const { payload } = openSignedEnvelope(document, 'workflow-check', [createPublicKey(key)]);
+        const { publicKeySha256, ...transport } = payload.transport;
+        assert.equal(publicKeySha256, replacement.digest);
+        document = seal({ ...payload, transport }, key);
+      }
       await api('operator', base + '/check', document);
     };
     const acknowledge = operationSha256 => {
@@ -241,7 +265,9 @@ async function capture(state) {
         eventSha256: hash({ operationSha256, source: outcome.source }), observedAt: stamp(), result: 'passed' }, ledgerKey));
     };
     const consumerReport = async () => (await api('reviewer', base + '/consumer-report')).evidence;
-    const impact = async () => (await api('reviewer', '/trust-settings/' + target + '/impact', { kind: 'certificate', id: previous.digest })).evidence;
+    const impact = async () => (await api('reviewer', '/trust-settings/' + target + '/impact', {
+      kind: publicKeyPin ? 'consumer-digest' : 'certificate', id: previous.digest,
+    })).evidence;
     const currentReviews = {};
     const snapshot = async name => {
       const checkpoint = { after: await consumerReport(), afterImpact: await impact(), workflowHealth: await api('reviewer', base + '/health-export') };
@@ -260,7 +286,7 @@ async function capture(state) {
     const before = await consumerReport();
     const beforeImpact = await impact();
     service.setSecureContext(replacement.context);
-    await assert.rejects(pinnedOrder(order()), /client rejected the different leaf/);
+    await assert.rejects(pinnedOrder(order()), /client rejected the different pin/);
     await submitState();
     const waiting = await snapshot('waiting');
     await api('collector', base + '/consumer-review', undefined, 403);
@@ -280,6 +306,15 @@ async function capture(state) {
     await pinnedOrder(different);
     await acknowledge(different);
     const differentLeaf = await snapshot('differentLeaf');
+    let unknownPublicKey;
+    if (publicKeyPin) {
+      const legacy = order();
+      await pinnedOrder(legacy);
+      await observe(legacy, { omitPeerKey: true });
+      await acknowledge(legacy);
+      unknownPublicKey = await snapshot('unknownPublicKey');
+      service.setSecureContext(material('replacement-pin-reissued', 'replacement-pin').context);
+    }
 
     const final = order();
     await pinnedOrder(final);
@@ -288,7 +323,8 @@ async function capture(state) {
     const recovered = await snapshot('recovered');
     const plan = { schemaVersion: 2, workflow, version: enrollment.version, policy, consumer,
       previousDigest: previous.digest, replacementDigest: replacement.digest, requireCohortOutcomes: true };
-    return { verification, session, plan, before, beforeImpact, waiting, earlyProbe, differentLeaf, recovered, currentReviews };
+    return { verification, session, plan, before, beforeImpact, waiting, earlyProbe, differentLeaf,
+      ...(publicKeyPin && { unknownPublicKey }), recovered, currentReviews };
   } finally {
     service.closeAllConnections();
     await Promise.all([service, socket].filter(Boolean).map(server => new Promise(resolve => server.close(resolve))));
@@ -296,12 +332,14 @@ async function capture(state) {
 }
 
 const [mode, value, revision, ...flags] = process.argv.slice(2);
-const allowedFlags = ['--require-reload-receipts', '--require-checkpoint-builds', '--require-current-review', '--require-first-use'];
-assert.ok(['capture', 'verify'].includes(mode) && value &&
-  (!flags.length || (mode === 'verify' && flags.every(flag => allowedFlags.includes(flag)))),
-'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--require-reload-receipts] [--require-checkpoint-builds] [--require-current-review] [--require-first-use]');
+const allowedFlags = ['--public-key-pin', ...(mode === 'verify' ?
+  ['--require-reload-receipts', '--require-checkpoint-builds', '--require-current-review', '--require-first-use'] : [])];
+assert.ok(['capture', 'verify'].includes(mode) && value && flags.every(flag => allowedFlags.includes(flag)),
+  'Usage: node test/control/staging-manual-pin.mjs capture state-directory source-commit | verify packet source-commit [--public-key-pin] [--require-reload-receipts] [--require-checkpoint-builds] [--require-current-review] [--require-first-use]');
 assert.match(revision, gitCommit);
-console.log(JSON.stringify(mode === 'capture' ? await capture(value) : verify(readJSON(value), revision, {
+const publicKeyPin = flags.includes('--public-key-pin');
+console.log(JSON.stringify(mode === 'capture' ? await capture(value, publicKeyPin) : verify(readJSON(value), revision, {
+  publicKeyPin,
   requireReceiptTiming: flags.includes('--require-reload-receipts'),
   requireCheckpointBuilds: flags.includes('--require-checkpoint-builds'),
   requireCurrentReview: flags.includes('--require-current-review'),

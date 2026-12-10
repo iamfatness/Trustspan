@@ -41,6 +41,8 @@ if [[ -n "${TRUSTSPAN_MANUAL_PIN_EVIDENCE:-}" ]]; then
     openssl x509 -req -in "$state/$pin.csr" -CA "$state/ca.pem" -CAkey "$state/ca.key" -CAcreateserial \
       -days 2 -extfile "$state/coordinator.ext" -out "$state/$pin.pem"
   done
+  openssl x509 -req -in "$state/replacement-pin.csr" -CA "$state/ca.pem" -CAkey "$state/ca.key" -CAcreateserial \
+    -days 2 -extfile "$state/coordinator.ext" -out "$state/replacement-pin-reissued.pem"
 fi
 
 TRUSTSPAN_FIXTURE="$state" TRUSTSPAN_ISSUER="https://$issuer" node --input-type=module <<'JS'
@@ -288,7 +290,9 @@ if [[ -n "${TRUSTSPAN_MANUAL_PIN_EVIDENCE:-}" ]]; then
     trap 'kill "$manual_pin_forward" 2>/dev/null || true; wait "$manual_pin_forward" 2>/dev/null || true' EXIT
     curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28795/health | jq -e '.status == "ready"'
     NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-manual-pin.mjs capture "$state" "$GITHUB_SHA" > "$TRUSTSPAN_MANUAL_PIN_EVIDENCE"
-    chmod 644 "$TRUSTSPAN_MANUAL_PIN_EVIDENCE"
+    public_key_pin_evidence="${TRUSTSPAN_MANUAL_PIN_EVIDENCE%.json}-public-key.json"
+    NODE_EXTRA_CA_CERTS="$state/ca.pem" node test/control/staging-manual-pin.mjs capture "$state" "$GITHUB_SHA" --public-key-pin > "$public_key_pin_evidence"
+    chmod 644 "$TRUSTSPAN_MANUAL_PIN_EVIDENCE" "$public_key_pin_evidence"
   )
 fi
 

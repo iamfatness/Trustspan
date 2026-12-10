@@ -24,7 +24,7 @@ The coordinator uses one writer and a Recreate rollout. Plan for a brief interru
 | --- | --- | --- |
 | [Checked-in evidence JSON](../site/evidence/) outside the owned-staging entries below, and both [public demo JSON reports](../site/demo/) | Fixture | Local or CI-controlled workloads, identity providers, simulated provider APIs, and synthetic business outcomes. Real protocol handshakes inside these runs retain the fixture classification. |
 | `https-pilot-v1.json` | Owned staging | Requests to the project-controlled HTTPS test hostname. The upstream connection behind Cloudflare remains unknown. [HTTPS pilot report](../site/evidence/https-pilot-v1.json) |
-| `staging-manual-pin.json` | Owned staging | Synthetic orders and manually reloaded HTTPS pin in a Trustspan-owned Helm install. [Manual pin refresh](#verify-manual-pin-refresh-on-the-installed-coordinator) |
+| `staging-manual-pin.json`, `staging-manual-pin-public-key.json` | Owned staging | Synthetic orders and manually reloaded HTTPS certificate and public-key pins in a Trustspan-owned Helm install. [Manual pin refresh](#verify-manual-pin-refresh-on-the-installed-coordinator) |
 | `staging-vault-renewal.json` | Owned staging | Vault PKI issuance, two TLS observers, synthetic orders, and signed schedule advancement. [Vault renewal](#verify-a-shorter-certificate-lifetime) |
 | `trustspan-release-evidence.zip` | Mixed | The numbered release-control histories use owned Kubernetes staging. The partner outage, delegated action, emergency rotation, artifact recovery, Linux process reload, negotiated TLS transition, federated verifier refresh, and graph source refresh reports use fixtures. The packaged SSH, LDAPS, and target-wide CA cases are also fixtures. |
 | `trustspan-rsa-evidence.zip` | Owned staging | Gateway workload and client observations from two independently provisioned Kubernetes clusters. |
@@ -326,7 +326,10 @@ The `staging-manual-pin.json` packet comes from an **owned staging** Helm instal
 
 ```sh
 node test/control/staging-manual-pin.mjs verify staging-manual-pin.json "$(cat SOURCE_COMMIT)" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use
+node test/control/staging-manual-pin.mjs verify staging-manual-pin-public-key.json "$(cat SOURCE_COMMIT)" --public-key-pin --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use
 ```
+
+The public-key pin packet verifies that a different key and an older-style probe with no peer key each hold recovery even after a signed checkout acknowledgment. After the leaf is reissued, the same approved replacement key and matching signed checkout acknowledgment clear the hold. Both packets use synthetic checkouts.
 
 A reload review can span a coordinator upgrade when its workflow revision, monitoring session, and policy still match. The offline verifier reports each checkpoint's signed build independently. Older packets can be replayed without `--require-checkpoint-builds` and show `null` for checkpoints that lack build metadata. Current packets also replay the two signed documents available in **Trust health** and compare their stage timing and application results with the before-and-after review. Use `--require-current-review` for these packets. Use `--require-first-use` to require proof that the first-use receipt stays the same after later orders exercise the pin.
 
