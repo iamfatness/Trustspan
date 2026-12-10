@@ -269,6 +269,10 @@ for subject in fixture-reviewer unassigned; do
 done
 echo 'The packaged coordinator started on Kubernetes with a persistent database and enforced the enrolled HTTPS identity.'
 
+if [[ -n "${TRUSTSPAN_ARTIFACT_SIGNER_STAGING:-}" ]]; then
+  bash test/control/staging-artifact-signer.sh "$state" "$context" "$ns" "$image" "$chart_path" "$TRUSTSPAN_ARTIFACT_SIGNER_STAGING"
+fi
+
 if [[ -n "${TRUSTSPAN_TRANSITION_EVIDENCE:-}" ]]; then
   (
     helm install coordinator-transition "$chart_path" --kube-context "$context" --namespace "$ns" "${base_chart[@]}"

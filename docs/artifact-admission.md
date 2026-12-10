@@ -25,7 +25,7 @@ node src/release-cli.mjs admit-artifact --config verification.json --artifact bu
 
 Open **Directed trust graph** and use **Find an installed artifact signer**. Enter the SHA-256 fingerprint of the publisher's DER SubjectPublicKeyInfo. The target-wide report traces the signer through the signed admission and installed artifact to the workflow path and support group. The deployment proof applies to the exact workflow revision, path, release, and operation. Keep paths with expired evidence or missing installed-byte observations in the Unknown coverage list, including paths enrolled for artifact verification. A signed runtime acceptance shows that an operation exercised a signer. The deployment observer supplies separate proof of the installed bytes.
 
-Download the signed report for offline replay using the enrolled target verification file. The [candidate recovery rehearsal](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery) checks altered bytes, rollback, replacement, expiry, and zero matches for the superseded publisher. See the [workflow impact acceptance criteria](must-have-features.md#p0--first-partner-order-pilot).
+Download the signed report for offline replay using the enrolled target verification file. The [candidate recovery rehearsal](candidate-package.md#verify-emergency-rotation-and-supply-chain-recovery) checks altered bytes, rollback, replacement, expiry, and zero matches for the superseded publisher. See the [workflow impact acceptance criteria](must-have-features.md#p0--first-partner-order-pilot) and the [owned staging drill](candidate-package.md#verify-installed-artifact-signer-impact).
 
 ## Verify deployment or rollback
 

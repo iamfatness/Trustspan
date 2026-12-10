@@ -455,6 +455,16 @@ node test/control/staging-impact-scope.mjs verify /path/to/staging-impact-scope.
 
 The [support matrix](trust-observability-support.md) records the remaining customer qualification. See the [Phase 3 checkpoint](agenda.md#phase-checkpoints) for its pilot scope.
 
+## Verify installed artifact signer impact
+
+The `staging-artifact-signer.json` packet uses an **owned staging** Helm install. The installed coordinator reconciles a scoped Argo CD Application through two Git revisions. A separate observer reads the mounted bytes and signs them for the exact release, Git revision, and operation. The checkout serves those bytes over a verified HTTPS path and records the test order. Offline replay checks that an applied revision shows Unknown signing coverage until the mounted-byte observation arrives, that the order remains pending until the ledger acknowledgment arrives, and that the superseded signer returns zero matches.
+
+```sh
+node test/control/staging-artifact-signer.mjs verify staging-artifact-signer.json "$(cat SOURCE_COMMIT)"
+```
+
+[Artifact signer search](artifact-admission.md#trace-affected-workflows-before-retiring-a-signing-key) · [Must-have impact evidence](must-have-features.md#p0--first-partner-order-pilot)
+
 ## Verify emergency rotation and supply-chain recovery
 
 The candidate evidence archive also includes `emergency-rotation.json` and `artifact-recovery.json`. An independent install runner reproduces both scenarios from the extracted CLI and verifies the installed and packaged reports against the source commit. Both are **fixture** evidence. The emergency drill uses two isolated targets, and artifact recovery uses local HTTPS and a file-backed deployment. The signed reports carry the hold, the affected paths and consumer state, the manual response, and the recovery evidence. The emergency drill also records an override expiring while its deployment is queued. The verifier checks the signed withdrawal, the replacement wave's scoped approval at dispatch, and the deployment operation for each destination.
