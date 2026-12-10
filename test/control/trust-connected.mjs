@@ -3296,13 +3296,14 @@ try {
   const bundleReview = JSON.parse(execFileSync(process.execPath, bundleReviewArgs, { encoding: 'utf8' }));
   assert.equal(bundleReview.completeBundleVerified, true);
   assert.equal(bundleReview.cbomCoverage.workflowHealthBound, true);
-  const otherSession = openHealth(missingObserver);
-  otherSession.since = new Date(Date.parse(otherSession.since) - 1).toISOString();
-  const otherSessionHealth = seal(otherSession, coordinator.privateKey);
+  const healthOutsidePilotSession = openHealth(missingObserver);
+  healthOutsidePilotSession.since = new Date(Date.parse(healthOutsidePilotSession.since) - 1).toISOString();
+  const otherSessionHealth = seal(healthOutsidePilotSession, coordinator.privateKey);
   const otherSessionInventory = structuredClone(portableInventory);
   otherSessionInventory.workflowHealthSha256 = hash(otherSessionHealth);
   otherSessionInventory.bom.metadata.properties.find(item => item.name === 'trustspan:workflow-scope').value =
-    cbomWorkflowReference(coverage.targetSha256, otherSession.workflow, otherSession.version, otherSession.policy, otherSession.since);
+    cbomWorkflowReference(coverage.targetSha256, healthOutsidePilotSession.workflow, healthOutsidePilotSession.version,
+      healthOutsidePilotSession.policy, healthOutsidePilotSession.since);
   const otherSessionCbom = { ...inventoryPacket, inventory: seal(otherSessionInventory, coordinator.privateKey), health: otherSessionHealth };
   assert.equal(verifyWorkflowCbomEvidence(otherSessionCbom, verifying).workflowHealthBound, true);
   assert.throws(() => verifyPilotReviewBundle({ ...bundle, evidence: { ...bundle.evidence, cbomEvidence: otherSessionCbom } }, verifying),
