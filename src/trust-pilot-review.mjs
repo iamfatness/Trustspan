@@ -1284,6 +1284,11 @@ export function assertPilotCbomImports(review) {
   assert.ok(review.cbomImportSources?.length, 'Pilot review requires the original CycloneDX import sources and selections');
 }
 
+export function assertPilotIncidentWindowCheckpoints(review) {
+  assert.ok(review.incidentWindow?.checkpointsVerified && review.incidentWindow.includesEarlierSessions,
+    'Pilot review requires verified incident window checkpoints and carry-in across monitoring sessions');
+}
+
 export function assertPilotRoutingPreflight(review) {
   assert.equal(review.routingPreflight?.status, 'matched', 'Pilot review requires a verified baseline routing preflight');
 }
@@ -1339,6 +1344,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       'baseline-webhook-runtime': { type: 'string' }, 'pending-webhook-runtime': { type: 'string' }, 'recovered-webhook-runtime': { type: 'string' },
       'require-notice-sequence': { type: 'boolean' }, 'require-webhook-runtime': { type: 'boolean' },
       'consumer-impact': { type: 'string' }, 'incident-window': { type: 'string' }, 'require-incident-response': { type: 'boolean' },
+      'require-incident-window-checkpoints': { type: 'boolean' },
     } });
     const { dynatrace: dynatraceFile, servicenow: serviceNowFile } = values;
     assert.equal(dynatraceFile !== undefined, serviceNowFile !== undefined, 'Supply both --dynatrace and --servicenow reports');
@@ -1349,6 +1355,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const requireBaselineGraph = values['require-baseline-graph'];
     const requirePendingResponse = values['require-pending-response'];
     const requireNoticeSequence = values['require-notice-sequence'];
+    const requireIncidentWindowCheckpoints = values['require-incident-window-checkpoints'];
     const requireRoutingPreflight = values['require-routing-preflight'];
     const requireWebhookRuntime = values['require-webhook-runtime'];
     const requireCbomImports = values['require-cbom-imports'];
@@ -1366,7 +1373,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.ok(baselineRoutingFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle', 'destination-fingerprint'].includes(args[0]),
       'Supply --baseline-routing with the individual pilot exports');
     assert.ok(!(requireBaselineGraph || requirePendingResponse || requireReviewedPaths || requireNoticeSequence || requireRoutingPreflight ||
-      requireWebhookRuntime || requireCbomImports) || args[0] === 'verify-bundle',
+      requireWebhookRuntime || requireCbomImports || requireIncidentWindowCheckpoints) || args[0] === 'verify-bundle',
       'Supply strict checkpoint requirements when verifying a pilot bundle');
     if (sourceCommit !== undefined) {
       assert.equal(args[0], 'verify-bundle', 'Use --source-commit when verifying a pilot bundle');
@@ -1442,10 +1449,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       const [, bundle, verification, ...extra] = args;
       assert.ok(bundle && verification && !extra.length &&
         Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph', 'require-pending-response', 'require-reviewed-paths',
-          'require-notice-sequence', 'require-routing-preflight', 'require-webhook-runtime', 'require-cbom-imports', 'source-commit'].includes(key)),
+          'require-notice-sequence', 'require-incident-window-checkpoints', 'require-routing-preflight', 'require-webhook-runtime',
+          'require-cbom-imports', 'source-commit'].includes(key)),
         'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json ' +
         '[--require-live-evidence] [--require-baseline-graph] [--require-pending-response] [--require-reviewed-paths] ' +
-        '[--require-notice-sequence] [--require-routing-preflight] [--require-webhook-runtime] [--require-cbom-imports] [--source-commit COMMIT]');
+        '[--require-notice-sequence] [--require-incident-window-checkpoints] [--require-routing-preflight] ' +
+        '[--require-webhook-runtime] [--require-cbom-imports] [--source-commit COMMIT]');
       const review = verifyPilotReviewBundle(read(bundle), verificationScope(read(verification)), requireLive);
       if (requireCbomImports) assertPilotCbomImports(review);
       if (requireReviewedPaths) assertReviewedPilotPaths(review.pathReview);
@@ -1454,6 +1463,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       if (requireNoticeSequence) assert.equal(review.noticeSequenceVerified, true,
         'The pilot bundle is missing complete signed notice sequences through pending response and recovery');
       if (requireRoutingPreflight) assertPilotRoutingPreflight(review);
+      if (requireIncidentWindowCheckpoints) assertPilotIncidentWindowCheckpoints(review);
       if (requireWebhookRuntime) assertPilotWebhookRuntime(review);
       if (sourceCommit !== undefined) {
         assert.equal(review.coordinatorBuildVerified, true, 'The pilot bundle is missing a verified coordinator build');

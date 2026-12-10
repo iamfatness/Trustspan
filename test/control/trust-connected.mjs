@@ -2473,7 +2473,7 @@ try {
   assert.throws(() => signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, webhookReceiptRequirements),
     /Pilot review requires verified webhook runtime/);
   const handoffReviewReceipt = signPilotReviewReceipt(handoffBundle, verifying, pilotReviewer.privateKey, importReceiptRequirements);
-  const routingReceiptRequirements = { ...receiptRequirements, requireRoutingPreflight: true };
+  const routingReceiptRequirements = { ...receiptRequirements, requireRoutingPreflight: true, requireIncidentWindowCheckpoints: true };
   const routingReviewReceipt = signPilotReviewReceipt(routingBundle, verifying, pilotReviewer.privateKey, routingReceiptRequirements);
   const verifyReceipt = (document, bundle, scope = verifying, reviewerKey = pilotReviewer.publicKey, requirements = receiptRequirements) =>
     verifyPilotReviewReceipt(document, bundle, scope, reviewerKey, requirements);
@@ -2503,6 +2503,8 @@ try {
   });
   assert.throws(() => verifyReceipt(olderReceipt, automatedBundle), /receipt did not require connector discovery checkpoints/);
   assert.throws(() => verifyReceipt(reviewReceipt, handoffBundle), /Pilot bundle differs from the signed review receipt/);
+  assert.throws(() => verifyReceipt(reviewReceipt, automatedBundle, verifying, pilotReviewer.publicKey,
+    { requireIncidentWindowCheckpoints: true }), /receipt did not require verified incident window checkpoints/);
   assert.throws(() => verifyReceipt(reviewReceipt, automatedBundle, verificationScope(otherVerification)),
     /Target verification differs from the signed review receipt/);
   assert.throws(() => verifyReceipt(reviewReceipt, automatedBundle, verifying, key().publicKey));
@@ -2791,6 +2793,9 @@ try {
     .incidentWindow.checkpointsVerified, undefined);
   assert.throws(() => verifyPilotReview(liveEnrollment, { ...signedLiveInputs, incidentWindow: legacyWindow }, verifying),
     /must include signed checkpoints and carry-in/);
+  const legacyWindowBundle = { ...automatedBundle, evidence: { ...automatedBundle.evidence, incidentWindow: legacyWindow } };
+  assert.throws(() => signPilotReviewReceipt(legacyWindowBundle, verifying, pilotReviewer.privateKey, { requireIncidentWindowCheckpoints: true }),
+    /requires verified incident window checkpoints and carry-in/);
   assert.equal(pilotReview.manualDependencyRecorded, true);
   assert.equal(pilotReview.internalObserverGap.status, 'stale');
   assert.equal(pilotReview.internalObserverGap.observer, internalVantage);
