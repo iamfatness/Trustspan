@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { validateCoordinatorBuild } from './coordinator-build.mjs';
+import { assertCoordinatorBuildContinuity, validateCoordinatorBuild } from './coordinator-build.mjs';
 import { digest, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { verificationScope } from './release-journal.mjs';
 import { hash, identifier, releaseId, requireShape, sha256 } from './release-state.mjs';
@@ -236,9 +236,10 @@ function reviewDependencyPaths(query, edges) {
 }
 
 export function verifyPilotBaselineGraph(query, initial, { enrollment, connectorReview, evidenceClass, coordinatorBuild, requireCurrentOwnership,
-  requireReviewedPaths, requireDiscoveryCheckpoints }, deadline) {
+  requireReviewedPaths, requireDiscoveryCheckpoints, requireCoordinatorBuildContinuity }, deadline) {
   const { graph, input, result } = query;
   if (coordinatorBuild) assert.deepEqual(query.coordinatorBuild, coordinatorBuild, 'Baseline graph differs from the approved coordinator build');
+  if (requireCoordinatorBuildContinuity) assertCoordinatorBuildContinuity(query, initial, 'Baseline graph');
   for (const field of ['workflow', 'version', 'policy', 'maxAgeSeconds']) {
     assert.equal(graph[field], initial[field], 'Baseline graph differs from signed workflow health ' + field);
   }
@@ -265,8 +266,9 @@ export function verifyPilotBaselineGraph(query, initial, { enrollment, connector
 }
 
 export function verifyPilotPendingGraph(query, initial, waiting, { enrollment, connectorReview, evidenceClass, requireCurrentOwnership,
-  requireReviewedPaths, requireDiscoveryCheckpoints }, deadline) {
+  requireReviewedPaths, requireDiscoveryCheckpoints, requireCoordinatorBuildContinuity }, deadline) {
   const { graph, input, result } = query;
+  if (requireCoordinatorBuildContinuity) assertCoordinatorBuildContinuity(query, initial, 'Pending graph');
   for (const field of ['workflow', 'version', 'policy']) {
     assert.equal(graph[field], enrollment[field], 'Evidence belongs to another pilot workflow revision or policy');
   }
@@ -370,6 +372,7 @@ export function openPilotEnrollment(document, scope) {
     ...(Object.hasOwn(payload, 'responseOperators') ? ['responseOperators'] : []),
     ...(Object.hasOwn(payload, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(payload, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
+    ...(Object.hasOwn(payload, 'requireCoordinatorBuildContinuity') ? ['requireCoordinatorBuildContinuity'] : []),
     ...(Object.hasOwn(payload, 'requireCurrentOwnership') ? ['requireCurrentOwnership'] : []),
     ...(Object.hasOwn(payload, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
     ...(Object.hasOwn(payload, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : []),
@@ -397,6 +400,8 @@ export function openPilotEnrollment(document, scope) {
     assert.match(payload.webhookRuntimeSource, identifier, 'Name the approved webhook runtime source');
     assert.equal(payload.requireOrderReceiptWindow, true, 'Pilot webhook runtime requires the approved order receipt window');
   }
+  if (Object.hasOwn(payload, 'requireCoordinatorBuildContinuity')) assert.equal(payload.requireCoordinatorBuildContinuity, true,
+    'Coordinator build continuity must be required when specified');
   if (Object.hasOwn(payload, 'coordinatorBuild')) validateCoordinatorBuild(payload.coordinatorBuild);
   if (Object.hasOwn(payload, 'partnerRelationship')) {
     const { partnerRelationship } = payload;
@@ -484,6 +489,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'responseOperators') ? ['responseOperators'] : []),
     ...(Object.hasOwn(plan, 'approvedOrder') ? ['approvedOrder'] : []),
     ...(Object.hasOwn(plan, 'coordinatorBuild') ? ['coordinatorBuild'] : []),
+    ...(Object.hasOwn(plan, 'requireCoordinatorBuildContinuity') ? ['requireCoordinatorBuildContinuity'] : []),
     ...(Object.hasOwn(plan, 'requireCurrentOwnership') ? ['requireCurrentOwnership'] : []),
     ...(Object.hasOwn(plan, 'requireReviewedPaths') ? ['requireReviewedPaths'] : []),
     ...(Object.hasOwn(plan, 'requireDiscoveryCheckpoints') ? ['requireDiscoveryCheckpoints'] : []),
@@ -493,6 +499,8 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
     ...(Object.hasOwn(plan, 'requireOrderReceiptWindow') ? ['requireOrderReceiptWindow'] : []),
     ...(Object.hasOwn(plan, 'webhookRuntimeSource') ? ['webhookRuntimeSource'] : []),
     ...(Object.hasOwn(plan, 'replacesBaselineSha256') ? ['replacesBaselineSha256'] : [])]);
+  if (Object.hasOwn(plan, 'requireCoordinatorBuildContinuity')) assert.equal(plan.requireCoordinatorBuildContinuity, true,
+    'Coordinator build continuity must be required when specified');
   if (Object.hasOwn(plan, 'requireCurrentOwnership')) assert.equal(plan.requireCurrentOwnership, true, 'Current ownership must be required when specified');
   if (Object.hasOwn(plan, 'requireReviewedPaths')) assert.equal(plan.requireReviewedPaths, true, 'Path review must be required when specified');
   if (Object.hasOwn(plan, 'requireNoticeSequence')) assert.equal(plan.requireNoticeSequence, true, 'Notice sequencing must be required when specified');
@@ -510,7 +518,7 @@ export function approvePilotEnrollment(plan, key, scope, now = Date.now()) {
   if (Object.hasOwn(plan, 'requireOrderReceiptWindow')) assert.equal(plan.requireOrderReceiptWindow, true, 'Pilot receipt timing must be required when specified');
   const document = seal({ ...plan, ...(plan.evidenceClass === 'live-customer' && {
     requireCurrentOwnership: true, requireReviewedPaths: true, requireDiscoveryCheckpoints: true, requireOrderReceiptWindow: true,
-    requireRoutingPreflight: true, requireNoticeSequence: true, requireIncidentWindowCheckpoints: true,
+    requireRoutingPreflight: true, requireNoticeSequence: true, requireIncidentWindowCheckpoints: true, requireCoordinatorBuildContinuity: true,
   }),
     schemaVersion: 1, kind: 'trust-pilot-enrollment', approvedAt: new Date(now).toISOString() }, key);
   openPilotEnrollment(document, scope);
@@ -577,7 +585,8 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
   assertConnectorReadiness(connectorReview);
   const { approver, approvedAt, approvedOrder, authorizationSha256, coordinatorBuild, destinations, evidenceClass, enrollment,
     responseOperators, workflowOwner, requireCurrentOwnership, requireReviewedPaths, requireDiscoveryCheckpoints,
-    requireNoticeSequence, requireRoutingPreflight, requireOrderReceiptWindow, requireIncidentWindowCheckpoints, webhookRuntimeSource, replacesBaselineSha256 } = approval;
+    requireNoticeSequence, requireRoutingPreflight, requireOrderReceiptWindow, requireIncidentWindowCheckpoints,
+    requireCoordinatorBuildContinuity, webhookRuntimeSource, replacesBaselineSha256 } = approval;
   return { enrollmentVerified: true, evidenceClass, environment: scope.selected.environment, enrollment, workflowOwner,
     approver, approvedAt, authorizationSha256, enrollmentSha256: hash(document), connectorReview,
     ...(destinations && { approvedDestinations: destinations }), ...(approvedOrder && { approvedOrder }),
@@ -586,6 +595,7 @@ export function verifyPilotEnrollment(document, authorization, preflights, scope
     ...(requireNoticeSequence && { requireNoticeSequence }), ...(requireDiscoveryCheckpoints && { requireDiscoveryCheckpoints }),
     ...(requireRoutingPreflight && { requireRoutingPreflight }), ...(requireOrderReceiptWindow && { requireOrderReceiptWindow }),
     ...(requireIncidentWindowCheckpoints && { requireIncidentWindowCheckpoints }),
+    ...(requireCoordinatorBuildContinuity && { requireCoordinatorBuildContinuity }),
     ...(webhookRuntimeSource && { webhookRuntimeSource }),
     ...(coordinatorBuild && { coordinatorBuild }), ...(replacesBaselineSha256 && { replacesBaselineSha256 }) };
 }
@@ -656,7 +666,7 @@ export function verifyPilotOrderReceipts(window, check, phase, pendingAt) {
   return { probe, verifier, application };
 }
 
-function verifyPilotWebhookReport(document, approval, { at, since }, scope, now) {
+function verifyPilotWebhookReport(document, approval, { at, since, baseline }, scope, now) {
   const { enrollment, approvedOrder, webhookRuntimeSource, coordinatorBuild } = approval;
   const { path, observer } = enrollment.paths.partner;
   const replay = verifyTrustExport(document, 'trust-runtime-report', scope, new Map(), now);
@@ -665,6 +675,7 @@ function verifyPilotWebhookReport(document, approval, { at, since }, scope, now)
     assert.equal(report[field], enrollment[field], 'Pilot webhook runtime differs from the approved ' + field);
   }
   if (coordinatorBuild) assert.deepEqual(report.coordinatorBuild, coordinatorBuild, 'Pilot webhook runtime differs from the approved coordinator build');
+  if (approval.requireCoordinatorBuildContinuity) assertCoordinatorBuildContinuity(report, baseline, 'Pilot webhook runtime');
   assert.ok(report.since === since && at <= report.at && report.at <= approvedOrder.to && report.at <= new Date(now).toISOString(),
     'Pilot webhook runtime is outside the checkpoint monitoring session or order window');
   const source = report.sources.find(item => item.rule.source === webhookRuntimeSource);
@@ -675,16 +686,16 @@ function verifyPilotWebhookReport(document, approval, { at, since }, scope, now)
 
 export function verifyPilotWebhookBaseline(document, approval, baseline, scope, now = Date.now()) {
   assert.ok(document, 'Supply the signed pilot webhook source baseline');
-  const { report, source } = verifyPilotWebhookReport(document, approval, baseline, scope, now);
+  const { report, source } = verifyPilotWebhookReport(document, approval, { at: baseline.at, since: baseline.since, baseline }, scope, now);
   const { source: id, path, vantage } = source.rule;
   return { at: report.at, source: id, path, observer: vantage, reportSha256: hash(document) };
 }
 
-export function verifyPilotWebhookCheckpoint(document, approval, { check, at, since, outcome }, scope, now = Date.now()) {
+export function verifyPilotWebhookCheckpoint(document, approval, { check, at, since, outcome, baseline }, scope, now = Date.now()) {
   const { enrollment, approvedOrder, webhookRuntimeSource } = approval;
   const { path, observer } = enrollment.paths.partner;
   assert.ok(document, 'Supply the signed ' + (outcome === 'missing' ? 'pending' : 'recovered') + ' pilot webhook runtime report');
-  const { report, replay, source } = verifyPilotWebhookReport(document, approval, { at, since }, scope, now);
+  const { report, replay, source } = verifyPilotWebhookReport(document, approval, { at, since, baseline }, scope, now);
   const decision = check.decisions?.find(item => item.purpose === 'operation' && item.status === 'accepted');
   assert.ok(decision?.decision.profile === 'signed-webhook' && check.operationSha256 === approvedOrder.operationSha256,
     'Pilot webhook runtime requires the accepted verifier decision for the approved order');
@@ -721,7 +732,7 @@ function openingOrderReceipts(window, check, metrics, partner) {
 
 export function verifyPilotPendingIncident(document,
   { initial, waiting, enrollment, approvedOrder, approvedDestinations, approvedResponseOperators, coordinatorBuild,
-    connectorReview, evidenceClass, requireCurrentOwnership, requireNoticeSequence, requireOrderReceiptWindow }, scope,
+    connectorReview, evidenceClass, requireCurrentOwnership, requireNoticeSequence, requireOrderReceiptWindow, requireCoordinatorBuildContinuity }, scope,
   now = Date.now()) {
   const metrics = verifyIncidentMetrics(document, scope, now);
   if (requireNoticeSequence) assert.equal(metrics.noticeSequence?.firstRecorded, 1,
@@ -730,6 +741,7 @@ export function verifyPilotPendingIncident(document,
   const opening = incident.events[0];
   if (coordinatorBuild) assert.deepEqual(incident.coordinatorBuild, coordinatorBuild,
     'Pending incident differs from the approved coordinator build');
+  if (requireCoordinatorBuildContinuity) assertCoordinatorBuildContinuity(incident, initial, 'Pending incident');
   assert.ok(incident.id === waiting.incident?.id && waiting.incident.open && incident.workflow === enrollment.workflow &&
     initial.at <= opening.at && opening.at <= waiting.at && incident.at >= waiting.at && incident.events.at(-1).open,
   'The approved incident must remain open during pending capture');
@@ -741,6 +753,7 @@ export function verifyPilotPendingIncident(document,
   const { pathOwnership } = verifyPilotConnectorPaths(route, enrollment, connectorReview, evidenceClass);
   const pendingOperation = pilotPathCheck(waiting, enrollment.paths.partner).operationSha256;
   for (const [index, checkpoint] of incident.checks.entries()) {
+    if (requireCoordinatorBuildContinuity) assertCoordinatorBuildContinuity(checkpoint, initial, 'Pending incident checkpoint');
     verifyPilotCheckpointOwnership(checkpoint, enrollment, pathOwnership, requireCurrentOwnership);
     verifyPilotControlCheckpoint({ snapshot: checkpoint, at: incident.events[index].at,
       checkpoint: index === 0 ? 'incident-opened' : 'incident-updated' }, enrollment,
@@ -838,6 +851,7 @@ export function verifyPilotReview(plan, {
   const requireCurrentOwnership = approval?.requireCurrentOwnership;
   const requireReviewedPaths = approval?.requireReviewedPaths;
   const requireDiscoveryCheckpoints = approval?.requireDiscoveryCheckpoints;
+  const requireCoordinatorBuildContinuity = approval?.requireCoordinatorBuildContinuity;
   if (live) {
     assertLivePilotInputs(approval, authorization, connectorReview);
     assertConnectorReadiness(connectorReview);
@@ -864,12 +878,15 @@ export function verifyPilotReview(plan, {
     if (approval?.coordinatorBuild) {
       assert.deepEqual(checkpoint?.coordinatorBuild, approval.coordinatorBuild, 'Signed workflow checkpoint differs from the approved coordinator build');
     }
+    if (requireCoordinatorBuildContinuity) assertCoordinatorBuildContinuity(checkpoint, initial, 'Signed workflow checkpoint');
   }
   const verifiedExportBuilds = [];
   function verifyExportBuild(kind, document) {
-    if (!approval?.coordinatorBuild || !live && !Object.hasOwn(document, 'coordinatorBuild')) return;
-    assert.deepEqual(document.coordinatorBuild, approval.coordinatorBuild, kind + ' differs from the approved coordinator build');
-    verifiedExportBuilds.push(kind);
+    if (approval?.coordinatorBuild && (live || Object.hasOwn(document, 'coordinatorBuild'))) {
+      assert.deepEqual(document.coordinatorBuild, approval.coordinatorBuild, kind + ' differs from the approved coordinator build');
+      verifiedExportBuilds.push(kind);
+    }
+    if (requireCoordinatorBuildContinuity) assertCoordinatorBuildContinuity(document, initial, kind);
   }
   if (approval) assert.ok(approval.approvedAt <= initial.at, 'Pilot approval must precede the signed baseline');
   const waiting = signed(pending, 'workflow-health');
@@ -1182,7 +1199,7 @@ export function verifyPilotReview(plan, {
       { initial, waiting, enrollment, approvedOrder, approvedDestinations: approval?.destinations,
         approvedResponseOperators: approval?.responseOperators, coordinatorBuild: approval?.coordinatorBuild, connectorReview,
         evidenceClass, requireCurrentOwnership, requireNoticeSequence: approval?.requireNoticeSequence,
-        requireOrderReceiptWindow: approval?.requireOrderReceiptWindow }, scope, now);
+        requireOrderReceiptWindow: approval?.requireOrderReceiptWindow, requireCoordinatorBuildContinuity }, scope, now);
     assert.ok(stillOpen.at <= recovered.outcome.observedAt && stillOpen.at <= closure.at,
       'Capture the pending incident response before the order acknowledgment and recovery');
     if (orderReceiptWindow) assert.ok(stillOpen.at <= orderReceiptWindow.recovery.application.receivedAt,
@@ -1199,9 +1216,9 @@ export function verifyPilotReview(plan, {
   let webhookRuntime;
   if (approval?.webhookRuntimeSource) {
     const pendingProof = verifyPilotWebhookCheckpoint(pendingWebhookRuntime, approval,
-      { check: partial, at: waiting.at, since: initial.since, outcome: 'missing' }, scope, now);
+      { check: partial, at: waiting.at, since: initial.since, outcome: 'missing', baseline: initial }, scope, now);
     const recoveryProof = verifyPilotWebhookCheckpoint(recoveredWebhookRuntime, approval,
-      { check: recovered, at: closure.at, since: initial.since, outcome: 'passed' }, scope, now);
+      { check: recovered, at: closure.at, since: initial.since, outcome: 'passed', baseline: initial }, scope, now);
     assert.ok(pendingProof.at <= orderReceiptWindow.recovery.application.receivedAt && pendingProof.at < closure.at,
       'Capture the pending webhook runtime before the order acknowledgment and recovery');
     assert.deepEqual(pendingProof.receipt, recoveryProof.receipt, 'Pending and recovered reports disagree on the retained pilot webhook batch receipt');
@@ -1246,6 +1263,8 @@ export function verifyPilotReview(plan, {
     ...(webhookRuntime && { webhookRuntime }),
     ...(openingFailure && { openingFailure }),
     ...(approval?.coordinatorBuild && { coordinatorBuild: approval.coordinatorBuild, coordinatorBuildVerified: true }),
+    ...(requireCoordinatorBuildContinuity && { coordinatorBuildContinuity: initial.coordinatorBuild ?
+      { status: 'verified', baseline: initial.coordinatorBuild } : { status: 'unknown' } }),
     ...(verifiedExportBuilds.length && { verifiedExportBuilds: verifiedExportBuilds.sort() }),
     ...(authorization !== undefined && { authorizationRecordVerified: true }),
     ...(approval?.preflightSha256 && { preflightSha256: approval.preflightSha256, connectorPreflightsVerified: Boolean(connectorReview) }),

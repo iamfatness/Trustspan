@@ -1839,12 +1839,13 @@ try {
   assert.equal(liveApproval.requireRoutingPreflight, true);
   assert.equal(liveApproval.requireNoticeSequence, true);
   assert.equal(liveApproval.requireIncidentWindowCheckpoints, true);
+  assert.equal(liveApproval.requireCoordinatorBuildContinuity, true);
   const liveBaseline = await capturePilot('baseline', { ...routingInput, enrollment: liveEnrollment }, verifying, { requireLive: true });
   assert.ok(liveBaseline.baselineRouting, 'A new live approval must collect the signed route check without any routing flag in the draft');
   assert.ok(liveBaseline.baselineIncidentWindow, 'A new live approval must collect the baseline incident window');
   const { payload: liveRouteCheck } = openSignedEnvelope(liveBaseline.baselineRouting, 'trust-pilot-routing-preflight', [verifying.coordinator]);
   assert.equal(liveRouteCheck.approvalSha256, hash(liveEnrollment));
-  for (const field of ['requireRoutingPreflight', 'requireNoticeSequence', 'requireIncidentWindowCheckpoints']) {
+  for (const field of ['requireRoutingPreflight', 'requireNoticeSequence', 'requireIncidentWindowCheckpoints', 'requireCoordinatorBuildContinuity']) {
     assert.throws(() => approvePilotEnrollment({ ...livePlan, [field]: false }, approver.privateKey, verifying),
       /must be required when specified/);
   }
@@ -2476,6 +2477,49 @@ try {
   assert.throws(() => verifyPilotReviewBundle({ ...automatedBundle, evidence: { ...automatedBundle.evidence,
     recovery: inconsistentRecovery } }, verifying), /Recovery changed the signed pending notice confirmedAt/);
   assert.equal(automatedReview.cbomCoverage.workflowHealthBound, true);
+  const { coordinatorBuild: approvalBuild, ...unpinnedPlan } = pilotPlan;
+  const continuityEnrollment = approvePilotEnrollment({ ...unpinnedPlan, requireCoordinatorBuildContinuity: true },
+    approver.privateKey, verifying, Date.parse(originalPilotApproval.approvedAt));
+  const continuityBundle = { ...automatedBundle, enrollment: continuityEnrollment };
+  const continuity = verifyPilotReviewBundle(continuityBundle, verifying);
+  assert.equal(continuity.coordinatorBuildVerified, undefined);
+  assert.deepEqual(continuity.coordinatorBuildContinuity, approvalBuild ?
+    { status: 'verified', baseline: approvalBuild } : { status: 'unknown' });
+  const substitutedBuild = { version: approvalBuild?.version ?? '2.0.0', sourceRevision: hash('substituted build').slice(0, 40) };
+  function changeCoordinatorBuild(document, kind) {
+    const { payload } = openSignedEnvelope(document, kind, [verifying.coordinator]);
+    return seal({ ...payload, coordinatorBuild: substitutedBuild }, coordinator.privateKey);
+  }
+  for (const [field, kind] of [
+    ['pending', 'workflow-health'], ['pendingGraph', 'trust-graph-impact'], ['recovery', 'trust-incident'],
+    ['pendingIncident', 'trust-incident'], ['incidentWindow', 'workflow-incident-window'], ['consumerImpact', 'trust-graph-impact'],
+  ]) {
+    assert.throws(() => verifyPilotReviewBundle({ ...continuityBundle, evidence: { ...continuityBundle.evidence,
+      [field]: changeCoordinatorBuild(continuityBundle.evidence[field], kind) } }, verifying),
+    /differs from the signed baseline coordinator build/);
+  }
+  if (approvalBuild) {
+    const pendingWithoutBuild = openHealth(continuityBundle.evidence.pending);
+    delete pendingWithoutBuild.coordinatorBuild;
+    assert.throws(() => verifyPilotReviewBundle({ ...continuityBundle, evidence: { ...continuityBundle.evidence,
+      pending: seal(pendingWithoutBuild, coordinator.privateKey) } }, verifying), /differs from the signed baseline coordinator build/);
+  }
+  const changedHealth = changeCoordinatorBuild(continuityBundle.evidence.pending, 'workflow-health');
+  await assert.rejects(capturePilot('pending', { ...captureInput, enrollment: continuityEnrollment }, verifying, {
+    prior: { ...baselineCapture, enrollmentSha256: hash(continuityEnrollment) },
+    fetcher: async url => {
+      assert.equal(url.pathname, runtimePath + '/health-export', 'A changed build must hold before capturing pending dependencies');
+      return Response.json(changedHealth);
+    },
+  }), /Pending workflow health differs from the signed baseline coordinator build/);
+  const { coordinatorBuild: webhookApprovalBuild, ...unpinnedWebhookPlan } = webhookPlan;
+  const { payload: originalWebhookApproval } = openSignedEnvelope(webhookEnrollment, 'trust-pilot-enrollment', verifying.trust.approvalKeys);
+  const unpinnedWebhookEnrollment = approvePilotEnrollment({ ...unpinnedWebhookPlan, requireCoordinatorBuildContinuity: true },
+    approver.privateKey, verifying, Date.parse(originalWebhookApproval.approvedAt));
+  const changedWebhook = changeCoordinatorBuild(webhookBundle.evidence.recoveredWebhookRuntime, 'trust-runtime-report');
+  assert.throws(() => verifyPilotReviewBundle({ ...webhookBundle, enrollment: unpinnedWebhookEnrollment,
+    evidence: { ...webhookBundle.evidence, recoveredWebhookRuntime: changedWebhook } }, verifying),
+  /Pilot webhook runtime differs from the signed baseline coordinator build/);
   const automatedBundleFile = files('captured-pilot-bundle.json', automatedBundle);
   const automatedReviewArgs = ['src/trust-pilot-review.mjs', 'verify-bundle', automatedBundleFile, pilotVerification,
     '--require-baseline-graph', '--require-pending-response', '--require-cbom-imports'];
@@ -2563,6 +2607,7 @@ try {
     packageFile('handoff-review-receipt.json', JSON.stringify(handoffReviewReceipt) + '\n');
     packageFile('routing-review-receipt.json', JSON.stringify(routingReviewReceipt) + '\n');
     packageFile('routing-bundle.json', JSON.stringify(routingBundle) + '\n');
+    packageFile('coordinator-continuity-bundle.json', JSON.stringify(continuityBundle) + '\n');
     packageFile('routing-enrollment.json', JSON.stringify(routingEnrollment) + '\n');
     packageFile('routing-checkpoints.json', JSON.stringify({ schemaVersion: 1, verification: 'verification.json',
       enrollment: 'routing-enrollment.json', authorization: 'authorization.bin', dynatrace: 'dynatrace.json', serviceNow: 'servicenow.json' }) + '\n');

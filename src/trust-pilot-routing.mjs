@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { validateCoordinatorBuild } from './coordinator-build.mjs';
+import { assertCoordinatorBuildContinuity, validateCoordinatorBuild } from './coordinator-build.mjs';
 import { openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, requireShape, sha256 } from './release-state.mjs';
 import { incidentDestinationFingerprint } from './trust-notification-status.mjs';
@@ -57,6 +57,7 @@ export function verifyPilotRoutingPreflight(document, approval, approvalSha256, 
   const build = Object.hasOwn(payload, 'coordinatorBuild') ? validateCoordinatorBuild(payload.coordinatorBuild) : undefined;
   const expectedBuild = approval.coordinatorBuild ?? baseline.coordinatorBuild;
   if (expectedBuild) assert.deepEqual(build, expectedBuild, 'Pilot routing preflight differs from the baseline coordinator build');
+  if (approval.requireCoordinatorBuildContinuity) assertCoordinatorBuildContinuity(payload, baseline, 'Pilot routing preflight');
   assert.ok(['current', 'unavailable', 'reconcile-only'].includes(configuration), 'Invalid pilot routing configuration state');
   assert.ok(Array.isArray(routes) && routes.length === expected.length, 'Pilot routing preflight must check every approved destination');
   const checks = expected.map(({ role, route, group, type, endpointSha256, receiptSigner }, index) => {
