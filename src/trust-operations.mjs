@@ -355,7 +355,8 @@ export class TrustOperations {
     if (Object.hasOwn(payload, 'transport')) {
       const transport = payload.transport;
       requireShape(transport, ['protocol', 'cipher', 'keyExchange', 'publicKeyAlgorithm', 'rsaBits', 'curve', 'signatureOid',
-        ...(Object.hasOwn(transport, 'trustAnchorSha256') ? ['trustAnchorSha256'] : [])]);
+        ...(Object.hasOwn(transport, 'trustAnchorSha256') ? ['trustAnchorSha256'] : []),
+        ...(Object.hasOwn(transport, 'publicKeySha256') ? ['publicKeySha256'] : [])]);
       assert.ok(['TLSv1.2', 'TLSv1.3'].includes(transport.protocol) && ['accepted', 'disallowed'].includes(payload.trust),
         'Transport metadata requires a completed TLS handshake');
       for (const field of ['cipher', 'keyExchange', 'publicKeyAlgorithm', 'curve']) {
