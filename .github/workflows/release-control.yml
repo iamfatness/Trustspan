@@ -195,6 +195,11 @@ jobs:
             "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/approved-handoff-bundle.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/verification.json" \
             --require-baseline-graph --require-pending-response --require-notice-sequence --source-commit "$GITHUB_SHA" \
             | jq -e '.evidenceClass == "fixture" and .approvedRouting.handoffRecovery.status == "confirmed"'
+          sudo unshare --net -- "$(command -v node)" src/trust-pilot-review-receipt.mjs verify \
+            "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/reviewer-selected-certificate-bundle.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/verification.json" \
+            "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/reviewer-certificate-receipt.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/reviewer-public.pem" \
+            --require-recovery-certificate --source-commit "$GITHUB_SHA" \
+            | jq -e '.evidenceClass == "fixture" and .requirements.requireRecoveryCertificateContinuity and .review.certificateImpact.recoveryCertificateVerified'
           for pair in bundle:review-receipt approved-handoff-bundle:handoff-review-receipt; do
             sudo unshare --net -- "$(command -v node)" src/trust-pilot-review-receipt.mjs verify \
               "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/${pair%:*}.json" "$TRUSTSPAN_PILOT_CAPTURE_EVIDENCE/verification.json" \

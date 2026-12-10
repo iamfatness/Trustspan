@@ -3523,6 +3523,43 @@ try {
   assert.equal(recoveredDespiteDrift.orderAcknowledgmentSha256, boundImpact.orderAcknowledgmentSha256);
   assert.equal(recoveredDespiteDrift.recoveryCertificate.certificateSha256, alternateProbe.identitySha256);
   assert.throws(() => verifyPilotReviewBundle(driftBundle, verifying), /CBOM certificate differs from the signed recovery probe/);
+  const certificateReceiptRequirements = { requireRecoveryCertificateContinuity: true, sourceCommit: expectedRevision ?? null };
+  assert.throws(() => verifyPilotReview(impactEnrollment, { ...driftCheckpoint, authorization, preflights: pilotPreflights },
+    verifying, Date.now(), certificateReceiptRequirements), /needs scoped CBOM and reverse impact evidence/);
+  const legacyDriftBundle = { ...driftBundle, enrollment: bundle.enrollment };
+  assert.equal(verifyPilotReviewBundle(bundle, verifying).certificateImpact.recoveryCertificateVerified, undefined);
+  assert.equal(verifyPilotReviewBundle(legacyDriftBundle, verifying).certificateImpact.recoveryCertificateVerified, undefined);
+  assert.throws(() => verifyPilotReviewBundle(legacyDriftBundle, verifying, false, Date.now(), certificateReceiptRequirements),
+    /CBOM certificate differs from the signed recovery probe/);
+  const originalCertificateReceipt = signPilotReviewReceipt(bundle, verifying, pilotReviewer.privateKey);
+  assert.equal(verifyReceipt(originalCertificateReceipt, bundle, verifying, pilotReviewer.publicKey, {}).review.certificateImpact.recoveryCertificateVerified,
+    undefined);
+  assert.throws(() => verifyReceipt(originalCertificateReceipt, bundle, verifying, pilotReviewer.publicKey, certificateReceiptRequirements),
+    /receipt did not require the recovery certificate to match the impact evidence/);
+  assert.throws(() => signPilotReviewReceipt(legacyDriftBundle, verifying, pilotReviewer.privateKey, certificateReceiptRequirements),
+    /CBOM certificate differs from the signed recovery probe/);
+  const certificateBundleFile = files('reviewer-selected-certificate-bundle.json', bundle);
+  const certificateReviewArgs = ['src/trust-pilot-review.mjs', 'verify-bundle', certificateBundleFile, pilotVerification,
+    '--require-recovery-certificate'];
+  const reviewerCertificate = JSON.parse(execFileSync(process.execPath, certificateReviewArgs, { encoding: 'utf8' }));
+  assert.deepEqual(reviewerCertificate.recoveryCertificate, boundImpact.recoveryCertificate);
+  assert.equal(reviewerCertificate.certificateImpact.recoveryCertificateVerified, true);
+  const driftReview = spawnSync(process.execPath,
+    certificateReviewArgs.map(arg => arg === certificateBundleFile ? files('reviewer-certificate-drift.json', legacyDriftBundle) : arg),
+    { encoding: 'utf8' });
+  assert.equal(driftReview.status, 2);
+  assert.match(driftReview.stderr, /CBOM certificate differs from the signed recovery probe/);
+  assert.equal(driftReview.stdout, '');
+  const certificateReceiptArgs = ['--require-recovery-certificate', ...(expectedRevision ? ['--source-commit', expectedRevision] : [])];
+  const certificateReceipt = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review-receipt.mjs', 'sign',
+    certificateBundleFile, pilotVerification, files('certificate-reviewer-private.pem', pilotReviewer.privateKey), ...certificateReceiptArgs],
+  { encoding: 'utf8' }));
+  const certificateReceiptFile = files('reviewer-certificate-receipt.json', certificateReceipt);
+  const verifiedCertificateReceipt = JSON.parse(execFileSync(process.execPath, ['src/trust-pilot-review-receipt.mjs', 'verify',
+    certificateBundleFile, pilotVerification, certificateReceiptFile, files('certificate-reviewer-public.pem', pilotReviewer.publicKey),
+    ...certificateReceiptArgs], { encoding: 'utf8' }));
+  assert.equal(verifiedCertificateReceipt.requirements.requireRecoveryCertificateContinuity, true);
+  assert.deepEqual(verifiedCertificateReceipt.review, reviewerCertificate);
   await assert.rejects(capturePilot('complete', { ...captureInput, enrollment: impactEnrollment }, verifying, {
     prior: { ...pendingCapture, enrollmentSha256: hash(impactEnrollment) },
     fetcher: async url => {
@@ -3608,6 +3645,8 @@ try {
     const evidenceDirectory = process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE;
     writeFileSync(join(evidenceDirectory, 'impact-observer-continuity-bundle.json'), JSON.stringify(impactBundle) + '\n');
     writeFileSync(join(evidenceDirectory, 'recovery-certificate-drift-bundle.json'), JSON.stringify(driftBundle) + '\n');
+    writeFileSync(join(evidenceDirectory, 'reviewer-selected-certificate-bundle.json'), JSON.stringify(bundle) + '\n');
+    writeFileSync(join(evidenceDirectory, 'reviewer-certificate-receipt.json'), JSON.stringify(certificateReceipt) + '\n');
   }
   const coincidentProbe = reviewReverseImpact(laterProbe(observer.privateKey, true)).certificateImpact;
   assert.notEqual(coincidentProbe.probeSha256, hash(partnerHealthProbe));

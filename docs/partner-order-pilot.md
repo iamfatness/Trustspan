@@ -194,13 +194,13 @@ A reviewer can sign a receipt after verifying the complete bundle offline. The r
 
 ```sh
 node src/trust-pilot-review-receipt.mjs sign pilot-bundle.json verification.json reviewer-private.pem \
-  --require-live-evidence --require-routing-preflight --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --require-incident-window-checkpoints --source-commit "$SOURCE_COMMIT" > pilot-review-receipt.json
+  --require-live-evidence --require-routing-preflight --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --require-incident-window-checkpoints --require-recovery-certificate --source-commit "$SOURCE_COMMIT" > pilot-review-receipt.json
 
 node src/trust-pilot-review-receipt.mjs verify pilot-bundle.json verification.json pilot-review-receipt.json reviewer-public.pem \
-  --require-live-evidence --require-routing-preflight --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --require-incident-window-checkpoints --source-commit "$SOURCE_COMMIT" > verified-pilot-review.json
+  --require-live-evidence --require-routing-preflight --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --require-incident-window-checkpoints --require-recovery-certificate --source-commit "$SOURCE_COMMIT" > verified-pilot-review.json
 ```
 
-Use `--require-routing-preflight` to require a verified, matched baseline routing check. When replaying a reviewer receipt with this flag, the verifier also checks that the signed receipt explicitly required the routing check.
+Use `--require-routing-preflight` to require a verified, matched baseline routing check. When replaying a reviewer receipt with this flag, the verifier also checks that the signed receipt explicitly required the routing check. Use `--require-recovery-certificate` with `verify-bundle` or when signing or replaying a review receipt to verify that the signed recovery probe, scoped CBOM, and reverse impact identify the same certificate. A replay with the flag requires the reviewer to have signed that requirement.
 
 Set `SOURCE_COMMIT` to the full commit from the independently verified package manifest. The verify command enforces the supplied requirements against the signed receipt. With `--require-reviewed-paths`, both signing and replay require reviewed workflow scope at the baseline, pending order, recovery, and certificate impact checkpoints. With `--require-discovery-checkpoints`, the receipt also attests to connector discovery at every graph checkpoint. A historical receipt can still be replayed with its original requirements. For a fixture handoff that retains an open scope hold, omit `--require-reviewed-paths` when signing and replaying the receipt. The recomputed review always preserves the evidence class and Unknown coverage. [TO-08](trust-observability-spec.md#functional-requirements) · [P0 requirements](must-have-features.md#p0--first-partner-order-pilot) · [Candidate fixture](candidate-package.md#verify-the-partner-outage-in-a-candidate-package)
 
