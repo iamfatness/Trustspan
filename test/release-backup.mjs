@@ -356,8 +356,10 @@ async function verifyMonitoringRestore() {
     assert.throws(() => cli('verify-monitoring-recovery', [...recoveryArgs, '--snapshot', standbyPath]),
       /Snapshot digest differs from the recorded backup/);
     const earlier = openSignedEnvelope(incidentExport, 'trust-incident', [externalScope.coordinator]).payload;
-    const earlierCheck = earlier.checks.at(-1).paths.find(item => item.path.id === checkoutPath);
+    const earlierCheckpoint = earlier.checks.at(-1);
+    const earlierCheck = earlierCheckpoint.paths.find(item => item.path.id === checkoutPath);
     earlierCheck.observedAt = reviewedSet.reconciledAt;
+    earlierCheck.expiresAt = new Date(Date.parse(earlierCheck.observedAt) + earlierCheckpoint.maxAgeSeconds * 1000).toISOString();
     earlierCheck.evidence = seal({ ...checkout, observedAt: earlierCheck.observedAt }, observer.privateKey);
     const earlyRecovery = seal(earlier, coordinator.privateKey);
     assert.equal(verifyTrustExport(earlyRecovery, 'trust-incident', externalScope).recoveryVerified, true);
