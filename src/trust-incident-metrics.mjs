@@ -216,9 +216,15 @@ export function verifyRetainedIncidentResponse(pending, recovered) {
   const deliveries = new Map((recovered.deliveries ?? []).map(delivery => [delivery.id, delivery]));
   for (const delivery of pending.deliveries ?? []) {
     const retained = deliveries.get(delivery.id);
-    const acceptances = new Set((retained?.acceptedDestinations ?? []).map(hash));
-    assert.ok((delivery.acceptedDestinations ?? []).every(receipt => acceptances.has(hash(receipt))),
+    const pendingAcceptances = new Set((delivery.acceptedDestinations ?? []).map(hash));
+    const receipts = retained?.acceptedDestinations ?? [];
+    const retainedAcceptances = new Set(receipts.map(hash));
+    assert.ok([...pendingAcceptances].every(reference => retainedAcceptances.has(reference)),
       'Recovery omitted a signed pending destination acceptance');
+    if (Object.hasOwn(delivery, 'noticeSequence')) {
+      assert.ok(receipts.every(receipt => receipt.acceptedAt >= pending.at || pendingAcceptances.has(hash(receipt))),
+        'Recovery added a destination acceptance dated before the signed pending response');
+    }
     assert.ok(retained?.kind === delivery.kind && retained.attempts >= delivery.attempts,
       'Recovery omitted a signed pending notice or reduced its attempt count');
     for (const field of ['deliveredAt', 'confirmedAt', 'backup', 'supersededBy']) {
