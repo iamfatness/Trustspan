@@ -2085,6 +2085,36 @@ function paintRuntime(parent, target, workflow) {
   }, false);
 }
 
+function paintFederatedCache(parent, target, workflow) {
+  const section = put(parent, 'details', '', 'trust-draft');
+  put(section, 'summary', 'Federated verifier caches');
+  const output = put(section, 'div', '');
+  const route = '/' + target + '/' + workflow.id + '/federated-cache';
+  const paths = new Map(workflow.health.paths.map(({ path }) => [path.id, path]));
+  trustAction(put(section, 'form', '', 'trust-form'), 'Review verifier cache evidence', async credential => {
+    const report = await request(route, credential, undefined, workflowRoute);
+    if (credential !== token || view !== 'trust-health') return;
+    output.replaceChildren();
+    for (const item of report.sources) {
+      const path = paths.get(item.path);
+      const row = put(output, 'section', '', 'trust-path');
+      put(row, 'strong', [item.source, item.observer, path?.to.name].filter(Boolean).join(' · '));
+      put(row, 'p', [item.status === 'observed' ? item.credentials.length + (item.credentials.length === 1 ? ' cached key observed' : ' cached keys observed') :
+        item.status === 'stale' ? 'Cache evidence expired' : 'Cache evidence Unknown', item.supportGroup?.name,
+      item.observedAt && 'Observed ' + new Date(item.observedAt).toLocaleString(),
+      item.receivedAt && 'Received ' + new Date(item.receivedAt).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+      if (item.retiredCredential) put(row, 'p', 'Retired key in cache · ' + label(item.retiredCredential.cache) +
+        ' · ' + item.retiredCredential.digest.slice(0, 12), 'meta');
+      put(row, 'p', ['Path ' + label(item.workflowCheck), item.verifierDecision && 'Verifier ' + label(item.verifierDecision),
+        item.retirementDecision && 'Retirement check ' + label(item.retirementDecision),
+        item.businessOutcome && 'Application outcome ' + label(item.businessOutcome)].filter(Boolean).join(' · '), 'meta');
+    }
+    const download = put(output, 'button', 'Download signed verifier cache report', 'plain');
+    download.type = 'button';
+    download.addEventListener('click', () => downloadTrustRecord(workflow.id + '-federated-cache', report.evidence));
+  }, false);
+}
+
 function paintWorkflow(parent, row, workflow, rotationTargets) {
   const article = put(parent, 'article', '', 'details trust-workflow');
   const heading = put(article, 'div', '', 'title-row trust-heading');
@@ -2096,6 +2126,9 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
   if (workflow.unreviewedPaths) put(article, 'p', workflow.unreviewedPaths + ' new paths need review before rollout.', 'meta');
   if (workflow.incident) paintIncident(article, row.target, workflow);
   if (workflow.telemetry?.length) paintRuntime(article, row.target, workflow);
+  if (workflow.policy && Object.values(workflow.decisions ?? {}).some(rule => rule.profile === 'federated-session')) {
+    paintFederatedCache(article, row.target, workflow);
+  }
   if (workflow.policy && workflow.consumerState?.length) {
     const consumerRoute = '/' + encodeURIComponent(row.target) + '/' + encodeURIComponent(workflow.id);
     trustAction(put(article, 'form', '', 'trust-form'), 'Download signed consumer report', async credential => {

@@ -31,6 +31,7 @@ import { completionConsumerOutcomeHold, completionHoldId, completionReceiptHold,
   matchesCompletionHoldReason, unresolvedWaveConsumers } from './trust-wave-hold.mjs';
 import { validateTelemetryRules, verifyPeerAssociation, verifyRuntimeReport } from './trust-telemetry.mjs';
 import { graphSourceReceiptKind, verifyGraphImpact, verifyGraphSourceReceipt, verifyTargetGraphImpact } from './trust-graph.mjs';
+import { federatedCacheReportKind, verifyFederatedCacheReport } from './trust-federated-cache.mjs';
 import { azureVersionClients, issuerClientState, issuerImpactCheck, issuerRenewalReceiptBlocker, verifiedIssuerRenewalCheck,
   verifyIssuerApproval } from './trust-issuer-actions.mjs';
 import { verifyCertificateTransparencyReport } from './trust-certificate-transparency.mjs';
@@ -446,7 +447,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
     'trust-consumer-report', 'trust-graph-impact', 'trust-target-graph-impact', 'issuer-action-report', 'managed-key-action-report', 'dns-change-report',
     'adcs-action-report', 'windows-fleet-report', 'windows-dns-report', 'iis-deployment-report', 'certificate-transparency-report', 'google-ca-report',
     'trust-cbom', 'certificate-renewal-completion', 'certificate-renewal-progress', incidentWindowKind, graphSourceReceiptKind, discoveryHealthKind, integrationHistoryKind,
-    accessSessionKind].includes(kind),
+    accessSessionKind, federatedCacheReportKind].includes(kind),
     'Unknown trust export kind');
   const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
   assert.ok(Number.isFinite(Date.parse(payload.at)) && Date.parse(payload.at) <= now + 5000, 'Export time is invalid');
@@ -459,6 +460,7 @@ export function verifyTrustExport(document, kind, scope, waveScopes = new Map(),
   if (kind === 'google-ca-report') return verifyGoogleCaReport(payload, scope);
   if (kind === 'trust-transition') return verifyTransition(payload, scope);
   if (kind === 'trust-runtime-report') return verifyRuntimeReport(payload, scope);
+  if (kind === federatedCacheReportKind) return verifyFederatedCacheReport(payload, scope, now);
   if (kind === 'trust-consumer-report') return verifyConsumerReport(payload, scope);
   if (kind === graphSourceReceiptKind) return verifyGraphSourceReceipt(payload, scope);
   if (kind === 'trust-graph-impact') return verifyGraphImpact(payload, scope);

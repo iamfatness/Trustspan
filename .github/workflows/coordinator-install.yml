@@ -64,7 +64,7 @@ jobs:
           node test/control/staging-transition-outcome.mjs verify "$TRUSTSPAN_TRANSITION_EVIDENCE" "$GITHUB_SHA" --require-latest-selection --require-algorithm-lookup
           sudo unshare --net -- "$(command -v node)" test/control/staging-ssh-algorithm.mjs verify "$TRUSTSPAN_SSH_EVIDENCE" "$GITHUB_SHA" --require-authentication-readiness
           sudo unshare --net -- "$(command -v node)" test/control/staging-impact-scope.mjs verify "$TRUSTSPAN_IMPACT_SCOPE_EVIDENCE" "$GITHUB_SHA"
-          node test/control/staging-federation-refresh.mjs verify "$TRUSTSPAN_FEDERATION_EVIDENCE" "$GITHUB_SHA" --require-federation-lookup --require-token-algorithm-lookup
+          node test/control/staging-federation-refresh.mjs verify "$TRUSTSPAN_FEDERATION_EVIDENCE" "$GITHUB_SHA" --require-federation-lookup --require-token-algorithm-lookup --require-coordinator-cache
           node test/control/staging-delegated-identity.mjs verify "$TRUSTSPAN_DELEGATED_EVIDENCE" "$GITHUB_SHA"
           node test/control/staging-manual-pin.mjs verify "$TRUSTSPAN_MANUAL_PIN_EVIDENCE" "$GITHUB_SHA" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-target-lookups
           node test/control/staging-manual-pin.mjs verify "${TRUSTSPAN_MANUAL_PIN_EVIDENCE%.json}-public-key.json" "$GITHUB_SHA" --public-key-pin --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-key-impact --require-key-inventory --require-cbom-import --require-target-lookups
