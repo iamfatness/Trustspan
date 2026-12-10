@@ -34,6 +34,8 @@ export class TrustRollouts {
       'CREATE TABLE IF NOT EXISTS trust_rollout_completions (id TEXT PRIMARY KEY REFERENCES trust_rollouts(id), document TEXT NOT NULL, at TEXT NOT NULL, retired INTEGER NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS trust_wave_decisions (release_id TEXT PRIMARY KEY, document TEXT NOT NULL);' +
       'CREATE TABLE IF NOT EXISTS trust_wave_dispatches (release_id TEXT PRIMARY KEY, document TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS trust_wave_promotion_holds (release_id TEXT NOT NULL REFERENCES trust_rollout_members(release_id),' +
+      ' id TEXT NOT NULL, at TEXT NOT NULL, document TEXT NOT NULL, PRIMARY KEY(release_id,id));' +
       'CREATE TABLE IF NOT EXISTS trust_wave_dispatch_holds (release_id TEXT NOT NULL, operation_id TEXT NOT NULL,' +
       ' criterion TEXT NOT NULL, proof_target TEXT NOT NULL, at TEXT NOT NULL, document TEXT NOT NULL,' +
       ' PRIMARY KEY(release_id, operation_id, criterion, proof_target),' +
@@ -422,7 +424,16 @@ export class TrustRollouts {
   }
 
   recordDispatchHold(release, now, error) {
-    if (release.intent?.direction !== 'promotion' || error.code !== 'ERR_ASSERTION') return false;
+    if (release.intent?.direction !== 'promotion') return false;
+    return this.#recordWaveHold(release, now, error);
+  }
+
+  recordPromotionHold(release, now, error, attempt) {
+    return this.#recordWaveHold(release, now, error, attempt);
+  }
+
+  #recordWaveHold(release, now, error, attempt) {
+    if (error.code !== 'ERR_ASSERTION') return false;
     const failure = error.waveEvidenceHold ??
       (error.consumerOutcomeProof && { criterion: 'consumer-outcome', proof: error.consumerOutcomeProof }) ??
       (error.transitionProof && { criterion: 'latest-transition', proof: error.transitionProof });
@@ -435,10 +446,17 @@ export class TrustRollouts {
 
     const { criterion, proof } = failure;
     const at = new Date(now).toISOString();
-    const operationId = release.intent.operationId;
-    const document = seal({ schemaVersion: 1, kind: 'trust-wave-dispatch-hold', at, rollout: plan.id, release: wave.id,
-      proposalSha256: wave.proposalSha256, position: membership.position, operationId, criterion,
-      reason: error.message.split('\n')[0], proof }, this.trust.scope(plan.target).privateKey);
+    if (attempt && at < plan.createdAt) return false;
+    const operationId = release.intent?.operationId;
+    const entry = { schemaVersion: 1, kind: attempt ? 'trust-wave-promotion-hold' : 'trust-wave-dispatch-hold',
+      at, rollout: plan.id, release: wave.id, proposalSha256: wave.proposalSha256, position: membership.position,
+      ...(attempt ?? { operationId }), criterion, reason: error.message.split('\n')[0], proof };
+    const document = seal(entry, this.trust.scope(plan.target).privateKey);
+    if (attempt) {
+      this.db.prepare('INSERT INTO trust_wave_promotion_holds VALUES (?,?,?,?) ON CONFLICT DO NOTHING')
+        .run(wave.id, hash(entry), at, JSON.stringify(document));
+      return true;
+    }
     this.db.prepare('INSERT INTO trust_wave_dispatch_holds VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING')
       .run(wave.id, operationId, criterion, proof.target, at, JSON.stringify(document));
     return true;
@@ -658,6 +676,10 @@ export class TrustRollouts {
       const row = this.db.prepare('SELECT document FROM trust_wave_decisions WHERE release_id=?').get(id);
       return row ? JSON.parse(row.document) : null;
     };
+    const promotionHolds = includeEvidence && plan.dispatchEvidence ? this.db.prepare(
+      'SELECT hold.document FROM trust_wave_promotion_holds hold JOIN trust_rollout_members member ON member.release_id=hold.release_id' +
+      ' WHERE member.rollout_id=? AND hold.at<=? ORDER BY hold.at,hold.release_id,hold.id'
+    ).all(plan.id, new Date(now).toISOString()).map(parsed) : [];
     const dispatchHolds = includeEvidence && plan.dispatchEvidence ? this.db.prepare(
       'SELECT hold.document FROM trust_wave_dispatch_holds hold JOIN trust_rollout_members member ON member.release_id=hold.release_id' +
       ' WHERE member.rollout_id=? AND hold.at<=? ORDER BY hold.at,hold.release_id,hold.criterion,hold.proof_target'
@@ -666,7 +688,8 @@ export class TrustRollouts {
       'SELECT document FROM trust_rollout_completion_holds WHERE rollout_id=? AND at<=? ORDER BY at,id'
     ).all(plan.id, new Date(now).toISOString()).map(parsed) : [];
     return includeEvidence ? { ...result, evidence, maxAgeSeconds, ...(consumerOutcomeHold && { consumerOutcomeHold }),
-      ...(dispatchHolds.length && { dispatchHolds }), ...(completionHolds.length && { completionHolds }),
+      ...(promotionHolds.length && { promotionHolds }), ...(dispatchHolds.length && { dispatchHolds }),
+      ...(completionHolds.length && { completionHolds }),
       ...(waveEvidenceHold && { waveEvidenceHold }), ...(transitionHold && { transitionHold }),
       ...(dispatches && { waveDispatches: dispatches, recoveryDispatches: (plan.recoveries ?? []).map(wave => dispatch(wave.id)) }),
       promotionDecisions: plan.waves.map(wave => decision(wave.id)),

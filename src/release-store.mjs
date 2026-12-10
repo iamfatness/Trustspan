@@ -243,13 +243,24 @@ export class ReleaseStore {
       assert.ok(!before || at >= before.timeline.at(-1).at, 'Clock moved behind the last event');
       const event = { schemaVersion: 1, kind: 'release-event', releaseId: releaseIdentifier, targetSha256: eventScope.selected.targetSha256,
         sequence: (before?.documents.length ?? 0) + 1, previous: before?.head ?? null, action, actor, at, data };
-      if (action === 'promote') this.checkWorkflowPromotion?.(before.state, now, true);
       if (action === 'withdraw') {
         assert.ok(this.checkWorkflowWithdrawal, 'Queued withdrawal requires a planned rollout');
         this.checkWorkflowWithdrawal(before.state, data);
       }
       const after = reduceRelease(before?.state ?? null, event, eventScope);
       if (after.artifact && (creating || action === 'promote')) this.#assertArtifactWorkflow(after);
+      if (action === 'promote' && this.checkWorkflowPromotion) {
+        if (this.recordWorkflowPromotionHold) this.db.exec('SAVEPOINT promotion_gate');
+        try {
+          this.checkWorkflowPromotion(before.state, now, true);
+        } catch (error) {
+          if (!this.recordWorkflowPromotionHold) throw error;
+          this.db.exec('ROLLBACK TO promotion_gate');
+          const checkpoint = { sequence: event.sequence - 1, head: before.head };
+          if (this.recordWorkflowPromotionHold(before.state, now, error, { actor, checkpoint })) this.db.exec('COMMIT');
+          throw error;
+        }
+      }
       const strict = eventScope.selected.profile === rsaRetirementProfile;
       const challenges = strict ? after.observations.slice(before?.state?.observations.length ?? 0)
         : creating || action === 'observe' ? [after.observations.at(-1)] : [];
@@ -274,7 +285,7 @@ export class ReleaseStore {
       this.db.exec('COMMIT');
       return summary(after);
     } catch (error) {
-      this.db.exec('ROLLBACK');
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
     }
   }

@@ -43,9 +43,11 @@ const completionHoldSources = { ...dispatchHoldSources,
 const incidentDeliverySources = { ...completionHoldSources,
   'incident-notifications': ['trust_notifications', null],
   'incident-delivery-bindings': ['trust_notification_deliveries', 'sent_at', null, 'binding'] };
+const promotionHoldSources = { ...incidentDeliverySources,
+  'rollout-promotion-holds': ['trust_wave_promotion_holds', 'at', waveScope] };
 const profileSources = new Map([[undefined, observationSources], [2, decisionSources], [3, sources], [4, sources],
   [5, dispatchHoldSources], [6, dispatchHoldSources], [7, completionHoldSources], [8, completionHoldSources],
-  [9, incidentDeliverySources], [10, incidentDeliverySources]]);
+  [9, incidentDeliverySources], [10, incidentDeliverySources], [11, promotionHoldSources], [12, promotionHoldSources]]);
 const workflowFilters = {
   'incident-checkpoints': "evidence.event IN (SELECT incident_hash(document) FROM trust_incident_events WHERE scope=:scope AND workflow=:workflow)",
   'incident-actions': "evidence.incident IN (SELECT json_extract(document,'$.id') FROM trust_incident_events WHERE scope=:scope AND workflow=:workflow)",
@@ -90,7 +92,7 @@ async function countSnapshotEvidence({ snapshot, sha256: expected, before, workf
   try {
     const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?");
     const bindings = { scope: targetSha256 };
-    if (families === incidentDeliverySources) db.function('incident_notice', { deterministic: true }, kind => isIncidentNotice(kind) ? 1 : 0);
+    if (Object.hasOwn(families, 'incident-notifications')) db.function('incident_notice', { deterministic: true }, kind => isIncidentNotice(kind) ? 1 : 0);
     if (workflow !== undefined) {
       assert.ok(exists.get('trust_workflows'), 'Snapshot does not contain confirmed workflows');
       const row = db.prepare("SELECT json_extract(document,'$.version') AS version FROM trust_workflows WHERE scope=? AND id=?")
@@ -130,15 +132,15 @@ export async function profileEvidenceRetention(input, scope, now = Date.now()) {
   if (scoped) assert.match(input.workflow, identifier);
   assert.ok(validTime(input.before) && Date.parse(input.before) <= now, 'Set a UTC cutoff at or before the report time');
   const { targetSha256, environment } = scope.selected;
-  const { counts, workflowRevision } = await countSnapshotEvidence(input, targetSha256, incidentDeliverySources);
-  return seal({ schemaVersion: 1, profileVersion: scoped ? 10 : 9, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
+  const { counts, workflowRevision } = await countSnapshotEvidence(input, targetSha256, promotionHoldSources);
+  return seal({ schemaVersion: 1, profileVersion: scoped ? 12 : 11, kind: 'trust-evidence-footprint', at: date(now), targetSha256,
     environment, ...(scoped && { workflow: input.workflow, workflowRevision }),
     snapshotSha256: input.sha256, before: input.before, counts }, scope.privateKey);
 }
 
 export function verifyEvidenceRetention(document, scope, now = Date.now()) {
   const { payload } = openSignedEnvelope(document, 'trust-evidence-footprint', [scope.coordinator]);
-  const scoped = [4, 6, 8, 10].includes(payload.profileVersion);
+  const scoped = [4, 6, 8, 10, 12].includes(payload.profileVersion);
   requireShape(payload, ['schemaVersion', 'kind', 'at', 'targetSha256', 'environment', 'snapshotSha256', 'before', 'counts',
     ...(Object.hasOwn(payload, 'profileVersion') ? ['profileVersion'] : []), ...(scoped ? ['workflow', 'workflowRevision'] : [])]);
   if (scoped) {

@@ -618,7 +618,8 @@ try {
     '--snapshot', settled, '--sha256', settledProof.sha256, '--before', before], { encoding: 'utf8' });
   const report = JSON.parse(result);
   const profile = verifyEvidenceRetention(report, scope);
-  assert.equal(profile.profileVersion, 9);
+  assert.equal(profile.profileVersion, 11);
+  assert.deepEqual(profile.counts['rollout-promotion-holds'].all, { records: 0, bytes: 0 });
   assert.deepEqual(profile.counts['rollout-completion-holds'].all, { records: 0, bytes: 0 });
   assert.equal(profile.counts['workflow-checks'].all.records, 4);
   assert.deepEqual(profile.counts['advisory-decisions'].all, { records: 0, bytes: 0 });
@@ -689,7 +690,7 @@ try {
     targets.get(targetId));
   const checkoutProfile = await verifyEvidenceRetentionSnapshot(checkoutLater, scope, settled);
   const returnsProfile = await verifyEvidenceRetentionSnapshot(returnsLater, scope, settled);
-  assert.equal(checkoutProfile.profileVersion, 10);
+  assert.equal(checkoutProfile.profileVersion, 12);
   assert.equal(checkoutProfile.workflowRevision, workflow.version);
   assert.equal(returnsProfile.workflowRevision, returnsWorkflow.version);
   assert.equal(checkoutProfile.counts['workflow-checks'].all.records, 3);
@@ -739,6 +740,7 @@ try {
   versionEight.profileVersion = 8;
   delete versionEight.counts['incident-notifications'];
   delete versionEight.counts['incident-delivery-bindings'];
+  delete versionEight.counts['rollout-promotion-holds'];
   const previousWorkflowProfile = seal(versionEight, coordinator.privateKey);
   assert.equal((await verifyEvidenceRetentionSnapshot(previousWorkflowProfile, scope, settled)).snapshotVerified, true);
   const differentWorkflowVersions = compareEvidenceRetention(previousWorkflowProfile, checkoutLater, scope);
@@ -812,7 +814,7 @@ try {
   const versionTwo = openSignedEnvelope(earlierReport, 'trust-evidence-footprint', [scope.coordinator]).payload;
   versionTwo.profileVersion = 2;
   for (const family of ['graph-settings', 'graph-latest-snapshots', 'graph-complete-snapshots', 'rollout-dispatch-holds',
-    'rollout-completion-holds', 'incident-notifications', 'incident-delivery-bindings']) {
+    'rollout-completion-holds', 'rollout-promotion-holds', 'incident-notifications', 'incident-delivery-bindings']) {
     delete versionTwo.counts[family];
   }
   const previousProfile = seal(versionTwo, coordinator.privateKey);

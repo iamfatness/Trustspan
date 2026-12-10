@@ -54,6 +54,7 @@ const graph = new TrustGraph(trust, topology, store);
 const cbomFor = (ctx, now) => signCbom(inventoryCbom(trust, topology, ctx.id, now).bom, ctx.scope);
 store.checkWorkflowPromotion = (...args) => rollouts.assertPromotion(...args);
 store.recordWorkflowDispatchHold = (...args) => rollouts.recordDispatchHold(...args);
+store.recordWorkflowPromotionHold = (...args) => rollouts.recordPromotionHold(...args);
 store.checkWorkflowWithdrawal = state => rollouts.assertWithdrawal(state);
 const operator = { id: 'rotation-operator', role: 'operator', targets: [...targets.keys()] };
 const approver = { id: 'rotation-reviewer', role: 'approver', targets: operator.targets, approvalKeyId: evidenceKeyId(east.reviewer.publicKey) };
@@ -738,11 +739,25 @@ try {
   submit(east, 'promote', {});
   apply(east);
   checkout(east, 'live');
+  const beforePromotion = store.export(west.release);
+  const priorHolds = verifyTrustExport(rollouts.export(planned.id, operator, now), 'trust-rollout', east.scope, scopes, now).promotionHoldHistory;
+  assert.ok(priorHolds.every(hold => hold.target !== west.id), 'A review does not record a promotion attempt');
+  assert.throws(() => submit(west, 'promote', { invalid: true }), /Unexpected or missing fields/);
   assert.throws(() => submit(west, 'promote', {}), /rotation-west needs passing shadow/);
+  assert.throws(() => submit(west, 'promote', {}), /rotation-west needs passing shadow/);
+  assert.deepEqual(store.export(west.release), beforePromotion, 'Held promotion leaves the approved release and journal unchanged');
   const destinationHold = rollouts.export(planned.id, operator, now);
   const verifiedDestinationHold = verifyTrustExport(destinationHold, 'trust-rollout', east.scope, scopes, now);
   assert.equal(verifiedDestinationHold.status, 'held');
   assert.equal(verifiedDestinationHold.waveEvidenceHoldVerified, true);
+  assert.equal(verifiedDestinationHold.promotionHoldHistory.length, priorHolds.length + 1);
+  const recordedPromotion = verifiedDestinationHold.promotionHoldHistory.find(hold => hold.target === west.id);
+  assert.equal(recordedPromotion.actor, operator.id);
+  assert.equal(recordedPromotion.at, at());
+  assert.equal(recordedPromotion.criterion, 'shadow-paths');
+  assert.equal(recordedPromotion.checkpoint.head, hash(beforePromotion.events.at(-1)));
+  assert.equal(recordedPromotion.checkpoint.sequence, beforePromotion.events.length);
+  assert.equal(recordedPromotion.pairs[0].supportGroup.id, 'platform');
   const { hold: shadowHold } = verifyRetirementMetrics(destinationHold, east.scope, scopes, now);
   assert.equal(shadowHold.criterion, 'shadow-paths');
   assert.equal(shadowHold.lane, 'rehearsal');
@@ -756,6 +771,20 @@ try {
   assert.throws(() => review({ ...destination, blockedReason: 'An unrelated warning' }), /hold does not match its signed proof/);
   assert.throws(() => review({ ...destination, waveEvidenceHold: { ...destination.waveEvidenceHold, release: east.release } }),
     /hold must belong to the wave awaiting promotion or dispatch/);
+  const westHold = destination.promotionHolds.find(document =>
+    openSignedEnvelope(document, 'trust-wave-promotion-hold', [east.scope.coordinator]).payload.release === west.release);
+  const { payload: westAttempt } = openSignedEnvelope(westHold, 'trust-wave-promotion-hold', [east.scope.coordinator]);
+  const changedCheckpoint = seal({ ...westAttempt, checkpoint: { ...westAttempt.checkpoint, head: hash('unrelated journal') } }, east.scope.privateKey);
+  assert.throws(() => review({ ...destination, promotionHolds: [changedCheckpoint] }), /approved release checkpoint/);
+  assert.throws(() => review({ ...destination, promotionHolds: [westHold, westHold] }), /repeats a recorded promotion hold/);
+  checkout(east, 'live', { result: 'failed' });
+  assert.throws(() => submit(west, 'promote', {}), /rotation-east/);
+  const precedingPromotionHold = review(openSignedEnvelope(rollouts.export(planned.id, operator, now),
+    'trust-rollout', [east.scope.coordinator]).payload).promotionHoldHistory.find(hold => hold.criterion === 'preceding-live');
+  assert.equal(precedingPromotionHold.target, west.id);
+  assert.equal(precedingPromotionHold.affectedTarget, east.id);
+  assert.equal(precedingPromotionHold.lane, 'live');
+  checkout(east, 'live');
   checkout(west, 'rehearsal', { result: 'failed' });
   assert.throws(() => submit(west, 'promote', {}), /rotation-west needs passing shadow/);
   checkout(west, 'rehearsal');
@@ -907,6 +936,8 @@ try {
   const offlineTiming = verifyRetirementMetrics(plannedCompletion, east.scope, scopes, now).waves
     .map(({ target, consumers }) => ({ target, consumers }));
   assert.deepEqual(finalReview.consumerTiming, offlineTiming);
+  assert.ok(verified.promotionHoldHistory.some(hold => hash(hold) === hash(recordedPromotion)));
+  assert.ok(verified.promotionHoldHistory.some(hold => hash(hold) === hash(precedingPromotionHold)));
   assert.equal(verified.dispatchHoldHistory.length, 2);
   assert.deepEqual(verified.dispatchHoldHistory[0], verifiedDispatchHold.dispatchHoldHistory[0]);
   assert.equal(verified.dispatchHoldHistory[0].operationId, withdrawn.intent.operationId);
@@ -977,6 +1008,8 @@ try {
       assert.deepEqual(profiles[1].counts[family].all, { records: 0, bytes: 0 });
     }
     assert.equal(profiles[0].counts['rollout-completions'].older.records, 1);
+    assert.ok(profiles[0].counts['rollout-promotion-holds'].older.records >= verified.promotionHoldHistory.length);
+    assert.deepEqual(profiles[1].counts['rollout-promotion-holds'].all, { records: 0, bytes: 0 });
     assert.ok(profiles[0].counts['rollout-dispatch-holds'].older.records > 0);
     assert.deepEqual(profiles[1].counts['rollout-dispatch-holds'].all, { records: 0, bytes: 0 });
   } finally {
