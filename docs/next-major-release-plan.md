@@ -57,7 +57,7 @@ Live tenant validation remains open for Dynatrace and ServiceNow, production Sla
 Use the same customer workflow to qualify detection, ownership, response, and recovery under failure. Run the optional first-time operator trial when participants are available.
 
 1. **Isolate operational failures.** Exercise slow or rejected notification destinations alongside healthy targets. Monitor trust and discover workflows while delivery is pending. Verify recovery ordering, fair scheduling, and bounded delivery concurrency under load and after restore.
-2. **Make deployment health visible.** Expose the most recent successful discovery, the latest failed attempt, and the affected target. Keep stale topology and delivery backlog identifiable during provider outages and restarts.
+2. **Make deployment health visible.** Expose the most recent successful discovery, the latest failed attempt, and the affected target. Keep stale topology and delivery backlog identifiable during provider outages and restarts. Trust health exposes routing credentials and restore holds separately from queued, retrying, unrouted, and held notices. The owned staging review checks signed queue snapshots before fallback acceptance and after recovery. [Installed routing evidence](candidate-package.md#verify-incident-routing-on-the-installed-coordinator)
 3. **Rehearse production administration.** Verify failed upgrades and restore on deployed storage, then exercise scoped identity and integration credential rotation. Keep reviewable records for changes and document the customer environments still required for qualification.
 
 ## Current status

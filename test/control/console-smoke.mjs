@@ -384,6 +384,14 @@ try {
   await page.locator('.trust-workflow').getByText('Customer browser → Checkout gateway', { exact: true }).waitFor();
   assert.match(await page.locator('#trust-health-targets').innerText(), /Healthy[\s\S]*Payments support/);
   assert.equal(await page.getByRole('button', { name: 'Confirm required paths' }).count(), 0);
+  await page.getByText(/Notification delivery.*No pending notifications/).waitFor();
+  const notificationDownload = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed notification health' }).click();
+  const notificationFile = await notificationDownload;
+  assert.equal(notificationFile.suggestedFilename(), selected.targetId + '-notification-health.json');
+  const notificationEvidence = JSON.parse(readFileSync(await notificationFile.path(), 'utf8'));
+  const notificationHealth = verifyTrustExport(notificationEvidence, 'trust-notification-health', scope);
+  assert.deepEqual(notificationHealth.backlog, { pending: 0, queued: 0, retrying: 0, unrouted: 0, held: 0, oldestPendingAt: null });
   const healthButton = page.getByRole('button', { name: 'Download live workflow evidence' });
   await healthButton.focus();
   const healthDownload = page.waitForEvent('download');

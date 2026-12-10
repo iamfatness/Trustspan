@@ -4,7 +4,7 @@ import { discoverWorkflows, discoveryFailureIssues, fetchDiscovery } from './tru
 import { hash, identifier, sha256 } from './release-state.mjs';
 import { seal } from './operator-evidence.mjs';
 import { discoveryCoverage, discoveryCredentialError, discoveryFailure, discoveryHealthKind } from './trust-discovery-health.mjs';
-import { incidentDestinationFingerprint, normalizeIncidentOrigin, validateIncidentBackup,
+import { incidentDestinationFingerprint, normalizeIncidentOrigin, notificationHealthKind, validateIncidentBackup,
   validateIncidentDestination } from './trust-notification-status.mjs';
 
 const parallelDeliveryTargets = 4;
@@ -103,6 +103,16 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
       ...(config?.credentialsUnavailable && { credentialsUnavailable: true }) };
     return { ...result, coverage: discoveryCoverage(result, new Date(now).toISOString()) };
   }
+  function notificationHealth(target, now = Date.now()) {
+    const config = integration(target);
+    const notices = config?.notifications;
+    const configured = notices?.webhook || notices?.url || notices?.slackDefaultEnv ||
+      Object.keys(notices?.slackByGroup ?? {}).length || notices?.routes?.length;
+    const routing = !writable() ? 'reconcile-only' : config?.credentialsUnavailable ? 'credentials-unavailable' :
+      configured ? 'configured' : 'not-configured';
+    return { at: new Date(now).toISOString(), routing, backlog: trust.notificationBacklog(target, now) };
+  }
+
   function dispatch(targets) {
     // Advance past each examined target so a busy target cannot monopolize the next free slot.
     for (let checked = 0; checked < targets.length && delivering.size < parallelDeliveryTargets; checked++) {
@@ -119,6 +129,13 @@ export function discoveryWorker(trust, targetIds, integration, writable, collect
   }
   return {
     refresh,
+    notificationHealth,
+    notificationReport(target, now = Date.now()) {
+      const scope = trust.scope(target);
+      return seal({ schemaVersion: 1, kind: notificationHealthKind, targetSha256: scope.selected.targetSha256,
+        ...notificationHealth(target, now),
+        ...(trust.coordinatorBuild && { coordinatorBuild: trust.coordinatorBuild }) }, scope.privateKey);
+    },
     health(target, now) {
       return health(target, integration(target), now);
     },

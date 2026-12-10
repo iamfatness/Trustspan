@@ -8,7 +8,7 @@ import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { verifyWorkflowCbomEvidence } from '../../src/trust-cbom-coverage.mjs';
 import { assertPilotIncidentResponse, verifyIncidentMetrics, verifyRetainedIncidentResponse } from '../../src/trust-incident-metrics.mjs';
-import { incidentBackupRouteId } from '../../src/trust-notification-status.mjs';
+import { incidentBackupRouteId, notificationHealthKind } from '../../src/trust-notification-status.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 import routing from '../../fixtures/staging-incident-routing.v1.json' with { type: 'json' };
 
@@ -252,8 +252,9 @@ function verifyOwnershipChange(change, primary, fallback, scope, receiver, sourc
 function verify(packet, sourceRevision, flag) {
   assert.match(sourceRevision, /^[a-f0-9]{40}$/);
   assert.equal(packet.sourceRevision, sourceRevision);
-  assert.ok([1, 2, 3, 4, 5, 6].includes(packet.schemaVersion));
-  if (flag === '--require-notice-sequence') assert.equal(packet.schemaVersion, 6, 'Current staging packet requires sequenced incident notices');
+  assert.ok([1, 2, 3, 4, 5, 6, 7].includes(packet.schemaVersion));
+  if (flag === '--require-notice-sequence') assert.ok(packet.schemaVersion >= 6, 'Current staging packet requires sequenced incident notices');
+  if (flag === '--require-notification-health') assert.equal(packet.schemaVersion, 7, 'Current staging packet requires notification health');
   const handoff = packet.schemaVersion >= 2;
   assert.ok(['owned-staging', 'fixture'].includes(packet.evidenceClass));
   if (flag || handoff) assert.ok(packet.fallback, 'Installed routing evidence must include the fallback drill');
@@ -326,9 +327,25 @@ function verify(packet, sourceRevision, flag) {
     cbomEvidence = { at: reviewed.at, requiredPairs: reviewed.requiredPairs, healthBound: reviewed.workflowHealthBound,
       evidenceSha256: reviewed.evidenceSha256 };
   }
+  let notificationHealth;
+  if (packet.schemaVersion >= 7) {
+    requireShape(packet.notificationHealth, ['retrying', 'drained']);
+    const retry = verifyTrustExport(packet.notificationHealth.retrying, notificationHealthKind, scope);
+    const drained = verifyTrustExport(packet.notificationHealth.drained, notificationHealthKind, scope);
+    assert.deepEqual(retry.coordinatorBuild, primary.build);
+    assert.deepEqual(drained.coordinatorBuild, primary.build);
+    assert.equal(retry.routing, 'configured');
+    assert.equal(drained.routing, 'configured');
+    assert.ok(retry.backlog.retrying >= 1 && retry.backlog.oldestPendingAt === fallback.openedAt &&
+      retry.at < fallback.receipts[0].acceptedAt, 'The fallback opening must be in the retry backlog before receiver acceptance');
+    assert.ok(drained.backlog.pending === 0 && drained.at >= fallback.receipts[1].acceptedAt,
+      'The fallback recovery must clear the notification backlog after receiver acceptance');
+    notificationHealth = { retryingAt: retry.at, drainedAt: drained.at, oldestPendingAt: retry.backlog.oldestPendingAt,
+      retryingSha256: hash(packet.notificationHealth.retrying), drainedSha256: hash(packet.notificationHealth.drained) };
+  }
   return { evidenceClass: packet.evidenceClass, sourceRevision, ...primary, ...(fallback && { fallback }),
     ...(ownershipChange && { ownershipChange }), ...(incidentWindow && { incidentWindow }),
-    ...(cbomEvidence && { cbomEvidence }), verificationSha256: hash(packet.verification) };
+    ...(cbomEvidence && { cbomEvidence }), ...(notificationHealth && { notificationHealth }), verificationSha256: hash(packet.verification) };
 }
 
 async function captureConfirmedNotice(directory, requested, flag) {
@@ -337,8 +354,15 @@ async function captureConfirmedNotice(directory, requested, flag) {
   const scope = verificationScope(verification);
   const { payload: initial } = openSignedEnvelope(read(join(directory, 'workflow-before.json')), 'trust-incident', [scope.coordinator]);
   const token = readFileSync(join(directory, 'fixture-reviewer.token'), 'utf8');
-  const base = 'https://localhost:28788/api/v1/trust-workflows/' + scope.selected.targetId + '/' + initial.workflow + '/';
+  const targetUrl = 'https://localhost:28788/api/v1/trust-workflows/' + scope.selected.targetId + '/';
+  const base = targetUrl + initial.workflow + '/';
   const options = () => ({ headers: { authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(5000) });
+  async function readNotificationHealth() {
+    const response = await fetch(targetUrl + 'notification-health', options());
+    assert.ok(response.ok, 'Packaged coordinator could not export notification health');
+    const document = await response.json();
+    return { document, ...verifyTrustExport(document, notificationHealthKind, scope) };
+  }
   const backup = flag === '--backup';
   const expectedRoutes = backup ? [backupRoute] : flag !== '--successor' || requested === reassignment ? [route] :
     requested === notices[0] ? [successorRoute] : [successorRoute, route];
@@ -364,11 +388,23 @@ async function captureConfirmedNotice(directory, requested, flag) {
       const metrics = verifyIncidentMetrics(report, scope);
       assert.ok([route, backupRoute].every(name => metrics.openingNoticeRoutes.some(item =>
         item.name === name && item.status === 'destination-rejected')));
-      verifiedRetry = true;
+      const health = await readNotificationHealth();
+      if (health.backlog.retrying > 0) {
+        writeFileSync(join(directory, 'notification-health-retrying.json'), JSON.stringify(health.document) + '\n');
+        verifiedRetry = true;
+      }
     }
     if (event?.confirmedAt && expectedRoutes.every(name => event.acceptedDestinations?.some(item => item.route === name && item.backup === backup))) {
       assert.ok(!inspectFailure || sawRetry, 'Incident response must show both rejected routes while the notice is retrying');
-      assert.ok(!inspectFailure || !event.routeStates || verifiedRetry, 'The signed incident must verify the failed routes before the backup accepts');
+      assert.ok(!inspectFailure || verifiedRetry, 'Signed incident and notification health must verify retry before the backup accepts');
+      if (backup && requested === notices[1]) {
+        const health = await readNotificationHealth();
+        if (health.backlog.pending > 0) {
+          await delay(200);
+          continue;
+        }
+        writeFileSync(join(directory, 'notification-health-drained.json'), JSON.stringify(health.document) + '\n');
+      }
       verifyIncidentMetrics(report, scope);
       if (requested === 'trust-incident-recovered') writeFileSync(join(directory, 'workflow-recovered.json'), JSON.stringify(report) + '\n');
       return;
@@ -381,7 +417,7 @@ async function captureConfirmedNotice(directory, requested, flag) {
 const [mode, file, source, flag, ...extra] = process.argv.slice(2);
 const flags = { wait: ['--backup', '--successor'], assemble: ['--fixture'],
   verify: ['--require-fallback', '--require-ownership-change', '--require-handoff', '--require-incident-window',
-    '--require-cbom-evidence', '--require-pending-response', '--require-notice-sequence'] };
+    '--require-cbom-evidence', '--require-pending-response', '--require-notice-sequence', '--require-notification-health'] };
 assert.ok(Object.hasOwn(flags, mode) && file && source && !extra.length && (!flag || flags[mode].includes(flag)),
   'Usage: node test/control/staging-incident-routing.mjs wait|assemble|verify input notice-kind-or-source-commit [mode flag]');
 if (mode === 'wait') {
@@ -405,10 +441,12 @@ if (mode === 'wait') {
     return { incident, pending: read(join(directory, 'workflow-pending.json')),
       pendingIncident: read(join(directory, 'workflow-pending-incident.json')), receipts: collect(acceptance), rejections: collect(rejection) };
   }
-  const packet = { schemaVersion: flag ? 2 : 6, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
+  const packet = { schemaVersion: flag ? 2 : 7, evidenceClass: flag ? 'fixture' : 'owned-staging', sourceRevision: source, verification,
     receiverPublicKey, ...readCase(join(file, 'routing-primary')), fallback: readCase(join(file, 'routing-fallback')),
     incidentWindow: read(join(file, 'workflow-incident-window.json')),
-    ...(!flag && { cbomEvidence: read(join(file, 'workflow-cbom-evidence.json')) }),
+    ...(!flag && { cbomEvidence: read(join(file, 'workflow-cbom-evidence.json')),
+      notificationHealth: { retrying: read(join(file, 'notification-health-retrying.json')),
+        drained: read(join(file, 'notification-health-drained.json')) } }),
     ownershipChange: { ...readCase(file), refreshed: read(join(file, 'workflow-new-owner.json')),
       observations: records.filter(record => record.kind === ownership).map(record => record.document) } };
   verify(packet, source, '--require-pending-response');

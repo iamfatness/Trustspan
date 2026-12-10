@@ -74,6 +74,7 @@ export function readIncidentCheckpoints(db, scope, events) {
 
 export class TrustOperations {
   #dueNotifications;
+  #notificationBacklog;
 
   constructor(db, targets, coordinatorBuild, releaseStore) {
     this.db = db;
@@ -131,6 +132,25 @@ export class TrustOperations {
       ` AND coalesce(json_extract(prior.document,'$.kind'),'') NOT IN (${independentNotices})` +
       " AND prior.rowid<event.rowid AND json_extract(prior.document,'$.workflow')=json_extract(event.document,'$.workflow')))" +
       ' ORDER BY event.rowid LIMIT ?');
+    this.#notificationBacklog = db.prepare(`
+      WITH pending AS (
+        SELECT json_extract(event.document,'$.at') AS queued_at,
+          CASE
+            WHEN json_extract(event.document,'$.deliveryHold') IS NOT NULL OR event.next_attempt>=${Number.MAX_SAFE_INTEGER} THEN 'held'
+            WHEN failure.reason='unrouted' THEN 'unrouted'
+            WHEN failure.id IS NOT NULL THEN 'retrying'
+            ELSE 'queued'
+          END AS state
+        FROM trust_notifications event LEFT JOIN trust_notification_failures failure ON failure.id=event.id
+        WHERE event.scope=? AND event.sent_at IS NULL AND json_extract(event.document,'$.supersededBy') IS NULL
+      )
+      SELECT count(*) AS pending, count(CASE WHEN state='queued' THEN 1 END) AS queued,
+        count(CASE WHEN state='retrying' THEN 1 END) AS retrying, count(CASE WHEN state='unrouted' THEN 1 END) AS unrouted,
+        count(CASE WHEN state='held' THEN 1 END) AS held,
+        CASE WHEN count(CASE WHEN strftime('%Y-%m-%dT%H:%M:%fZ',queued_at)=queued_at AND queued_at<=? THEN 1 END)=count(*)
+          THEN min(queued_at) ELSE NULL END AS oldestPendingAt
+      FROM pending
+    `);
   }
 
   scope(target) {
@@ -1286,6 +1306,10 @@ export class TrustOperations {
       maxAgeSeconds: workflow.maxAgeSeconds, successCriterion: workflow.successCriterion,
       reviewedPathsSha256: hash(reviewedWorkflowPaths(workflow)),
       ...(this.coordinatorBuild && { coordinatorBuild: this.coordinatorBuild }), ...verdict }, scope.privateKey);
+  }
+
+  notificationBacklog(target, now = Date.now()) {
+    return { ...this.#notificationBacklog.get(this.scope(target).selected.targetSha256, date(now)) };
   }
 
   hasDueNotifications(target, now = Date.now()) {
