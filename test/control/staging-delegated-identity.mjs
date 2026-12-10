@@ -154,7 +154,7 @@ async function capture(state) {
   const tokens = Object.fromEntries(['operator', 'reviewer'].map(role => [role, read('fixture-' + role + '.token')]));
   const verifier = read('delegated-verifier.key');
   const application = read('application-signing.key');
-  const observer = join(state, 'observer-signing.key');
+  const observers = { affected: 'observer-signing.key', control: 'delegated-control-observer.key' };
   const actorSha256 = hash('Installed acting agent');
   const principalSha256 = hash('Installed checkout principal');
   const controlPrincipal = hash('Installed ledger principal');
@@ -198,7 +198,7 @@ async function capture(state) {
         [control]: { ...rule, source: sources.control, principalSha256: controlPrincipal },
       },
       vantages: Object.fromEntries(Object.entries(paths).map(([side, path]) => [path, [{ id: locations[side],
-        signer: evidenceKeyId(read('observer-signing.key')), endpoint: { ...httpsProbeAuthority(endpoints[side]),
+        signer: evidenceKeyId(read(observers[side])), endpoint: { ...httpsProbeAuthority(endpoints[side]),
           requestTargetSha256: digest(endpoints[side].pathname) } }]])),
     });
     await request('operator', base + '/monitor', { version: enrollment.version, policy });
@@ -209,7 +209,7 @@ async function capture(state) {
     const probe = async side => {
       const binding = { targetSha256: scope.selected.targetSha256, workflow, version: enrollment.version,
         path: paths[side], policy, lane: 'live', vantage: locations[side], operationSha256: hash(randomUUID()) };
-      const document = await runTrustProbe({ ...binding, url: endpoints[side].href, signingKeyFile: observer, bindEndpoint: true,
+      const document = await runTrustProbe({ ...binding, url: endpoints[side].href, signingKeyFile: join(state, observers[side]), bindEndpoint: true,
         caFile: join(state, 'ca.pem'), expectedStatus: 200, expectedBodySha256: digest(responseBody), disallowedIdentities: [] });
       await observe('check', document);
       const event = recorded.get(binding.operationSha256);

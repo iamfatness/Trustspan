@@ -69,6 +69,7 @@ const transitionObserver = process.env.TRUSTSPAN_TRANSITION_EVIDENCE ? key() : n
 const federationVerifier = process.env.TRUSTSPAN_FEDERATION_EVIDENCE ? key() : null;
 const federationTelemetry = federationVerifier && key();
 const delegatedVerifier = process.env.TRUSTSPAN_DELEGATED_EVIDENCE ? key() : null;
+const delegatedControlObserver = delegatedVerifier && key();
 const webhookVerifier = process.env.TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE ? key() : null;
 const webhookTelemetry = webhookVerifier && key();
 const manualPinKeys = process.env.TRUSTSPAN_MANUAL_PIN_EVIDENCE ?
@@ -91,7 +92,10 @@ if (federationVerifier) {
   write('federation-verifier.key', federationVerifier.privateKey);
   write('federation-telemetry.key', federationTelemetry.privateKey);
 }
-if (delegatedVerifier) write('delegated-verifier.key', delegatedVerifier.privateKey);
+if (delegatedVerifier) {
+  write('delegated-verifier.key', delegatedVerifier.privateKey);
+  write('delegated-control-observer.key', delegatedControlObserver.privateKey);
+}
 for (const { role, privateKey } of manualPinKeys) write('pin-' + role + '.key', privateKey);
 if (transitionObserver) {
   write('transition-observer.key', transitionObserver.privateKey);
@@ -118,7 +122,8 @@ const config = { schemaVersion: 1, principals: ['reviewer', 'operator', 'collect
       evidenceKeys: [observer.publicKey, application.publicKey, adapter.publicKey,
         ...(transitionObserver ? [transitionObserver.publicKey] : []), ...(federationVerifier ? [federationVerifier.publicKey, federationTelemetry.publicKey] : []),
         ...(webhookVerifier ? [webhookVerifier.publicKey, webhookTelemetry.publicKey] : []),
-        ...(delegatedVerifier ? [delegatedVerifier.publicKey] : []), ...manualPinKeys.map(pair => pair.publicKey), receiver.publicKey],
+        ...(delegatedVerifier ? [delegatedVerifier.publicKey, delegatedControlObserver.publicKey] : []),
+        ...manualPinKeys.map(pair => pair.publicKey), receiver.publicKey],
       approvalKeys: [signer.publicKey, ...(adapterReviewer ? [adapterReviewer.publicKey] : [])] }, mode: 'report', coordinatorKey: coordinator.publicKey,
     deploymentBinding: null } }] };
 write('baseline-config.json', JSON.stringify(config));
