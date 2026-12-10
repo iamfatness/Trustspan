@@ -2162,6 +2162,27 @@ try {
   await storeSearch.getByRole('heading', { name: 'Unknown trust-store coverage', exact: true }).waitFor();
   await storeLookup.press('Enter');
   console.log('Chrome verified direct trust-store digest lookup, Unknown runtime coverage, and the signed target report.');
+  const artifactLookup = page.getByText('Find an installed artifact signer', { exact: true });
+  await artifactLookup.press('Enter');
+  const artifactSearch = artifactLookup.locator('..');
+  const artifactSigner = evidenceKeyId(publisher.publicKey);
+  await artifactSearch.getByLabel('Artifact signing key fingerprint', { exact: true }).fill(artifactSigner.toUpperCase());
+  const artifactRequest = page.waitForRequest(request => request.method() === 'POST' && request.url().endsWith('/graph-impact'));
+  await artifactSearch.getByRole('button', { name: 'Trace artifact signer consumers', exact: true }).click();
+  assert.deepEqual((await artifactRequest).postDataJSON(), {
+    artifactSignerSha256: artifactSigner, action: 'revoke', scope: 'target', direction: 'consumers',
+  });
+  await artifactSearch.getByText('No workflows matched this artifact signing key in the search.', { exact: true }).waitFor();
+  const artifactCoverage = artifactSearch.getByRole('heading', { name: 'Unknown installed artifact coverage', exact: true }).locator('..');
+  await artifactCoverage.locator('summary').getByText('Checkout', { exact: true }).press('Enter');
+  await artifactCoverage.getByText(/No current signed installed-artifact evidence/).waitFor();
+  const artifactDownload = page.waitForEvent('download');
+  await artifactSearch.getByRole('button', { name: 'Download signed graph report' }).click();
+  const artifactReceipt = verifyTrustExport(JSON.parse(readFileSync(await (await artifactDownload).path(), 'utf8')), 'trust-target-graph-impact', scope);
+  assert.deepEqual([artifactReceipt.subject.ref, artifactReceipt.matched, artifactReceipt.coverageProtocol], [artifactSigner, 0, 'installed-artifact-signer']);
+  assert.ok(artifactReceipt.coverageWorkflows.find(item => item.workflow === 'checkout').gaps.some(gap => gap.path === edges[0].id));
+  await artifactLookup.press('Enter');
+  console.log('Chrome verified exact artifact signing-key search and signed Unknown deployment coverage after admission.');
   const sources = page.getByText('Graph sources and declared relationships', { exact: true });
   await sources.click();
   await page.getByText('Enroll or update a graph source', { exact: true }).click();
