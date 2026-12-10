@@ -364,6 +364,7 @@ export async function capturePilot(mode, { origin, token, enrollment: approval, 
   }
   const { initial, baselineDependencies, hasBaselineGraph, waiting, hasPendingIncident, routingPreflight, baselineWebhook, pendingIncident,
     pendingWebhook } = verifySaved(prior, mode === 'pending' ? 'baseline' : 'pending');
+  if (reviewed.webhookRuntimeSource) assert.ok(baselineWebhook, 'Capture the signed webhook source baseline before continuing the pilot');
   const incidentExport = (id, label) => request(workflow + '/incident-export?' + new URLSearchParams({ id }), label);
 
   if (mode === 'pending') {
