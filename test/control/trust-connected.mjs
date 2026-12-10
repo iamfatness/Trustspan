@@ -2156,8 +2156,20 @@ try {
   const cbomEvidenceAction = 'cbom?' + new URLSearchParams({ format: 'evidence', workflow: partnerWorkflowId });
   const inventoryPacket = await read(reviewerAccess, cbomRoute + cbomEvidenceAction);
   const { inventory: signedCbom, health: missingObserver } = inventoryPacket;
-  const automatedBundle = await runCapture('complete', recoveryCheckpointFile, '--output', completedCaptureFile);
+  const importSources = [internalCbomImport];
+  const importSourcesFile = files('pilot-cbom-imports.json', importSources);
+  const automatedBundle = await runCapture('complete', recoveryCheckpointFile, '--cbom-imports', importSourcesFile, '--output', completedCaptureFile);
   const automatedReview = verifyPilotReviewBundle(automatedBundle, verifying);
+  assert.deepEqual(automatedBundle.evidence.cbomImports, importSources);
+  assert.equal(automatedReview.evidenceSha256.cbomImports, hash(importSources));
+  assert.deepEqual(automatedReview.cbomImportSources, partnerWorkflow.cbomDeclarations);
+  assert.equal(automatedReview.cbomCoverage.pairs.find(pair => pair.path === internalPath.id).tlsServerKeyCoverage, 'unknown');
+  const changedImportSource = structuredClone(automatedBundle);
+  changedImportSource.evidence.cbomImports[0].bom.version++;
+  assert.throws(() => verifyPilotReviewBundle(changedImportSource, verifying), /CycloneDX selection differs from signed workflow health/);
+  const { cbomImports: originalImports, ...olderBundleEvidence } = automatedBundle.evidence;
+  const olderBundle = { ...automatedBundle, evidence: olderBundleEvidence };
+  assert.equal(verifyPilotReviewBundle(olderBundle, verifying).cbomImportSources, undefined);
   const webhookBundle = await runWebhookCapture('complete', webhookRecoveryFile, '--output', join(dir, 'webhook-pilot-bundle.json'));
   const webhookReview = verifyPilotReviewBundle(webhookBundle, verifying);
   assert.deepEqual(webhookBundle.evidence.recoveredWebhookRuntime, webhookRecovered.recoveredWebhookRuntime);
@@ -2290,7 +2302,11 @@ try {
   assert.equal(automatedReview.cbomCoverage.workflowHealthBound, true);
   const automatedBundleFile = files('captured-pilot-bundle.json', automatedBundle);
   const automatedReviewArgs = ['src/trust-pilot-review.mjs', 'verify-bundle', automatedBundleFile, pilotVerification,
-    '--require-baseline-graph', '--require-pending-response'];
+    '--require-baseline-graph', '--require-pending-response', '--require-cbom-imports'];
+  const missingSources = spawnSync(process.execPath, automatedReviewArgs.map(arg => arg === automatedBundleFile ?
+    files('pilot-without-imports.json', olderBundle) : arg), { encoding: 'utf8' });
+  assert.equal(missingSources.status, 2);
+  assert.match(missingSources.stderr, /requires the original CycloneDX import sources and selections/);
   const expectedRevision = coordinatorBuild?.sourceRevision;
   const differentRevision = expectedRevision === '9'.repeat(40) ? '8'.repeat(40) : '9'.repeat(40);
   const wrongRevision = spawnSync(process.execPath, [...automatedReviewArgs, '--source-commit', differentRevision], { encoding: 'utf8' });
@@ -2305,19 +2321,23 @@ try {
   const pilotReviewer = key();
   const receiptRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null,
     requireReviewedPaths: true, requireDiscoveryCheckpoints: true };
-  const reviewReceipt = signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
+  const importReceiptRequirements = { ...receiptRequirements, requireCbomImports: true };
+  const reviewReceipt = signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, importReceiptRequirements);
+  assert.throws(() => signPilotReviewReceipt(olderBundle, verifying, pilotReviewer.privateKey, importReceiptRequirements),
+    /requires the original CycloneDX import sources and selections/);
   const webhookReceiptRequirements = { ...receiptRequirements, requireWebhookRuntime: true };
   const webhookReviewReceipt = signPilotReviewReceipt(webhookBundle, verifying, pilotReviewer.privateKey, webhookReceiptRequirements);
   assert.deepEqual(verifyPilotReviewReceipt(webhookReviewReceipt, webhookBundle, verifying, pilotReviewer.publicKey,
     webhookReceiptRequirements).review.webhookRuntime, webhookReview.webhookRuntime);
   assert.throws(() => signPilotReviewReceipt(automatedBundle, verifying, pilotReviewer.privateKey, webhookReceiptRequirements),
     /Pilot review requires verified webhook runtime/);
-  const handoffReviewReceipt = signPilotReviewReceipt(handoffBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
+  const handoffReviewReceipt = signPilotReviewReceipt(handoffBundle, verifying, pilotReviewer.privateKey, importReceiptRequirements);
   const routingReviewReceipt = signPilotReviewReceipt(routingBundle, verifying, pilotReviewer.privateKey, receiptRequirements);
   const verifyReceipt = (document, bundle, scope = verifying, reviewerKey = pilotReviewer.publicKey, requirements = receiptRequirements) =>
     verifyPilotReviewReceipt(document, bundle, scope, reviewerKey, requirements);
-  assert.deepEqual(verifyReceipt(reviewReceipt, automatedBundle).review, automatedReview);
-  assert.deepEqual(verifyReceipt(handoffReviewReceipt, handoffBundle).review, handoffReview);
+  assert.deepEqual(verifyReceipt(reviewReceipt, automatedBundle, verifying, pilotReviewer.publicKey, importReceiptRequirements).review, automatedReview);
+  assert.deepEqual(verifyReceipt(handoffReviewReceipt, handoffBundle, verifying, pilotReviewer.publicKey, importReceiptRequirements).review, handoffReview);
+  assert.throws(() => verifyReceipt(reviewReceipt, olderBundle), /Pilot bundle differs from the signed review receipt/);
   assert.deepEqual(verifyReceipt(routingReviewReceipt, routingBundle).review.routingPreflight, completedRoutingReview.routingPreflight);
   const heldRequirements = { requireNoticeSequence: true, sourceCommit: expectedRevision ?? null, requireDiscoveryCheckpoints: true };
   const heldReviewReceipt = signPilotReviewReceipt(latePathBundle, verifying, pilotReviewer.privateKey, heldRequirements);
@@ -2351,6 +2371,7 @@ try {
     const packageFile = (path, data) => writeFileSync(join(process.env.TRUSTSPAN_PILOT_CAPTURE_EVIDENCE, path), data);
     packageFile('approved-handoff-bundle.json', JSON.stringify(handoffBundle) + '\n');
     packageFile('review-receipt.json', JSON.stringify(reviewReceipt) + '\n');
+    packageFile('cbom-imports.json', JSON.stringify(originalImports) + '\n');
     packageFile('handoff-review-receipt.json', JSON.stringify(handoffReviewReceipt) + '\n');
     packageFile('routing-review-receipt.json', JSON.stringify(routingReviewReceipt) + '\n');
     packageFile('routing-bundle.json', JSON.stringify(routingBundle) + '\n');

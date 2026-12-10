@@ -184,7 +184,7 @@ jobs:
             sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review-receipt.mjs" verify \
               "rehearsal/pilot-capture/${pair%:*}.json" rehearsal/pilot-capture/verification.json \
               "rehearsal/pilot-capture/${pair#*:}.json" rehearsal/pilot-capture/reviewer-public.pem \
-              --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$GITHUB_SHA" \
+              --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --require-cbom-imports --source-commit "$GITHUB_SHA" \
               | jq -e '.evidenceClass == "fixture" and .requirements.requireReviewedPaths and .review.pathReview.status == "reviewed" and .review.noticeSequenceVerified'
           done
           sudo unshare --net -- "$(command -v node)" "$RUNNER_TEMP/cli/src/trust-pilot-review-receipt.mjs" verify \
@@ -441,7 +441,7 @@ jobs:
                 for pair in bundle:review-receipt approved-handoff-bundle:handoff-review-receipt; do
                   node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/${pair%:*}.json" "/proof/$capture/verification.json" \
                     "/proof/$capture/${pair#*:}.json" "/proof/$capture/reviewer-public.pem" \
-                    --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --source-commit "$1"
+                    --require-notice-sequence --require-reviewed-paths --require-discovery-checkpoints --require-cbom-imports --source-commit "$1"
                 done
                 node src/trust-pilot-capture.mjs verify-recovery "/proof/$capture/webhook-checkpoint-config.json" "/proof/$capture/webhook-recovery.json"
                 node src/trust-pilot-review-receipt.mjs verify "/proof/$capture/webhook-bundle.json" "/proof/$capture/verification.json" \

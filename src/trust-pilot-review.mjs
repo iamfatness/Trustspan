@@ -9,6 +9,7 @@ import { hash, identifier, releaseId, requireShape, sha256 } from './release-sta
 import { graphPathReviewGaps } from './trust-graph.mjs';
 import { workflowCbomEvidenceKind } from './trust-cbom.mjs';
 import { verifyCbomCoverage, verifyWorkflowCbomEvidence } from './trust-cbom-coverage.mjs';
+import { importCbomDeclarations } from './trust-cbom-import.mjs';
 import { reviewPilotConnectors, verifyPilotConnectorEntry } from './trust-discovery.mjs';
 import { currentDiscoveryCoverage } from './trust-discovery-health.mjs';
 import { incidentSupportGroup } from './trust-incident-assignment.mjs';
@@ -793,7 +794,7 @@ function measureApprovedNotice(event, receipts) {
 
 export function verifyPilotReview(plan, {
   baseline, baselineGraph, pending, pendingIncident, recovery, graph: dependencyGraph, pendingGraph, authorization, preflights,
-  cbomEvidence, consumerImpact, incidentWindow, baselineRouting, baselineWebhookRuntime, pendingWebhookRuntime, recoveredWebhookRuntime,
+  cbomEvidence, cbomImports, consumerImpact, incidentWindow, baselineRouting, baselineWebhookRuntime, pendingWebhookRuntime, recoveredWebhookRuntime,
 }, scope, now = Date.now()) {
   const approval = plan && Object.hasOwn(plan, 'protected') ? openPilotEnrollment(plan, scope) : null;
   const enrollment = approval ? approval.enrollment : plan;
@@ -837,6 +838,24 @@ export function verifyPilotReview(plan, {
   }
   if (approval) assert.ok(approval.approvedAt <= initial.at, 'Pilot approval must precede the signed baseline');
   const waiting = signed(pending, 'workflow-health');
+  let cbomImportSources;
+  let expectedGraphImports;
+  if (cbomImports !== undefined) {
+    const importPaths = new Map(initial.paths.map(({ path }) => [path.id, path]));
+    cbomImportSources = importCbomDeclarations(cbomImports, new Set(importPaths.keys()));
+    assert.ok(cbomImportSources.length && cbomEvidence, 'Supply the selected CycloneDX sources with signed workflow CBOM evidence');
+    for (const health of [initial, waiting]) {
+      assert.deepEqual(health.cbomDeclarations, cbomImportSources, 'CycloneDX selection differs from signed workflow health');
+    }
+    expectedGraphImports = cbomImportSources.map(declaration => {
+      const path = importPaths.get(declaration.path);
+      return { ...declaration, fromRef: path.from.id, toRef: path.to.id };
+    });
+  }
+  const verifyGraphCbomImports = graph => {
+    if (expectedGraphImports) assert.deepEqual(graph.cbomImports?.declarations, expectedGraphImports,
+      'CycloneDX selection differs from the signed workflow graph');
+  };
   const incidentMetrics = verifyIncidentMetrics(recovery, scope, now);
   assert.ok(incidentMetrics.verifiedRecoveryAt, 'Pilot incident is missing verified recovery');
   const incident = openSignedEnvelope(recovery, 'trust-incident', [scope.coordinator]).payload;
@@ -960,6 +979,7 @@ export function verifyPilotReview(plan, {
   verifyExportBuild('recovery-dependencies', recoveryExport);
   const { graph, input, result: recoveryResult } = recoveryExport;
   verifyScope(graph);
+  verifyGraphCbomImports(graph);
   assert.ok(graph.at >= closure.at && input.subject === graph.root && input.direction === 'dependencies' && !recoveryResult.truncated,
     'Supply a complete post-recovery dependency graph from the workflow entry');
   const evidenceClass = approval?.evidenceClass;
@@ -978,6 +998,7 @@ export function verifyPilotReview(plan, {
   if (baselineGraph) {
     const baselineExport = signed(baselineGraph, 'trust-graph-impact');
     verifyExportBuild('baseline-dependencies', baselineExport);
+    verifyGraphCbomImports(baselineExport.graph);
     const firstFailureAt = [affectedPartner.since, opening.at, openingFailure?.observedAt,
       openingFailure?.transportConfirmation?.priorObservedAt].filter(Boolean).sort()[0];
     const baselineDependencies = verifyPilotBaselineGraph(baselineExport, initial,
@@ -997,6 +1018,7 @@ export function verifyPilotReview(plan, {
     const pendingExport = signed(pendingGraph, 'trust-graph-impact');
     verifyExportBuild('pending-dependencies', pendingExport);
     const { graph: during } = pendingExport;
+    verifyGraphCbomImports(during);
     const { dependencies, connectorOriginsMatched, declarationSha256, traceCoverage } = verifyPilotPendingGraph(
       pendingExport, initial, waiting, { enrollment, connectorReview, evidenceClass, requireCurrentOwnership,
         requireReviewedPaths, requireDiscoveryCheckpoints }, recovered.outcome.observedAt);
@@ -1022,6 +1044,11 @@ export function verifyPilotReview(plan, {
     verifyScope({ workflow: cbomCoverage.workflow, version: cbomCoverage.workflowRevision, policy: cbomCoverage.policy });
     assert.ok(cbomCoverage.healthAt >= closure.at, 'Pilot CBOM requires signed workflow health captured at or after recovery');
     const health = openSignedEnvelope(cbomEvidence.health, 'workflow-health', [scope.coordinator]).payload;
+    if (cbomImportSources) {
+      assert.ok(cbomCoverage.workflowScoped && cbomCoverage.workflowHealthBound,
+        'CycloneDX source review requires the signed, bound workflow CBOM');
+      assert.deepEqual(health.cbomDeclarations, cbomImportSources, 'CycloneDX selection differs from post-recovery workflow health');
+    }
     verifyPilotPathScopeContinuity(initial, health);
     postRecoveryControl = verifyControlCheckpoint({ snapshot: health, at: health.at, checkpoint: 'post-recovery-cbom' });
     partnerHealthCheck = pilotPathCheck(health, paths.partner);
@@ -1049,6 +1076,7 @@ export function verifyPilotReview(plan, {
     verifyExportBuild('certificate-impact', impactExport);
     const { graph: impactGraph, input, result } = impactExport;
     verifyScope(impactGraph);
+    verifyGraphCbomImports(impactGraph);
     assert.ok(input.direction === 'consumers' && result.rootAffected, 'Supply a reverse impact query that reaches the pilot workflow');
     assert.equal(impactGraph.monitoringSince, graph.monitoringSince, 'Reverse impact belongs to another monitoring session');
     verifyPilotGraphEndpoints(impactGraph, enrollment);
@@ -1209,6 +1237,7 @@ export function verifyPilotReview(plan, {
     pendingCoverage: measureWorkflowCoverage(waiting, waiting.at),
     incidentMetrics, ...(reviewedIncidentWindow && { incidentWindow: reviewedIncidentWindow }),
     ...(cbomCoverage && { cbomCoverage }),
+    ...(cbomImportSources && { cbomImportSources }),
     ...(certificateImpact && { certificateImpact }),
     ...(pendingTraceCoverage && { pendingTraceCoverage }),
     evidenceSha256: { baseline: hash(baseline), pending: hash(pending), recovery: hash(recovery), graph: hash(dependencyGraph),
@@ -1218,6 +1247,7 @@ export function verifyPilotReview(plan, {
       ...(routingPreflight && { baselineRouting: routingPreflight.receiptSha256 }),
       ...(approval && { enrollment: hash(plan) }),
       ...(cbomCoverage && { cbomInventory: hash(cbomEvidence.inventory), cbomHealth: hash(cbomEvidence.health) }),
+      ...(cbomImportSources && { cbomImports: hash(cbomImports) }),
       ...(certificateImpact && { consumerImpact: hash(consumerImpact) }) } };
   if (live) assertPilotIncidentResponse(review.incidentMetrics);
   if (live || handoff) assertPilotApprovedDestinations(review);
@@ -1227,6 +1257,10 @@ export function verifyPilotReview(plan, {
 function assertLivePilotCheckpoints(review) {
   assert.equal(review.baselineGraphVerified, true, 'Live pilot verification requires the signed baseline dependency graph');
   assert.equal(review.pendingResponseVerified, true, 'Live pilot verification requires the signed pending incident response');
+}
+
+export function assertPilotCbomImports(review) {
+  assert.ok(review.cbomImportSources?.length, 'Pilot review requires the original CycloneDX import sources and selections');
 }
 
 export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now = Date.now()) {
@@ -1242,7 +1276,8 @@ export function verifyPilotReviewBundle(bundle, scope, requireLive = false, now 
   assert.ok(preflights.dynatrace && preflights.serviceNow && requiredEvidence.every(field => evidence?.[field]) &&
     evidence.cbomEvidence.inventory && evidence.cbomEvidence.health,
   'Pilot bundle requires both preflights, all snapshots, scoped CBOM, and reverse impact evidence');
-  requireShape(evidence, [...requiredEvidence, ...['incidentWindow', 'baselineGraph', 'pendingIncident', 'baselineRouting', 'baselineWebhookRuntime', 'pendingWebhookRuntime', 'recoveredWebhookRuntime'].filter(field => Object.hasOwn(evidence, field))]);
+  requireShape(evidence, [...requiredEvidence, ...['incidentWindow', 'baselineGraph', 'pendingIncident', 'baselineRouting', 'baselineWebhookRuntime',
+    'pendingWebhookRuntime', 'recoveredWebhookRuntime', 'cbomImports'].filter(field => Object.hasOwn(evidence, field))]);
   if (Object.hasOwn(evidence, 'baselineGraph')) assert.ok(evidence.baselineGraph, 'Supply the signed baseline dependency graph');
   if (Object.hasOwn(evidence, 'pendingIncident')) assert.ok(evidence.pendingIncident, 'Supply the signed pending incident response');
   if (Object.hasOwn(evidence, 'baselineRouting')) assert.ok(evidence.baselineRouting, 'Supply the signed pilot routing preflight');
@@ -1272,7 +1307,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const { positionals: args, values } = parseArgs({ allowPositionals: true, options: {
       authorization: { type: 'string' }, dynatrace: { type: 'string' }, servicenow: { type: 'string' },
       'require-live-evidence': { type: 'boolean' }, 'require-reviewed-paths': { type: 'boolean' }, cbom: { type: 'string' }, 'cbom-health': { type: 'string' },
-      'cbom-evidence': { type: 'string' }, 'baseline-graph': { type: 'string' }, 'require-baseline-graph': { type: 'boolean' },
+      'cbom-evidence': { type: 'string' }, 'cbom-imports': { type: 'string' }, 'require-cbom-imports': { type: 'boolean' },
+      'baseline-graph': { type: 'string' }, 'require-baseline-graph': { type: 'boolean' },
       'pending-incident': { type: 'string' }, 'require-pending-response': { type: 'boolean' }, 'source-commit': { type: 'string' },
       'baseline-routing': { type: 'string' },
       'baseline-webhook-runtime': { type: 'string' }, 'pending-webhook-runtime': { type: 'string' }, 'recovered-webhook-runtime': { type: 'string' },
@@ -1289,6 +1325,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const requirePendingResponse = values['require-pending-response'];
     const requireNoticeSequence = values['require-notice-sequence'];
     const requireWebhookRuntime = values['require-webhook-runtime'];
+    const requireCbomImports = values['require-cbom-imports'];
     const sourceCommit = values['source-commit'];
     const baselineGraphFile = values['baseline-graph'];
     const pendingIncidentFile = values['pending-incident'];
@@ -1302,7 +1339,8 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       'Supply webhook runtime reports with the individual pilot exports');
     assert.ok(baselineRoutingFile === undefined || !['connectors', 'approve', 'enrollment', 'verify-bundle', 'destination-fingerprint'].includes(args[0]),
       'Supply --baseline-routing with the individual pilot exports');
-    assert.ok(!(requireBaselineGraph || requirePendingResponse || requireReviewedPaths || requireNoticeSequence || requireWebhookRuntime) || args[0] === 'verify-bundle',
+    assert.ok(!(requireBaselineGraph || requirePendingResponse || requireReviewedPaths || requireNoticeSequence ||
+      requireWebhookRuntime || requireCbomImports) || args[0] === 'verify-bundle',
       'Supply strict checkpoint requirements when verifying a pilot bundle');
     if (sourceCommit !== undefined) {
       assert.equal(args[0], 'verify-bundle', 'Use --source-commit when verifying a pilot bundle');
@@ -1315,6 +1353,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const requireResponse = values['require-incident-response'];
     const cbomHealth = values['cbom-health'];
     const cbomEvidence = values['cbom-evidence'];
+    const cbomImportsFile = values['cbom-imports'];
     const impactFile = values['consumer-impact'];
     const incidentWindowFile = values['incident-window'];
     assert.ok(incidentWindowFile === undefined || !['connectors', 'approve', 'enrollment'].includes(args[0]),
@@ -1322,6 +1361,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     assert.equal(values.cbom !== undefined, cbomHealth !== undefined, 'Supply both --cbom and --cbom-health');
     assert.ok(cbomEvidence === undefined || values.cbom === undefined, 'Choose one CBOM capture format');
     const hasCbom = cbomEvidence !== undefined || values.cbom !== undefined;
+    assert.ok(cbomImportsFile === undefined || hasCbom &&
+      !['connectors', 'approve', 'enrollment', 'verify-bundle', 'destination-fingerprint'].includes(args[0]),
+    'Supply --cbom-imports with the individual workflow CBOM exports');
     assert.ok(impactFile === undefined || hasCbom, 'Supply CBOM evidence with --consumer-impact');
     assert.ok(!hasCbom || !['connectors', 'approve', 'enrollment'].includes(args[0]),
       'Supply CBOM coverage when verifying a completed pilot');
@@ -1373,11 +1415,13 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     } else if (args[0] === 'verify-bundle') {
       const [, bundle, verification, ...extra] = args;
       assert.ok(bundle && verification && !extra.length &&
-        Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph', 'require-pending-response', 'require-reviewed-paths', 'require-notice-sequence', 'source-commit'].includes(key)),
+        Object.keys(values).every(key => ['require-live-evidence', 'require-baseline-graph', 'require-pending-response', 'require-reviewed-paths',
+          'require-notice-sequence', 'require-cbom-imports', 'source-commit'].includes(key)),
         'Usage: node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.json ' +
         '[--require-live-evidence] [--require-baseline-graph] [--require-pending-response] [--require-reviewed-paths] ' +
-        '[--require-notice-sequence] [--source-commit COMMIT]');
+        '[--require-notice-sequence] [--require-cbom-imports] [--source-commit COMMIT]');
       const review = verifyPilotReviewBundle(read(bundle), verificationScope(read(verification)), requireLive);
+      if (requireCbomImports) assertPilotCbomImports(review);
       if (requireReviewedPaths) assertReviewedPilotPaths(review.pathReview);
       if (requireBaselineGraph) assert.equal(review.baselineGraphVerified, true, 'The pilot bundle is missing the signed baseline dependency graph');
       if (requirePendingResponse) assert.equal(review.pendingResponseVerified, true, 'The pilot bundle is missing the signed pending incident response');
@@ -1409,6 +1453,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
         ...(incidentWindowFile && { incidentWindow: read(incidentWindowFile) }),
         ...(values.authorization !== undefined && { authorization: readFileSync(values.authorization) }),
         preflights,
+        ...(cbomImportsFile !== undefined && { cbomImports: read(cbomImportsFile) }),
         ...(hasCbom && { cbomEvidence: cbomPacket ??
           { inventory: read(values.cbom), health: read(cbomHealth) } }),
         ...(impactFile !== undefined && { consumerImpact: read(impactFile) }),
