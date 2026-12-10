@@ -13,9 +13,12 @@ const selections = ['legacy', 'successor', 'hybrid'];
 const valuePattern = /^[a-z0-9.:_+-]{1,201}$/;
 const profiles = { 'delegated-credential': 'delegated-action', 'webhook-credential': 'signed-webhook',
   'federation-credential': 'federated-session', 'artifact-verifier-credential': 'artifact-signature' };
-const tokenSignaturePurpose = 'federation-token-signature';
+const signatures = {
+  'federation-token-signature': { profile: 'federated-session', field: 'tokenSignatureAlgorithm' },
+  'artifact-signature': { profile: 'artifact-signature', field: 'artifactSignatureAlgorithm' },
+};
 const purposes = ['tls-key-establishment', 'tls-certificate-signature', 'tls-server-public-key', sshKeyExchangePurpose,
-  tokenSignaturePurpose, ...Object.keys(profiles)];
+  ...Object.keys(signatures), ...Object.keys(profiles)];
 const sampleLimit = 1500;
 const receiptLimit = 250;
 const verifierOutcomesByResult = {
@@ -24,12 +27,13 @@ const verifierOutcomesByResult = {
   inconclusive: ['missing-decision', ...verifierDecisionReasons.unverified],
 };
 
-export const transitionVerifierProfile = purpose => purpose === tokenSignaturePurpose ? 'federated-session' :
+export const transitionVerifierProfile = purpose => Object.hasOwn(signatures, purpose) ? signatures[purpose].profile :
   Object.hasOwn(profiles, purpose) ? profiles[purpose] : null;
 
 function verifierSelection(purpose, event, signedOutcomes = false) {
   if (signedOutcomes && (event?.result === 'unverified' || event?.reason === 'invalid-signature')) return null;
-  const value = purpose === tokenSignaturePurpose ? event?.tokenSignatureAlgorithm : event?.credentialSha256;
+  const field = Object.hasOwn(signatures, purpose) ? signatures[purpose].field : 'credentialSha256';
+  const value = event?.[field];
   return value?.toLowerCase() ?? null;
 }
 

@@ -23,6 +23,8 @@ import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { TrustRollouts } from '../../src/trust-rollouts.mjs';
+import { transitionReport } from '../../src/trust-transitions.mjs';
+import { approveTransitionCriteria } from '../../src/trust-transition-coverage.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'trustspan-artifact-'));
@@ -498,6 +500,15 @@ try {
       heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 0, allowedAlgorithms: ['ed25519'], maxLifetimeSeconds: null }],
   }, clock);
   trust.monitor(targetId, settlement.id, principal.id, { version: enrolled.version, policy }, clock);
+  const windowEnd = clock + 4_000;
+  const transitionQuery = { workflow: settlement.id, purpose: 'artifact-signature', lane: 'live', policy,
+    from: new Date(clock).toISOString(), to: new Date(windowEnd).toISOString(),
+    selections: { legacy: [], successor: ['ed25519'], hybrid: [] }, includeReceipts: true };
+  const transitionApproval = approveTransitionCriteria({ schemaVersion: 1, evidenceClass: 'fixture', workflow: settlement.id,
+    version: enrolled.version, policy, monitoringSince: transitionQuery.from, from: transitionQuery.from, to: transitionQuery.to,
+    selections: transitionQuery.selections, criteria: { schemaVersion: 3, purpose: transitionQuery.purpose,
+      acceptedSelections: ['ed25519'], minimumAdoptionPercent: 50, minimumAttemptsPerCohort: 4,
+      requireLatestAcceptedSelection: true, requireApplicationOutcome: true } }, scope, reviewer.privateKey, clock);
   const location = { targetSha256: scope.selected.targetSha256, workflow: settlement.id, version: enrolled.version, path: settlementPath.id, policy, lane: 'live' };
   const artifactBinding = { ...location, source: artifactDecision.source, action: artifactDecision.action };
   const options = { decisionKey: workflowVerifier.privateKey, telemetrySource: sourceId, telemetryKey: artifactTelemetryKey.privateKey, now: () => clock };
@@ -519,7 +530,13 @@ try {
     settlementRoutes.set(route, async () => {
       clock = Math.max(clock, Date.now());
       const result = await verifyArtifact({ filename: product, manifest: approvedManifest, commit, operationSha256 });
-      trust.observeDecision(targetId, settlement.id, result.evidence, clock);
+      let decision = result.evidence;
+      if (operation === 'settlement-ready') {
+        const { payload: legacy } = openSignedEnvelope(decision, 'workflow-verifier', scope.trust.evidenceKeys);
+        delete legacy.artifactSignatureAlgorithm;
+        decision = signDecision(legacy, workflowVerifier.privateKey);
+      }
+      trust.observeDecision(targetId, settlement.id, decision, clock);
       trust.observeTelemetry(targetId, settlement.id, result.telemetry, clock);
       if (!capturePending) await checkRetirement(operationSha256, retiredFile,
         operation === 'settlement-policy-stale' ? verifyWithStalePolicy : verifyArtifact);
@@ -535,7 +552,7 @@ try {
       settlementRoutes.delete(route);
     }
     const recorded = settlements.has(operationSha256);
-    capturePending?.();
+    await capturePending?.();
     trust.observeOutcome(targetId, settlement.id, signWorkflowOutcome({ ...location, ...settlementOutcome, operationSha256,
       eventSha256: hash({ operationSha256, event: 'settlement-ledger' }), observedAt: new Date(++clock).toISOString(),
       result: recorded ? 'passed' : 'failed' }, settlementLedger.privateKey), clock);
@@ -560,8 +577,13 @@ try {
   const stillAccepted = trust.healthReport(targetId, settlement.id, clock);
   const stillAcceptedImpact = lookupSigner(retired, clock);
   let pendingSignerImpact;
+  let transitionPending;
   ++clock;
-  assert.equal(await settle('settlement-recovered', candidateFile, candidateManifest, candidateGit, () => {
+  assert.equal(await settle('settlement-recovered', candidateFile, candidateManifest, candidateGit, async () => {
+    assert.ok(clock <= windowEnd);
+    await delay(Math.max(0, windowEnd - Date.now()));
+    clock = windowEnd;
+    transitionPending = trust.healthReport(targetId, settlement.id, clock);
     pendingSignerImpact = lookupSigner(successorPublisher, clock);
     artifactRuntimeCbom.pending = runtimeCbom();
   }), true);
@@ -584,10 +606,16 @@ try {
   cbomClaim.bom.components = cbomClaim.bom.components.filter(component => component['bom-ref'] !== unsupported);
   const forgedCbom = { ...artifactRuntimeCbom.pending, inventory: seal(cbomClaim, trust.scope(targetId).privateKey) };
   assert.throws(() => verifyWorkflowCbomEvidence(forgedCbom, scope, clock), /runtime artifact dependencies differ/);
+  const signatureTransition = { approval: transitionApproval,
+    report: transitionReport(trust, targetId, transitionQuery, clock).evidence, pending: transitionPending, recovered: rejected };
+  const { payload: unsupportedSelection } = openSignedEnvelope(signatureTransition.report, 'trust-transition', [scope.coordinator]);
+  unsupportedSelection.cohorts[0].samples.find(sample => sample.selection === 'ed25519').selection = 'ml-dsa-65';
+  assert.throws(() => verifyTrustExport(seal(unsupportedSelection, coordinator.privateKey), 'trust-transition', scope, new Map(), clock),
+    /Transition selection differs from the signed verifier receipt/);
   const artifactRuntimeRetirement = { stillAccepted, missing, mismatched, rejected,
     impact: { stillAccepted: stillAcceptedImpact, missing: missingImpact, mismatched: mismatchedImpact, rejected: rejectedImpact } };
   const { incident: settlementIncident } = openSignedEnvelope(failed, 'workflow-health', [scope.coordinator]).payload;
-  const settlementRecovery = trust.exportIncident(targetId, settlement.id, settlementIncident.id);
+  const settlementRecovery = trust.exportIncident(targetId, settlement.id, settlementIncident.id, clock);
   assert.equal(verifyTrustExport(settlementRecovery, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
   const artifactRuntime = { rejected: rejectedRuntime, recovered: runtimeReport(), incident: settlementRecovery };
   const runtimeReview = verifyTrustExport(artifactRuntime.recovered, 'trust-runtime-report', scope, new Map(), clock);
@@ -620,6 +648,7 @@ try {
       monitoringPolicyChange: { switchedHealth, switchedPolicy, resumedMonitoring },
       inventory: inventoryProof, health: inventoryHealth, rollbackInventory, rollbackHealth,
       rollbackImpact, replacementImpact, algorithmImpact, expiredImpact, artifactRuntime, artifactRuntimeRetirement, artifactRuntimeCbom,
+      artifactSignatureTransition: signatureTransition,
       artifactSignerLookups: { mismatch: mismatchSignerImpact, rollback: rollbackSignerImpact, current: currentSignerImpact,
         replaced: replacedSignerImpact, expired: expiredSignerImpact, scoped: scopedSignerImpact,
         runtime: { rejected: rejectedSignerImpact, pending: pendingSignerImpact } } }, null, 2) + '\n');
