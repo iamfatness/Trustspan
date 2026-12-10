@@ -46,7 +46,7 @@ For manual export, you can collect the post-recovery dependency graph before or 
 
 Enroll the four HTTPS request targets before approving the order. Copy each enrolled observer key digest and endpoint fingerprint into the matching `enrollment.paths` entry under `httpsObserver`. Keep the partner hostname, port, and request target fixed through both the controlled trust failure and recovery. The reviewer confirms the approved pins across baseline, pending order, incident checkpoints, and the signed dependency and impact graphs. A complete review reports `httpsEndpointsVerified` when the approval and evidence include all four bindings. [Enroll an HTTPS request target](trust-operations.md#enroll-an-https-request-target)
 
-Set `requireRoutingPreflight` to `true` in the signed pilot plan to require the routing check at baseline. With a scoped reviewer token, baseline capture compares each approved destination with the effective configuration, including its type, endpoint fingerprint, support group, backup role and any approved receiver key. A mismatch holds the checkpoint and identifies the route to fix. The signed receipt carries only the route metadata and endpoint digests. The opening and recovery notices provide the separate proof of delivery. [P0 incident routing](must-have-features.md#p0--first-partner-order-pilot)
+New live-customer approvals include `requireRoutingPreflight` automatically. A fixture or owned-staging plan can opt in with `"requireRoutingPreflight": true`. With a scoped reviewer token, baseline capture compares each approved destination with the effective configuration, including its type, endpoint fingerprint, support group, backup role and any approved receiver key. A mismatch holds the checkpoint and identifies the route to fix. The signed receipt carries only the route metadata and endpoint digests. The opening and recovery notices provide the separate proof of delivery. [P0 incident routing](must-have-features.md#p0--first-partner-order-pilot)
 
 For a planned response handoff, sign the alternate support group and receiver under `destinations.handoff`. Record one reassignment from the enrolled incident, then wait for the new group's signed acceptance before saving the pending checkpoint. Collect a signed recovery acceptance from the same group after the order is acknowledged. [Approve the handoff destination](trust-operations.md#approve-the-partner-order-pilot)
 
@@ -118,11 +118,12 @@ curl -fsS --get -H "Authorization: Bearer $TRUSTSPAN_TOKEN" \
   "$TRUSTSPAN_ORIGIN/api/v1/trust-workflows/$TRUSTSPAN_TARGET/$TRUSTSPAN_WORKFLOW/incident-window" > pilot-incident-window.json
 ```
 
-Verify the Phase 1 incident from the five captures, signed incident window, signed enrollment, both preflight results, and reviewed authorization record. The reviewer uses the independently obtained `verification.json` and saves the command output with its inputs.
+Verify the Phase 1 incident with the signed enrollment, workflow captures, incident window, both connector preflights, and reviewed authorization record. Save the signed `baselineRouting` envelope from the baseline capture as `baseline-routing.json`. The reviewer uses the independently obtained `verification.json` and saves the command output with its inputs.
 
 ```sh
 node src/trust-pilot-review.mjs approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
   --require-live-evidence --baseline-graph baseline-graph.json --pending-incident pending-incident.json \
+  --baseline-routing baseline-routing.json \
   --incident-window pilot-incident-window.json --authorization pilot-authorization.pdf \
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json > pilot-review.json
 ```
@@ -142,6 +143,7 @@ For the full handoff, download the post-recovery **Workflow CBOM evidence** pack
 ```sh
 node src/trust-pilot-review.mjs create-bundle approved-pilot.json verification.json baseline.json pending.json incident.json graph.json pending-graph.json \
   --require-live-evidence --baseline-graph baseline-graph.json --pending-incident pending-incident.json \
+  --baseline-routing baseline-routing.json \
   --incident-window pilot-incident-window.json \
   --authorization pilot-authorization.pdf \
   --dynatrace dynatrace-result.json --servicenow servicenow-result.json \
@@ -151,7 +153,7 @@ node src/trust-pilot-review.mjs verify-bundle pilot-bundle.json verification.jso
   --require-live-evidence --require-notice-sequence > pilot-review.json
 ```
 
-Set `requireNoticeSequence` on the signed approval for current builds. The completed review reports `noticeSequenceVerified` when the recovery preserves the signed pending notices and records the later recovery notice. The recovered incident must also retain each destination acceptance recorded in the pending export, including an acceptance outside the approved pilot routes. When an archived approval predates notice sequencing, its bundle remains replayable without the strict sequence flag. For an approved packaged install, add `--source-commit` with the full commit from the independently verified release manifest. Review requires the signed coordinator build to match that commit.
+New live-customer approvals include `requireNoticeSequence` automatically. A fixture or owned-staging plan can opt in with `"requireNoticeSequence": true`. The completed review reports `noticeSequenceVerified` when the recovery preserves the signed pending notices and records the later recovery notice. The recovered incident must also retain each destination acceptance recorded in the pending export, including an acceptance outside the approved pilot routes. Archived approvals replay with the requirements recorded in their signatures, subject to any additional verification flags the reviewer supplies. For an approved packaged install, add `--source-commit` with the full commit from the independently verified release manifest. Review requires the signed coordinator build to match that commit.
 
 ### Retain the CycloneDX import sources
 
