@@ -339,6 +339,7 @@ function tlsCoverageGaps(edges, httpsLocations, ldapsLocations, readProbe) {
 
 const tlsPurposeFields = { 'key-establishment': 'keyExchange', 'certificate-signature': 'signatureOid', 'cipher-suite': 'cipher' };
 const serverCertificatePurpose = 'tls-server-certificate';
+const serverKeyPurpose = 'tls-server-key';
 const tokenSignaturePurpose = 'token-signature';
 const issuerPurpose = 'federated-issuer';
 const audiencePurpose = 'federated-audience';
@@ -505,6 +506,13 @@ function withTlsCertificateRoles(subject, roles) {
   return roles.length ? { ...subject, certificateCoverage: true, certificateRoles: roles } : subject;
 }
 
+function withTlsServerKey(subject, records) {
+  const peerKey = records.some(({ graph, result: { subject } }) => subject.kind === 'credential' &&
+    graph.edges.some(edge => edge.to === subject.id && edge.relation === 'authenticates-with' &&
+      edge.sources.some(source => source.kind === 'probe')));
+  return peerKey ? { ...subject, purpose: serverKeyPurpose } : subject;
+}
+
 function targetCoverageSubject(node, graph, includeConsumers, includeTlsCertificateCoverage = false) {
   if (node.kind === 'issuer' && sha256.test(node.ref)) return { purpose: issuerPurpose, id: node.ref };
   if (node.kind === 'audience' && sha256.test(node.ref)) return { purpose: audiencePurpose, id: node.ref };
@@ -526,6 +534,7 @@ function targetCoverageSubject(node, graph, includeConsumers, includeTlsCertific
 
 function tlsSelectionKnown(transport, subject) {
   if (subject.purpose === 'trust-anchor') return Boolean(transport?.trustAnchorSha256);
+  if (subject.purpose === serverKeyPurpose) return Boolean(transport?.publicKeySha256);
   if (subject.purpose !== 'server-public-key') return Boolean(transport?.[tlsPurposeFields[subject.purpose]]);
   const family = transport?.publicKeyAlgorithm;
   return Boolean(family && (!subject.parameter || subject.family !== family || transport.rsaBits || transport.curve));
@@ -541,8 +550,11 @@ function targetCoverageGaps(graph, subject, scope) {
 
 function observerCoverageGaps(graph, subject, scope) {
   const ssh = subject.purpose === sshKeyExchangePurpose;
+  const serverKey = subject.purpose === serverKeyPurpose;
+  const requireAttribution = subject.certificateCoverage || serverKey;
   const missing = ssh ? 'No current verified SSH host observation' : 'No current accepted TLS observation';
   const unknownMaterial = { 'trust-anchor': 'the TLS trust anchor', [serverCertificatePurpose]: 'the TLS server certificate',
+    [serverKeyPurpose]: 'the TLS server public key',
     [sshKeyExchangePurpose]: 'the SSH key exchange' };
   const unknownSelection = 'The signed probe did not identify ' + (unknownMaterial[subject.purpose] ?? 'the selected TLS algorithm');
   const nodes = new Map(graph.nodes.map(node => [node.id, node]));
@@ -568,11 +580,11 @@ function observerCoverageGaps(graph, subject, scope) {
     for (const source of edge.sources) {
       if (source.kind !== 'probe') continue;
       const existing = paths.get(path)?.get(source.vantage);
-      if ((ssh && !existing) || (existing?.at && existing.at >= source.at)) continue;
+      if (((ssh || serverKey) && !existing) || (existing?.at && existing.at >= source.at)) continue;
       const { payload } = openSignedEnvelope(graph.documents[source.reference], 'workflow-check', scope.trust.evidenceKeys);
       if (!ssh && !payload.transport && !existing) continue;
       const receivedAt = graph.workflowEvidenceReceiptTimes?.[source.reference];
-      const receiptTimeUnknown = receivedAt === null || subject.certificateCoverage && receivedAt === undefined;
+      const receiptTimeUnknown = receivedAt === null || requireAttribution && receivedAt === undefined;
       const current = ssh ? !receiptTimeUnknown && payload.ssh?.hostTrust === 'verified' &&
         Date.parse(source.at) + graph.maxAgeSeconds * 1000 > Date.parse(graph.at) : source.status === 'observed';
       const selection = subject.purpose === serverCertificatePurpose ? payload.identitySha256 :
@@ -587,7 +599,7 @@ function observerCoverageGaps(graph, subject, scope) {
     .map(gap => {
       const owner = nodes.get(gap.node)?.owner;
       return { ...gap, reason: gap.reason ?? missing,
-        ...(subject.certificateCoverage && { owner: owner ?? graph.owner, ownerSource: owner ? 'path' : 'workflow-fallback' }),
+        ...(requireAttribution && { owner: owner ?? graph.owner, ownerSource: owner ? 'path' : 'workflow-fallback' }),
         ...(subject.certificateRoles && { certificateRole: subject.purpose }) };
     }));
 }
@@ -878,6 +890,10 @@ export class TrustGraph {
           vantage: check.vantage ?? null, reason: 'No current accepted client observation' });
         if (check.identitySha256 && !check.ssh) attach({ from: destination, to: added('certificate', check.identitySha256, 'TLS certificate'), relation: 'authenticates-with' },
           origin, [owner], check.evidence);
+        if (check.transport?.publicKeySha256) {
+          attach({ from: destination, to: added('credential', check.transport.publicKeySha256, 'TLS server public key'),
+            relation: 'authenticates-with' }, origin, [owner], check.evidence);
+        }
         if (check.transport?.trustAnchorSha256) {
           const caller = paths.get(path.id).from;
           attach({ from: service(caller), to: added('certificate', check.transport.trustAnchorSha256, 'TLS trust anchor'), relation: 'trusts' },
@@ -1081,7 +1097,7 @@ export class TrustGraph {
     const published = { targetSha256: context.targetSha256, workflow: id, version: workflow.version, policy: context.policy, root: rootId,
       workflowEvidenceReceiptTimes: receiptTimes,
       maxAgeSeconds: workflow.maxAgeSeconds, monitoringSince: workflow.monitoringSince ?? null,
-      ...(Object.keys(httpsLocations).length && { requiredHttpsLocations: httpsLocations }),
+      ...(Object.keys(httpsLocations).length && { requiredHttpsLocations: httpsLocations, tlsServerKeyEvidence: true }),
       ...(Object.keys(ldapsLocations).length && { requiredLdapsLocations: ldapsLocations }),
       ...(Object.keys(sshEnrollments).length && { requiredSshLocations: sshEnrollments }),
       ...(Object.keys(delegatedEnrollments).length && { delegatedEnrollments }),
@@ -1143,7 +1159,8 @@ export class TrustGraph {
         records.push({ graph: candidate, input: local, result: traverseGraph(candidate, local) });
         edgeCount += candidate.edges.length;
       }
-      const subject = withTlsCertificateRoles(targetCoverageSubject(result.subject, graph, includeConsumers, true), tlsCertificateRoles(records));
+      const subject = withTlsServerKey(
+        withTlsCertificateRoles(targetCoverageSubject(result.subject, graph, includeConsumers, true), tlsCertificateRoles(records)), records);
       const coverageProtocol = coverageProtocols[subject?.purpose];
       const coverageRecords = [];
       const coverageWorkflows = [];
@@ -1190,13 +1207,15 @@ export class TrustGraph {
     }
     assert.ok(input.scope === undefined || input.scope === 'workflow', 'Choose a graph search scope');
     const queryMeasurement = { elapsedMicros: Math.round((performance.now() - started) * 1000), ...queryGraphSize([graph], 1) };
-    const subject = input.direction === 'consumers' && withTlsCertificateRoles(
-      targetCoverageSubject(result.subject, graph, true, true), tlsCertificateRoles([{ graph, result }]));
+    const records = [{ graph, result }];
+    const subject = input.direction === 'consumers' && withTlsServerKey(
+      withTlsCertificateRoles(targetCoverageSubject(result.subject, graph, true, true), tlsCertificateRoles(records)), records);
     const evidence = seal({ schemaVersion: 1, kind: 'trust-graph-impact', graph, input, result, at: graph.at, queryMeasurement,
       ...(coordinatorBuild && { coordinatorBuild }),
       ...(subject?.certificateCoverage && { includeTlsCertificateCoverage: true, tlsCertificateRoles: subject.certificateRoles }) }, scope.privateKey);
     const federationScope = federationScopes[subject?.purpose];
-    const coverage = federationScope || subject?.certificateCoverage ? targetCoverageGaps(graph, subject, scope) : subject?.consumer ?
+    const coverage = federationScope || subject?.certificateCoverage || subject?.purpose === serverKeyPurpose ?
+      targetCoverageGaps(graph, subject, scope) : subject?.consumer ?
       graphConsumerGaps(graph, subject.consumer, graphConsumerReport(graph, scope)) : [];
     const checks = credentialRetirementChecks(graph, input, result.subject);
     const bindings = federationBindings(graph, input, result.subject, scope);
@@ -1248,11 +1267,12 @@ export function verifyTargetGraphImpact(payload, scope) {
   const federation = [];
   const baseCoverage = Object.hasOwn(payload, 'coverageRecords') ? targetCoverageSubject(payload.records[0].result.subject,
     payload.records[0].graph, payload.includeConsumerCoverage === true, payload.includeTlsCertificateCoverage === true) : null;
-  const subject = verifyTlsCertificateRoles(payload, baseCoverage, payload.records);
+  const subject = withTlsServerKey(verifyTlsCertificateRoles(payload, baseCoverage, payload.records), payload.records);
   const coverageProtocol = coverageProtocols[subject?.purpose];
   if (Object.hasOwn(payload, 'includeConsumerCoverage')) assert.ok(payload.includeConsumerCoverage === true && subject?.consumer,
     'Consumer coverage requires a supported trust material query');
   if (Object.hasOwn(payload, 'coverageRecords')) assert.ok(subject, 'Coverage-only records require a supported trust query');
+  if (subject?.purpose === serverKeyPurpose) assert.ok(Object.hasOwn(payload, 'coverageRecords'), 'The server key query omitted coverage scope');
   function verifyRecord(item) {
     assert.ok(!workflows.has(item.graph.workflow), 'The graph report repeats a workflow');
     workflows.add(item.graph.workflow);
@@ -1331,6 +1351,9 @@ export function verifyGraphImpact(payload, scope) {
   validateVantages(httpsLocations, httpsPaths.map(id => ({ id })), scope.trust.evidenceKeys);
   assert.ok(Object.values(httpsLocations).flat().every(location => hasHttpsEndpointPin(location.endpoint)),
     'Graph HTTPS enrollments must pin the request target');
+  if (Object.hasOwn(graph, 'tlsServerKeyEvidence')) {
+    assert.ok(graph.tlsServerKeyEvidence === true && receiptTimes, 'Server key evidence requires recorded receipt coverage');
+  }
   const ldapsLocations = graph.requiredLdapsLocations ?? {};
   const ldapsPaths = Object.keys(ldapsLocations);
   assert.ok(ldapsPaths.length <= 100 && ldapsPaths.every(path => sha256.test(path) && !Object.hasOwn(httpsLocations, path)),
@@ -1583,7 +1606,12 @@ export function verifyGraphImpact(payload, scope) {
             event.transport?.trustAnchorSha256 === to.ref, 'CA dependency differs from the signed client trust anchor');
         } else {
           assert.ok(from.kind === 'service' && from.ref === source.toRef);
-          if (edge.relation === 'authenticates-with') assert.ok(!event.ssh && to.kind === 'certificate' && event.identitySha256 === to.ref);
+          if (edge.relation === 'authenticates-with' && to.kind === 'credential') {
+            assert.ok(graph.tlsServerKeyEvidence && hasHttpsEndpointPin(event.endpoint) && event.transport?.publicKeySha256 === to.ref,
+              'Server key dependency differs from the signed HTTPS peer key');
+          } else if (edge.relation === 'authenticates-with') {
+            assert.ok(!event.ssh && to.kind === 'certificate' && event.identitySha256 === to.ref);
+          }
           else {
             assert.equal(edge.relation, 'uses-algorithm');
             assert.ok(to.kind === 'algorithm' && probeAlgorithms(event.transport).some(item => item.ref === to.ref));
@@ -1892,11 +1920,12 @@ export function verifyGraphImpact(payload, scope) {
       }
     }
   }
+  if (graph.tlsServerKeyEvidence) assert.ok(httpsPaths.length, 'Server key evidence requires enrolled HTTPS observers');
   assert.deepEqual(graph.gaps.filter(gap => gap.source === 'delegated-identities'), delegatedIdentityGaps(delegatedEnrollments, graph.edges),
     'Delegated identity gaps differ from the signed verifier observations');
   const hasAlgorithmCoverage = Object.hasOwn(graph, 'tlsAlgorithmGaps');
   const hasAnchorCoverage = Object.hasOwn(graph, 'tlsTrustAnchorGaps');
-  if (hasAlgorithmCoverage || hasAnchorCoverage) {
+  if (hasAlgorithmCoverage || hasAnchorCoverage || graph.tlsServerKeyEvidence) {
     const { algorithms, anchors } = tlsCoverageGaps(graph.edges, httpsLocations, ldapsLocations, readProbe);
     if (hasAlgorithmCoverage) {
       assert.deepEqual(graph.tlsAlgorithmGaps, algorithms, 'TLS algorithm gaps differ from signed client observations');
@@ -1916,6 +1945,10 @@ export function verifyGraphImpact(payload, scope) {
           if (hasAnchorCoverage && event.transport?.trustAnchorSha256) {
             const anchor = { kind: 'certificate', ref: event.transport.trustAnchorSha256 };
             assert.ok(explains(edgeId({ from, to: anchor, relation: 'trusts' })), 'Graph omitted a signed TLS trust anchor');
+          }
+          if (graph.tlsServerKeyEvidence && event.transport?.publicKeySha256) {
+            const key = { kind: 'credential', ref: event.transport.publicKeySha256 };
+            assert.ok(explains(edgeId({ from: to, to: key, relation: 'authenticates-with' })), 'Graph omitted a signed TLS server public key');
           }
           if (sshEnrollments[source.path] && event.ssh?.keyExchange) {
             const exchange = { kind: 'algorithm', ref: sshKeyExchangePurpose + ':' + event.ssh.keyExchange };
@@ -2008,8 +2041,9 @@ export function verifyGraphImpact(payload, scope) {
   const root = input.direction === 'consumers' && matches.get(graph.root);
   const workflowDependency = root ? { workflow: graph.workflow, confidence: root.confidence, owner: root.owner, route: root.route } : null;
   const reverse = input.direction === 'consumers';
-  const scopedCoverage = verifyTlsCertificateRoles(payload, reverse &&
-    targetCoverageSubject(result.subject, graph, false, payload.includeTlsCertificateCoverage === true), reverse ? [{ graph, result }] : []);
+  const records = reverse ? [{ graph, result }] : [];
+  const scopedCoverage = withTlsServerKey(verifyTlsCertificateRoles(payload, reverse &&
+    targetCoverageSubject(result.subject, graph, false, payload.includeTlsCertificateCoverage === true), records), records);
   const federationCoverage = scopedFederation && federationScopes[scopedCoverage?.purpose] ? federatedCoverageGaps(graph, scopedCoverage, scope) : [];
   const bindings = federationBindings(graph, input, result.subject, scope);
   const retirementChecks = credentialRetirementChecks(graph, input, result.subject);
@@ -2023,6 +2057,7 @@ export function verifyGraphImpact(payload, scope) {
     ...(consumerGaps.length && { consumerCoverageGaps: consumerGaps }),
     ...(scopedCoverage?.certificateRoles && { tlsCertificateRoles: scopedCoverage.certificateRoles }),
     ...(scopedCoverage?.certificateCoverage && { tlsCertificateCoverageGaps: targetCoverageGaps(graph, scopedCoverage, scope) }),
+    ...(scopedCoverage?.purpose === serverKeyPurpose && { tlsServerKeyCoverageGaps: targetCoverageGaps(graph, scopedCoverage, scope) }),
     ...(federationCoverage.length && (scopedCoverage.purpose === issuerPurpose ?
       { issuerCoverageGaps: federationCoverage } : { audienceCoverageGaps: federationCoverage })),
     ...(bindings.length && { federation: [{ workflow: graph.workflow, name, bindings }] }),

@@ -147,17 +147,48 @@ function verifyCaImpact({ data, verify }, requireLeaf = false, requireRoles = fa
   return { ...certificateCoverage, sharedCertificateRoles: roles, unknownBothRoles: 'north-client' };
 }
 
+function verifyTlsServerKey({ data, verify }, required) {
+  const packets = data.tlsServerKeyImpact;
+  if (required) assert.ok(packets, 'Missing signed TLS server key impact fixtures');
+  if (!packets) return null;
+  const target = checkpoint => verify(packets[checkpoint], 'trust-target-graph-impact');
+  const pending = target('pending');
+  assert.equal(pending.affectedWorkflows, 1);
+  assert.equal(pending.coverageWorkflows[0].workflow, 'returns');
+  const [east, west] = pending.coverageWorkflows[0].gaps;
+  assert.deepEqual([east.vantage, west.vantage], ['east-client', 'west-client']);
+  assert.ok(pending.coverageWorkflows[0].gaps.every(gap => gap.owner.id === 'ops' && gap.evidenceSha256 === null));
+  const absent = target('missing').coverageWorkflows[0].gaps.find(gap => gap.vantage === west.vantage);
+  assert.equal(absent.reason, 'The signed probe did not identify the TLS server public key');
+  assert.ok(absent.evidenceSha256 && absent.owner.id === 'ops');
+  const matching = target('matching');
+  assert.equal(matching.affectedWorkflows, 2);
+  assert.ok(matching.workflowDependencies.every(workflow => workflow.confidence === 'confirmed'));
+  const local = verify(packets.scoped, 'trust-graph-impact');
+  assert.equal(local.workflowDependency.confidence, 'confirmed');
+  assert.deepEqual(local.tlsServerKeyCoverageGaps, [east]);
+  const unknown = target('unknownReceipt').coverageWorkflows[0].gaps.find(gap => gap.vantage === west.vantage);
+  assert.equal(unknown.reason, 'Probe receipt time is Unknown');
+  const different = target('different');
+  assert.equal(different.affectedWorkflows, 1);
+  assert.deepEqual(different.coverageWorkflows, []);
+  return { matchingWorkflows: matching.affectedWorkflows, unknownObservers: [east.vantage, west.vantage] };
+}
+
 try {
-  const [directory, revision, requirement, ...extra] = process.argv.slice(2);
-  assert.ok(directory && /^[a-f0-9]{40}$/.test(revision) && !extra.length &&
-    (requirement === undefined || ['--require-tls-certificate-coverage', '--require-tls-certificate-roles'].includes(requirement)),
-    'Usage: node test/control/verify-trust-impact-fixtures.mjs <evidence-directory> <source-commit> [--require-tls-certificate-coverage|--require-tls-certificate-roles]');
+  const [directory, revision, ...requirements] = process.argv.slice(2);
+  assert.ok(directory && /^[a-f0-9]{40}$/.test(revision) &&
+    requirements.every(flag => ['--require-tls-certificate-coverage', '--require-tls-certificate-roles', '--require-tls-server-key'].includes(flag)),
+    'Usage: node test/control/verify-trust-impact-fixtures.mjs <evidence-directory> <source-commit> [--require-tls-certificate-coverage|--require-tls-certificate-roles] [--require-tls-server-key]');
   const read = name => readFixture(directory, name, revision);
   const ssh = verifySsh(read('ssh-workflow'), false);
   const sshTarget = verifySsh(read('ssh-host-ca'), true);
   const ldaps = verifyLdaps(read('ldaps-workflow'));
-  const caTarget = verifyCaImpact(read('target-ca-coverage'), Boolean(requirement), requirement === '--require-tls-certificate-roles');
-  console.log(JSON.stringify({ evidenceClass: 'fixture', sourceRevision: revision, ssh, sshTarget, ldaps, caTarget }));
+  const tls = read('target-ca-coverage');
+  const requireRoles = requirements.includes('--require-tls-certificate-roles');
+  const caTarget = verifyCaImpact(tls, requireRoles || requirements.includes('--require-tls-certificate-coverage'), requireRoles);
+  const tlsServerKey = verifyTlsServerKey(tls, requirements.includes('--require-tls-server-key'));
+  console.log(JSON.stringify({ evidenceClass: 'fixture', sourceRevision: revision, ssh, sshTarget, ldaps, caTarget, ...(tlsServerKey && { tlsServerKey }) }));
 } catch (error) {
   console.error(error.message);
   process.exitCode = 2;
