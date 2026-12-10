@@ -11,6 +11,7 @@ import { observeAdmission, signArtifactManifest } from '../../src/release-artifa
 import { accessSessionKind } from '../../src/release-identity.mjs';
 import { verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
 import { approvalRequest, gitCommit, hash, requireShape, sha256 } from '../../src/release-state.mjs';
+import { createArtifactWorkflowVerifier } from '../../src/trust-artifact-runtime.mjs';
 import { signWorkflowOutcome } from '../../src/trust-outcomes.mjs';
 import { runTrustProbe } from '../../src/trust-probe.mjs';
 import { httpsProbeAuthority, pathChecks } from '../../src/trust-vantages.mjs';
@@ -21,6 +22,7 @@ const name = 'staging-artifact-deployment';
 const owner = 'artifact-checkout-support';
 const ledger = { source: 'checkout-ledger', assertion: 'order-recorded', provenance: 'application' };
 const observer = 'checkout-gateway';
+const runtimeSource = 'checkout-artifact-runtime';
 const endpoint = new URL('https://localhost:28807/checkout');
 const stages = ['predecessor', 'successor'];
 const material = { predecessor: 'Checkout acknowledged with the predecessor artifact', successor: 'Checkout acknowledged with the successor artifact' };
@@ -40,6 +42,8 @@ function prepare(directory, namespace, issuerState) {
   const coordinatorKey = key('coordinator-signing');
   const observationKey = key('observer');
   const applicationKey = key('application');
+  const runtimeVerifierKey = key('runtime-verifier');
+  const runtimeTelemetryKey = key('runtime-telemetry');
   const approverKey = key('approver');
   const argo = argoConfig({ context: 'installed-artifact', namespace: 'argocd', project: 'artifact-staging',
     application: workflow, repoURL: 'http://git-fixture.trustspan-infra.svc:8080/repo.git', path: 'checkout', destinationNamespace: namespace });
@@ -48,9 +52,10 @@ function prepare(directory, namespace, issuerState) {
   const verification = { manifest, mode: 'deploy', coordinatorKey, deploymentBinding: hash(argo),
     artifactPolicy: { allowedKeys: stages.map(key), retiredKeys: [], verifierKey: key('admission'), deploymentKey: key('deployment') },
     trust: { schemaVersion: 1, environment: manifest.environment, targetSha256: target(manifest).targetSha256,
-      maxObservationAgeSeconds: 300, maxApprovalAgeSeconds: 300, evidenceKeys: [observationKey, applicationKey], approvalKeys: [approverKey] } };
+      maxObservationAgeSeconds: 300, maxApprovalAgeSeconds: 300,
+      evidenceKeys: [observationKey, applicationKey, runtimeVerifierKey, runtimeTelemetryKey], approvalKeys: [approverKey] } };
   const { oidc } = json(join(issuerState, 'config.json'));
-  const principals = ['operator', 'approver', 'reviewer'].map(role => {
+  const principals = ['operator', 'approver', 'reviewer', 'collector'].map(role => {
     const subject = role === 'approver' ? 'fixture-artifact-approver' : 'fixture-' + role;
     put(role + '.token', readFileSync(join(issuerState, subject + '.token')));
     return { id: role, subject, role, targets: [workflow], approvalKeyId: role === 'approver' ? evidenceKeyId(approverKey) : null };
@@ -69,11 +74,11 @@ async function capture(directory, revision, context) {
   const issued = Object.fromEntries(['bootstrap', ...stages].map(stage => [stage, read(stage + '.git').trim()]));
   const fingerprints = verification.artifactPolicy.allowedKeys.map(evidenceKeyId);
   const namespace = argo.destinationNamespace;
-  const runKube = (args, input) => execFileSync('kubectl', ['--context', context, '--namespace', namespace, ...args],
-    { encoding: 'utf8', timeout: 110_000, input, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
-  const execPod = (deployment, container, command, input) => runKube(['exec', ...(input ? ['-i'] : []),
-    'deployment/' + deployment, '-c', container, '--', ...command], input);
-  const tokens = Object.fromEntries(['operator', 'approver', 'reviewer'].map(role => [role, read(role + '.token')]));
+  const runKube = (args, input, encoding = 'utf8') => execFileSync('kubectl', ['--context', context, '--namespace', namespace, ...args],
+    { encoding, timeout: 110_000, input, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const execPod = (deployment, container, command, input, encoding) => runKube(['exec', ...(input ? ['-i'] : []),
+    'deployment/' + deployment, '-c', container, '--', ...command], input, encoding);
+  const tokens = Object.fromEntries(['operator', 'approver', 'reviewer', 'collector'].map(role => [role, read(role + '.token')]));
   async function api(role, path, body) {
     const options = { redirect: 'error',
       headers: { authorization: 'Bearer ' + tokens[role], connection: 'close',
@@ -100,6 +105,10 @@ async function capture(directory, revision, context) {
   const { path } = json(join(directory, 'workflow.json'));
   const observerKey = read('observer.key');
   const applicationKey = read('application.key');
+  const decisionKey = read('runtime-verifier.key');
+  const telemetryKey = read('runtime-telemetry.key');
+  const decision = { profile: 'artifact-signature', source: 'checkout-artifact-verifier', action: 'serve-order', signer: evidenceKeyId(decisionKey),
+    issuerSha256: null, audienceSha256: null, retiredCredentialSha256: null };
   const policy = hash('Installed artifact checkout workflow policy');
   const session = await api('reviewer', '/session/evidence?target=' + workflow);
   const { snapshotHash } = await api('reviewer', '/trust-workflows/' + workflow);
@@ -107,10 +116,14 @@ async function capture(directory, revision, context) {
     successCriterion: 'Record the test order and return the installed artifact response',
     vantages: { [path]: [{ id: observer, signer: evidenceKeyId(observerKey),
       endpoint: { ...httpsProbeAuthority(endpoint), requestTargetSha256: digest(endpoint.pathname) } }] },
-    outcomes: { [path]: { ...ledger, signer: evidenceKeyId(applicationKey) } } });
+    outcomes: { [path]: { ...ledger, signer: evidenceKeyId(applicationKey) } }, decisions: { [path]: decision },
+    telemetry: [{ source: runtimeSource, path, vantage: observer, profile: 'artifact', signer: evidenceKeyId(telemetryKey),
+      heartbeatSeconds: 30, windowSeconds: 60, minSamples: 1, maxFailurePercent: 0, allowedAlgorithms: ['ed25519'], maxLifetimeSeconds: null }] });
   const { version } = enrollment;
   const binding = { targetSha256: scope.selected.targetSha256, workflow, version, policy, path, lane: 'live', vantage: observer };
   await api('operator', base + '/monitor', { version, policy });
+  const verifyMountedArtifact = createArtifactWorkflowVerifier(scope, { ...binding, source: decision.source, action: decision.action },
+    { decisionKey, telemetryKey, telemetrySource: runtimeSource });
 
   function measure(phase, stage, deployment) {
     const order = hash(nonce());
@@ -144,8 +157,15 @@ async function capture(directory, revision, context) {
     assert.fail('Timed out waiting for the installed coordinator to reconcile the Argo CD release');
   }
 
-  async function recordOrder(stage) {
+  async function recordOrder(stage, git, capturePending) {
     const operationSha256 = hash(nonce());
+    const snapshot = join(directory, 'runtime-observed.bin');
+    writeFileSync(snapshot, execPod(workflow, 'deployment-observer', ['cat', '/artifact/checkout.bin'], undefined, 'buffer'), { mode: 0o600 });
+    const manifest = await signArtifactManifest(join(directory, stage + '.bin'), git, stage, read(stage + '.key'));
+    const runtime = await verifyMountedArtifact({ filename: snapshot, manifest, commit: git, operationSha256 });
+    assert.equal(runtime.authorized, true, 'The runtime verifier must accept the actual mounted bytes');
+    await api('operator', base + '/verifier', runtime.evidence);
+    await api('collector', base + '/telemetry', runtime.telemetry);
     const port = spawn('kubectl', ['--context', context, '--namespace', namespace, 'port-forward', '--address', '127.0.0.1',
       'deployment/' + workflow, '28807:8443'], { stdio: ['ignore', 'pipe', 'inherit'] });
     const closed = once(port, 'exit');
@@ -159,6 +179,7 @@ async function capture(directory, revision, context) {
       assert.equal(signed(check, 'workflow-check', scope.trust.evidenceKeys).operation, 'passed');
       await api('operator', base + '/check', check);
       const pending = await getHealth();
+      if (capturePending) await capturePending();
       const orders = execPod(workflow, 'checkout', ['cat', '/ledger/orders']).trim().split('\n');
       const count = orders.filter(order => order === operationSha256).length;
       assert.equal(count, 1, 'The application ledger must record the exact order once');
@@ -212,7 +233,10 @@ async function capture(directory, revision, context) {
       'node', '/app/src/release-cli.mjs', 'observe-artifact', '--config', '/observer/verification.json',
       '--artifact', '/artifact/checkout.bin', '--request', '/dev/stdin', '--key', '/observer/deployment.key'], JSON.stringify(request)));
     assert.equal((await api('operator', releasePath + '/observe', { observation, artifactDeployment })).status, 'monitoring');
-    health[stage] = await recordOrder(stage);
+    if (index === 0) reports.beforeRuntime = await lookup(fingerprints[index]);
+    health[stage] = await recordOrder(stage, issued[stage], index === 1 && (async () => {
+      reports.runtimePending = await lookup(fingerprints[index]);
+    }));
     assert.equal((await api('operator', releasePath + '/complete', {})).status, 'verified');
     releases[stage] = await api('reviewer', releasePath + '/export');
     receipts[stage] = seal({ schemaVersion: 1, kind: name, sourceRevision: revision, targetSha256: binding.targetSha256,
@@ -226,9 +250,12 @@ async function capture(directory, revision, context) {
   return { verification, session, releases, receipts, reports, health };
 }
 
-function verify(packet, revision) {
+function verify(packet, revision, requireRuntime = false) {
   requireShape(packet, ['verification', 'session', 'releases', 'receipts', 'reports', 'health']);
-  requireShape(packet.reports, ['before', 'awaitingBytes', 'predecessor', 'successor', 'former']);
+  const hasRuntime = Object.hasOwn(packet.reports, 'beforeRuntime');
+  if (requireRuntime) assert.ok(hasRuntime, 'Missing owned-staging runtime artifact signer reports');
+  requireShape(packet.reports, ['before', 'awaitingBytes', 'predecessor', 'successor', 'former',
+    ...(hasRuntime ? ['beforeRuntime', 'runtimePending'] : [])]);
   for (const value of [packet.releases, packet.receipts, packet.health]) requireShape(value, stages);
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
@@ -237,6 +264,7 @@ function verify(packet, revision) {
   assert.equal(session.coordinatorBuild.sourceRevision, revision);
   const proofs = {};
   const states = {};
+  const pendingStates = {};
   const readHealth = document => {
     const status = verifyTrustExport(document, 'workflow-health', scope);
     const value = signed(document, 'workflow-health', [scope.coordinator]);
@@ -284,6 +312,17 @@ function verify(packet, revision) {
     const outcome = signed(passed.outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
     assert.equal(outcome.eventSha256, hash({ operationSha256: passed.operationSha256, artifactSha256: result.deployedArtifact.sha256, count: 1 }));
     states[stage] = recovered;
+    pendingStates[stage] = pending;
+    if (hasRuntime) {
+      const decision = check => check.decisions.find(item => item.purpose === 'operation');
+      for (const observed of [decision(unacknowledged), decision(passed)]) {
+        assert.equal(observed.status, 'accepted');
+        assert.ok(observed.receivedAt);
+        assert.deepEqual([observed.decision.credentialSha256, observed.decision.artifactSha256, observed.decision.operationSha256],
+          [result.artifact.candidate.signer, result.deployedArtifact.sha256, passed.operationSha256]);
+      }
+      assert.deepEqual(decision(unacknowledged).evidence, decision(passed).evidence);
+    }
   }
   assert.equal(proofs.predecessor.receipt.appUidSha256, proofs.successor.receipt.appUidSha256);
   assert.notEqual(proofs.predecessor.receipt.podUidSha256, proofs.successor.receipt.podUidSha256);
@@ -292,6 +331,7 @@ function verify(packet, revision) {
   for (const [label, stage, match, hasDeployment] of [
     ['before', 'predecessor', false, false], ['predecessor', 'predecessor', true, true],
     ['awaitingBytes', 'successor', false, false], ['successor', 'successor', true, true], ['former', 'predecessor', false, true],
+    ...(hasRuntime ? [['beforeRuntime', 'predecessor', true, true], ['runtimePending', 'successor', true, true]] : []),
   ]) {
     const document = packet.reports[label];
     const result = verifyTrustExport(document, 'trust-target-graph-impact', scope);
@@ -303,30 +343,53 @@ function verify(packet, revision) {
       [1, Number(match), false, 'installed-artifact-signer']);
     const [{ graph }] = [...payload.records, ...payload.coverageRecords];
     assert.equal(graph.workflow, workflow);
+    const early = ['beforeRuntime', 'runtimePending'].includes(label);
     assert.deepEqual(result.workflowDependencies.map(item => [item.workflow, item.owner.id, item.confidence]),
-      match ? [[workflow, owner, 'confirmed']] : []);
+      match ? [[workflow, owner, label === 'beforeRuntime' ? 'potential' : 'confirmed']] : []);
+    const gaps = result.coverageWorkflows.flatMap(item => item.gaps);
+    const installedGaps = gaps.filter(gap => gap.source !== 'Artifact runtime verifier');
     if (hasDeployment) {
       const expected = label === 'former' ? proofs.successor : { result: release, receipt };
-      assert.ok(result.at >= expected.receipt.at);
-      assert.deepEqual(result.coverageWorkflows, []);
+      assert.ok(result.at >= (early ? expected.result.deployedArtifact.observedAt : expected.receipt.at));
+      assert.deepEqual(installedGaps, []);
       const [reference] = graph.artifactSignerLookup.receipts;
       const witness = verifyReleaseExport(graph.documents[reference], scope);
       assert.equal(witness.releaseId, expected.result.releaseId);
       assert.deepEqual(witness.deployedArtifact, expected.result.deployedArtifact);
-      const checkpoint = label === 'former' ? states.successor : states[stage];
       const actual = signed(graph.documents[graph.artifactSignerLookup.healthSha256], 'workflow-health', [scope.coordinator]);
       assert.equal(actual.at, result.at);
-      assert.deepEqual(pathChecks(actual.paths[0])[0].outcome.evidence, pathChecks(checkpoint.paths[0])[0].outcome.evidence);
+      if (label !== 'beforeRuntime') {
+        const checkpoint = label === 'runtimePending' ? pendingStates[stage] : label === 'former' ? states.successor : states[stage];
+        assert.deepEqual(pathChecks(actual.paths[0])[0].outcome.evidence, pathChecks(checkpoint.paths[0])[0].outcome.evidence);
+      }
     } else {
       assert.ok(result.at < release.deployedArtifact.observedAt);
       if (label === 'awaitingBytes') assert.ok(result.at >= appliedAt);
       assert.deepEqual(graph.artifactSignerLookup.receipts, []);
-      assert.deepEqual(result.coverageWorkflows.flatMap(item => item.gaps.map(gap => [item.workflow, gap.path, gap.owner.id, gap.reason])),
-        [[workflow, release.artifact.workflow.path, owner, 'No current signed installed-artifact evidence']]);
+      assert.deepEqual(installedGaps.map(gap => [gap.path, gap.owner.id, gap.reason]),
+        [[release.artifact.workflow.path, owner, 'No current signed installed-artifact evidence']]);
+    }
+    if (hasRuntime) {
+      const [runtime] = result.artifactRuntimeSigners.find(item => item.workflow === workflow).bindings;
+      const expected = ['before', 'beforeRuntime'].includes(label) ? 'unknown' : match ? 'matched' : 'different-key';
+      assert.deepEqual([runtime.path, runtime.vantage, runtime.owner.id, runtime.accepted],
+        [release.artifact.workflow.path, observer, owner, expected]);
+      assert.deepEqual(gaps.filter(gap => gap.source === 'Artifact runtime verifier').map(gap => gap.reason),
+        expected === 'unknown' ? ['No current accepted runtime artifact signing decision'] : []);
+      if (expected === 'matched') {
+        assert.equal(runtime.artifactSha256, release.deployedArtifact.sha256);
+        assert.equal(runtime.attempt.status, 'accepted');
+        const checkpoint = label === 'runtimePending' ? pendingStates[stage] : states[stage];
+        const [check] = pathChecks(checkpoint.paths[0]);
+        assert.equal(runtime.attempt.operationSha256, check.operationSha256);
+        assert.equal(runtime.applicationOutcome.status, label === 'runtimePending' ? 'missing' : 'passed');
+        assert.equal(runtime.applicationOutcome.evidenceSha256, check.outcome.evidence ? hash(check.outcome.evidence) : null);
+      }
     }
   }
   return { evidenceClass: 'owned-staging', sourceRevision: revision, workflow, argoDeploymentsVerified: 2,
-    mountedBytesVerified: true, heldWithoutByteObservation: true, sameOrderRecoveryVerified: true, supersededSignerExcluded: true };
+    mountedBytesVerified: true, heldWithoutByteObservation: true, sameOrderRecoveryVerified: true, supersededSignerExcluded: true,
+    ...(hasRuntime && { runtimeSignerLookupVerified: true }) };
 }
 
 const [mode, file, revision, context] = process.argv.slice(2);
@@ -336,6 +399,7 @@ if (mode === 'prepare') {
 } else {
   assert.match(revision, gitCommit);
   const packet = mode === 'capture' ? await capture(file, revision, context) : json(file);
-  const result = verify(packet, revision);
+  assert.ok(mode === 'capture' ? context : !context || context === '--require-runtime-signer-lookup');
+  const result = verify(packet, revision, mode === 'capture' || context === '--require-runtime-signer-lookup');
   console.log(JSON.stringify(mode === 'capture' ? packet : result));
 }

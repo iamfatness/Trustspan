@@ -565,7 +565,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           'monitoring-policy': 'Unknown policy coverage', 'consumer-material': 'Unknown trust-store coverage',
           'federated-credential': 'Unknown federated key coverage', 'installed-artifact-signer': 'Unknown installed artifact coverage',
           'webhook-signer': 'Unknown webhook signing coverage' };
-        const coverageTitle = coverageTitles[report.coverageProtocol] ??
+        const coverageTitle = (report.artifactRuntimeSigners?.length ? 'Unknown artifact signing coverage' : coverageTitles[report.coverageProtocol]) ??
           (report.subject?.kind === 'certificate' ? 'Unknown certificate coverage' : null);
         node(output, 'h4', coverageTitle ?? (hasConsumerGaps ? 'Unknown trust coverage' : 'Unknown TLS coverage'));
         for (const item of report.coverageWorkflows) {
@@ -576,7 +576,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           for (const gap of item.gaps) {
             const name = item.nodes.find(candidate => candidate.id === gap.node)?.name ?? (gap.path ? 'Path ' + gap.path.slice(0, 12) : item.name);
             const row = node(list, 'li', '', 'trust-path');
-            const location = report.coverageProtocol === 'installed-artifact-signer' ? 'Deployment observer' : 'Default observer';
+            const location = report.coverageProtocol === 'installed-artifact-signer' && gap.source !== 'Artifact runtime verifier' ?
+              'Deployment observer' : 'Default observer';
             node(row, 'strong', name + ' · ' + (gap.vantage ?? location));
             const ownerLabel = gap.ownerSource === 'workflow-fallback' ? 'Workflow support group ' : 'Support group ';
             node(row, 'p', [certificateRoles[gap.certificateRole], gap.source, gap.reason, gap.owner?.name && ownerLabel + gap.owner.name]
@@ -596,6 +597,21 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             node(row, 'p', ['Cache ' + words(binding.cache), 'Accepted use ' + words(binding.accepted),
               binding.retirement && 'Retirement check ' + words(binding.retirement),
               binding.businessOutcome && 'Application outcome ' + words(binding.businessOutcome)].filter(Boolean).join(' · '), 'meta');
+          }
+        }
+      }
+      if (report.artifactRuntimeSigners?.length) {
+        node(output, 'h4', 'Runtime artifact signing evidence');
+        for (const workflow of report.artifactRuntimeSigners) {
+          const details = node(output, 'details', '', 'trust-draft');
+          node(details, 'summary', workflow.name);
+          const list = node(details, 'ul', '', 'trust-paths');
+          for (const binding of workflow.bindings) {
+            const row = node(list, 'li', '', 'trust-path');
+            node(row, 'strong', [binding.verifier, binding.vantage ?? 'Default observer', binding.owner?.name].filter(Boolean).join(' · '));
+            node(row, 'p', ['Accepted use ' + words(binding.accepted), binding.attempt && 'Verifier decision ' + words(binding.attempt.status),
+              binding.applicationOutcome && 'Application outcome ' + words(binding.applicationOutcome.status)].filter(Boolean).join(' · '), 'meta');
+            if (binding.artifactSha256) node(row, 'code', binding.artifactSha256, 'trust-fingerprint');
           }
         }
       }
@@ -719,7 +735,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       hint: 'Enter the 64-character hexadecimal JWK thumbprint.', material: 'key' });
     fingerprintSearch({ title: 'Find a webhook signing key', label: 'Webhook signing key fingerprint', parameter: 'webhookSignerSha256',
       hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.', material: 'webhook signer' });
-    fingerprintSearch({ title: 'Find an installed artifact signer', label: 'Artifact signing key fingerprint', parameter: 'artifactSignerSha256',
+    fingerprintSearch({ title: 'Find an artifact signing key', label: 'Artifact signing key fingerprint', parameter: 'artifactSignerSha256',
       hint: 'Enter the 64-character SHA-256 SubjectPublicKeyInfo fingerprint.', material: 'artifact signer' });
     targetLookup('Find a federated issuer or audience', 'Trace verifier consumers', 'Tracing verifier consumers…', form => {
       const format = field(form, 'Search by', { choices: [

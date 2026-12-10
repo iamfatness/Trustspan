@@ -3,7 +3,7 @@ import { createPublicKey } from 'node:crypto';
 import { evidenceKeyId } from './operator-evidence.mjs';
 import { inspectArtifact } from './release-artifacts.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { signDecision } from './trust-decisions.mjs';
+import { signDecision, unknownArtifactSignerSha256 } from './trust-decisions.mjs';
 import { signTelemetry } from './trust-telemetry.mjs';
 
 const reasons = {
@@ -44,7 +44,7 @@ export function createArtifactWorkflowVerifier(scope, binding, { decisionKey, te
     const authorized = result.status === 'accepted';
     const evidence = signDecision({ ...binding, profile: 'artifact-signature', operationSha256, eventSha256, observedAt,
       purpose: 'operation', result: result.status, reason: reason.verifier, artifactSha256: result.artifactSha256,
-      credentialSha256: result.signer ?? hash('unknown-artifact-signer'), issuerSha256: null, audienceSha256: null }, decisionKey);
+      credentialSha256: result.signer ?? unknownArtifactSignerSha256, issuerSha256: null, audienceSha256: null }, decisionKey);
     const telemetry = signBatch(observedAt, [{ id: eventSha256, at: observedAt, operationSha256,
       outcome: authorized ? 'passed' : 'failed', reason: reason.runtime, algorithm: result.signer ? 'ed25519' : null,
       lifetimeSeconds: null }]);

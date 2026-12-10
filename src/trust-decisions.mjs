@@ -7,6 +7,7 @@ import { operationBinding, previousOperationCoverage } from './trust-outcomes.mj
 
 const date = value => new Date(value).toISOString();
 const profiles = ['delegated-action', 'signed-webhook', 'federated-session', 'artifact-signature'];
+export const unknownArtifactSignerSha256 = hash('unknown-artifact-signer');
 const retireReasons = ['revoked', 'expired', 'retired-credential'];
 const denyReasons = [...retireReasons, 'invalid-signature', 'audience-mismatch', 'scope-denied', 'issuer-denied', 'policy-denied'];
 export const verifierDecisionReasons = {

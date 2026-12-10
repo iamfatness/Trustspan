@@ -499,7 +499,7 @@ try {
   const verifyArtifact = createArtifactWorkflowVerifier(scope, artifactBinding, options);
   trust.observeTelemetry(targetId, settlement.id, verifyArtifact.telemetryHeartbeat(), clock);
   const settlements = new Set();
-  async function settle(operation, product, approvedManifest, commit) {
+  async function settle(operation, product, approvedManifest, commit, capturePending) {
     const operationSha256 = hash(operation);
     const route = '/settlement/' + operationSha256;
     settlementRoutes.set(route, async () => {
@@ -519,6 +519,7 @@ try {
       settlementRoutes.delete(route);
     }
     const recorded = settlements.has(operationSha256);
+    capturePending?.();
     trust.observeOutcome(targetId, settlement.id, signWorkflowOutcome({ ...location, ...settlementOutcome, operationSha256,
       eventSha256: hash({ operationSha256, event: 'settlement-ledger' }), observedAt: new Date(++clock).toISOString(),
       result: recorded ? 'passed' : 'failed' }, settlementLedger.privateKey), clock);
@@ -531,8 +532,12 @@ try {
   assert.equal(await settle('settlement-mismatch', baselineFile, candidateManifest, candidateGit), false);
   const failed = trust.healthReport(targetId, settlement.id, clock);
   const rejectedRuntime = runtimeReport();
+  const rejectedSignerImpact = lookupSigner(successorPublisher, clock);
+  let pendingSignerImpact;
   ++clock;
-  assert.equal(await settle('settlement-recovered', candidateFile, candidateManifest, candidateGit), true);
+  assert.equal(await settle('settlement-recovered', candidateFile, candidateManifest, candidateGit, () => {
+    pendingSignerImpact = lookupSigner(successorPublisher, clock);
+  }), true);
   const { incident: settlementIncident } = openSignedEnvelope(failed, 'workflow-health', [scope.coordinator]).payload;
   const settlementRecovery = trust.exportIncident(targetId, settlement.id, settlementIncident.id);
   assert.equal(verifyTrustExport(settlementRecovery, 'trust-incident', scope, new Map(), clock).recoveryVerified, true);
@@ -550,7 +555,7 @@ try {
 
   const scopedSignerImpact = lookupSigner(successorPublisher, clock);
   const scopedSigner = verifyTrustExport(scopedSignerImpact, 'trust-target-graph-impact', scope);
-  assert.deepEqual(scopedSigner.workflowDependencies.map(item => item.workflow), [workflow.id]);
+  assert.deepEqual(scopedSigner.workflowDependencies.map(item => item.workflow).sort(), [workflow.id, settlement.id].sort());
   assert.deepEqual(scopedSigner.coverageWorkflows.map(item => item.workflow), [settlement.id]);
 
   if (process.env.TRUSTSPAN_ARTIFACT_CBOM) writeFileSync(process.env.TRUSTSPAN_ARTIFACT_CBOM, JSON.stringify(bom, null, 2) + '\n');
@@ -568,7 +573,8 @@ try {
       inventory: inventoryProof, health: inventoryHealth, rollbackInventory, rollbackHealth,
       rollbackImpact, replacementImpact, algorithmImpact, expiredImpact, artifactRuntime,
       artifactSignerLookups: { mismatch: mismatchSignerImpact, rollback: rollbackSignerImpact, current: currentSignerImpact,
-        replaced: replacedSignerImpact, expired: expiredSignerImpact, scoped: scopedSignerImpact } }, null, 2) + '\n');
+        replaced: replacedSignerImpact, expired: expiredSignerImpact, scoped: scopedSignerImpact,
+        runtime: { rejected: rejectedSignerImpact, pending: pendingSignerImpact } } }, null, 2) + '\n');
   }
   console.log('Verified retired signer denial, deployment rollback, replacement, stale consumer hold, manual reload, and offline release and rollout evidence.');
 } finally {
