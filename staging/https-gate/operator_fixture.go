@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -66,14 +67,22 @@ func operatorOrigin(args []string) error {
 	addr := flags.String("listen", ":8443", "fixture listener")
 	cert := flags.String("cert", "", "origin certificate")
 	key := flags.String("key", "", "origin key")
+	checkout := flags.Bool("checkout-ledger", false, "enable the staged order ledger")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return errors.New("unexpected arguments to operator-origin")
 	}
+	var handler http.Handler = cutoverOrigin("normal")
+	if *checkout {
+		mux := http.NewServeMux()
+		mux.Handle("/fixture", handler)
+		mux.Handle("/checkout/{order}", checkoutLedger())
+		handler = mux
+	}
 	server := http.Server{
-		Addr: *addr, Handler: cutoverOrigin("normal"), ReadHeaderTimeout: 4 * time.Second,
+		Addr: *addr, Handler: handler, ReadHeaderTimeout: 4 * time.Second,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13,
 			SessionTicketsDisabled: true, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}},
 	}
@@ -82,11 +91,39 @@ func operatorOrigin(args []string) error {
 	return server.ListenAndServeTLS(*cert, *key)
 }
 
+func checkoutLedger() http.Handler {
+	var orders sync.Map
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		order := r.PathValue("order")
+		if decoded, err := hex.DecodeString(order); err != nil || len(decoded) != sha256.Size {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		switch r.Method {
+		case http.MethodPost:
+			orders.Store(order, struct{}{})
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodGet:
+			if _, exists := orders.Load(order); !exists {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "no-store")
+			json.NewEncoder(w).Encode(map[string]string{"order": order, "status": "recorded"})
+		default:
+			w.Header().Set("Allow", "GET, POST")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+}
+
 func operatorTemplate(args []string) error {
 	flags := flag.NewFlagSet("operator-template", flag.ContinueOnError)
 	ca := flags.String("ca", "", "origin CA PEM")
 	origin := flags.String("origin", "", "origin service DNS name")
 	digestOnly := flags.Bool("revision", false, "print the scoped revision")
+	checkout := flags.Bool("checkout-ledger", false, "route staged order requests")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -115,6 +152,13 @@ func operatorTemplate(args []string) error {
 	listener["address"].(map[string]any)["socket_address"].(map[string]any)["address"] = "0.0.0.0"
 	chain := listener["filter_chains"].([]any)[0].(map[string]any)
 	manager := chain["filters"].([]any)[0].(map[string]any)["typed_config"].(map[string]any)
+	if *checkout {
+		host := manager["route_config"].(map[string]any)["virtual_hosts"].([]any)[0].(map[string]any)
+		host["routes"] = append(host["routes"].([]any), map[string]any{
+			"match": map[string]any{"prefix": "/checkout/"},
+			"route": map[string]any{"cluster": "origin", "timeout": "3s"},
+		})
+	}
 	log := manager["access_log"].([]any)[0].(map[string]any)
 	log["name"] = "envoy.access_loggers.stdout"
 	format := log["typed_config"].(map[string]any)["log_format"]

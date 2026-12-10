@@ -2,15 +2,23 @@
 set -euo pipefail
 work="$(realpath -m "$1")"
 mode="${2:-standard}"
-[[ "$mode" == standard || "$mode" == rsa ]]
+[[ "$mode" == standard || "$mode" == rsa || "$mode" == rollout ]]
 mkdir -p "$work"
 chmod 700 "$work"
-export TRUSTSPAN_CONTEXT=kind-trustspan-release
+name="${TRUSTSPAN_RELEASE_CLUSTER:-trustspan-release}"
+export TRUSTSPAN_CONTEXT="kind-$name"
 kube=(kubectl --context "$TRUSTSPAN_CONTEXT")
-name=trustspan-release
-kind create cluster --name "$name" --wait 100s
+if [[ "${TRUSTSPAN_KIND_INTERNAL:-}" == 1 ]]; then
+  kind create cluster --name "$name" --wait 0s
+  export KUBECONFIG="$work/cluster-kubeconfig"
+  kind get kubeconfig --name "$name" --internal > "$KUBECONFIG"
+  chmod 600 "$KUBECONFIG"
+  "${kube[@]}" wait node --all --for=condition=Ready --timeout=100s
+else
+  kind create cluster --name "$name" --wait 100s
+fi
 source test/control/argo-fixture.sh
-argo_fixture_install "$work"
+argo_fixture_install "$work" "$mode"
 
 mkdir "$work/build"
 CGO_ENABLED=0 go -C staging/https-gate build -o "$work/build/https-gate" .
@@ -71,6 +79,12 @@ EOF
 
 roles=(a b)
 variants=(baseline:a:a stale:b:a candidate:b:b)
+checkout_args=()
+checkout_container_arg=''
+if [[ "$mode" == rollout ]]; then
+  checkout_args=(--checkout-ledger)
+  checkout_container_arg=', --checkout-ledger'
+fi
 if [[ "$mode" == rsa ]]; then
   roles+=(c)
   variants=(baseline:a:a affected:rsa:a stale:b:a candidate:b:b recovery:c:b)
@@ -113,7 +127,7 @@ spec:
         - name: origin
           image: trustspan-release-origin:v06
           imagePullPolicy: Never
-          args: [operator-origin, --listen, ":8443", --cert, "/fixture/origin-$credential.pem", --key, "/fixture/origin-$credential.key"]
+          args: [operator-origin, --listen, ":8443", --cert, "/fixture/origin-$credential.pem", --key, "/fixture/origin-$credential.key"$checkout_container_arg]
           readinessProbe: { tcpSocket: { port: 8443 }, periodSeconds: 1 }
           volumeMounts:
             - { name: pki, mountPath: /fixture, readOnly: true }
@@ -134,16 +148,18 @@ EOF
   fi
   for profile in "${variants[@]}"; do
     IFS=: read -r stage origin ca <<< "$profile"
-    "$fixture" operator-template --origin "origin-$origin" --ca "$dir/pki/root-$ca.pem" > "$dir/$stage.json"
+    "$fixture" operator-template --origin "origin-$origin" --ca "$dir/pki/root-$ca.pem" "${checkout_args[@]}" > "$dir/$stage.json"
     "$fixture" operator-template --origin "origin-$origin" --ca "$dir/pki/root-$ca.pem" --revision > "$dir/$stage.rev"
   done
-  if [[ "$mode" == rsa ]]; then
-    gateway "$env" preview-affected affected | "${kube[@]}" -n "$env" apply -f -
-    gateway "$env" preview-recovery recovery | "${kube[@]}" -n "$env" apply -f -
-  else
-    gateway "$env" preview-missing candidate | "${kube[@]}" -n "$env" apply -f -
+  if [[ "$mode" != rollout ]]; then
+    if [[ "$mode" == rsa ]]; then
+      gateway "$env" preview-affected affected | "${kube[@]}" -n "$env" apply -f -
+      gateway "$env" preview-recovery recovery | "${kube[@]}" -n "$env" apply -f -
+    else
+      gateway "$env" preview-missing candidate | "${kube[@]}" -n "$env" apply -f -
+    fi
+    gateway "$env" preview-stale stale | "${kube[@]}" -n "$env" apply -f -
   fi
-  gateway "$env" preview-stale stale | "${kube[@]}" -n "$env" apply -f -
   gateway "$env" preview-candidate candidate | "${kube[@]}" -n "$env" apply -f -
   for role in "${roles[@]}"; do
     "${kube[@]}" -n "$env" rollout status deployment/origin-"$role" --timeout=90s

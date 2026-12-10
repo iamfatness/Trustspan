@@ -358,6 +358,7 @@ export class TrustRollouts {
         probeReceiptTimingRequired: true };
       baseline = { ...shadow, lane: 'live', policy: workflow.policy, since: workflow.monitoringSince,
         monitoringSince: workflow.monitoringSince, evidence, consumerProof: null };
+      delete baseline.firstUseOrder;
       assertWaveEvidence('baseline-live', baseline, binding);
     }
     return { shadow, preceding, baseline, ...(approvedCaControl && { approvedCaControl }) };

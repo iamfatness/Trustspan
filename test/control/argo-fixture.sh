@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 
 argo_fixture_wait() {
-  local resource
-  for resource in deployment/argocd-redis deployment/argocd-repo-server deployment/argocd-server statefulset/argocd-application-controller; do
+  local mode="${1:-standard}" resource
+  local resources=(deployment/argocd-redis deployment/argocd-repo-server statefulset/argocd-application-controller)
+  if [[ "$mode" != rollout ]]; then resources+=(deployment/argocd-server); fi
+  for resource in "${resources[@]}"; do
     if ! "${kube[@]}" -n argocd rollout status "$resource" --timeout=180s; then
       "${kube[@]}" -n argocd get pods -o wide >&2 || true
       "${kube[@]}" -n argocd get events --sort-by=.lastTimestamp >&2 || true
@@ -22,7 +24,7 @@ argo_fixture_wait() {
 }
 
 argo_fixture_install() {
-  local work="$1"
+  local work="$1" mode="${2:-standard}"
   "${kube[@]}" create namespace argocd
   (
     umask 077
@@ -68,6 +70,20 @@ patches:
                   tcpSocket:
                     port: 6379
 YAML
+  if [[ "$mode" == rollout ]]; then
+    local deployment
+    for deployment in argocd-server argocd-dex-server argocd-applicationset-controller argocd-notifications-controller; do
+      cat >> "$manifests/kustomization.yaml" <<YAML
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: $deployment
+      spec:
+        replicas: 0
+YAML
+    done
+  fi
   # Keep Redis on the pod network when the ephemeral runner drops ClusterIP connections.
   cat > "$manifests/redis-service.yaml" <<'YAML'
 apiVersion: v1
@@ -80,7 +96,7 @@ spec:
   ports: [{name: redis, port: 6379, targetPort: 6379}]
 YAML
   "${kube[@]}" apply --server-side --force-conflicts -n argocd -k "$manifests"
-  argo_fixture_wait
+  argo_fixture_wait "$mode"
 }
 
 argo_fixture_publish_git() {
