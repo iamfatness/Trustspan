@@ -65,7 +65,7 @@ jobs:
           sudo unshare --net -- "$(command -v node)" test/control/staging-transition-outcome.mjs verify "$TRUSTSPAN_TRANSITION_EVIDENCE" "$GITHUB_SHA" --require-latest-selection --require-algorithm-lookup --require-policy-lookup
           sudo unshare --net -- "$(command -v node)" test/control/staging-ssh-algorithm.mjs verify "$TRUSTSPAN_SSH_EVIDENCE" "$GITHUB_SHA" --require-authentication-readiness
           sudo unshare --net -- "$(command -v node)" test/control/staging-impact-scope.mjs verify "$TRUSTSPAN_IMPACT_SCOPE_EVIDENCE" "$GITHUB_SHA"
-          sudo unshare --net -- "$(command -v node)" test/control/staging-artifact-signer.mjs verify "$TRUSTSPAN_ARTIFACT_SIGNER_STAGING" "$GITHUB_SHA" --require-runtime-signer-lookup
+          sudo unshare --net -- "$(command -v node)" test/control/staging-artifact-signer.mjs verify "$TRUSTSPAN_ARTIFACT_SIGNER_STAGING" "$GITHUB_SHA" --require-runtime-retirement
           node test/control/staging-federation-refresh.mjs verify "$TRUSTSPAN_FEDERATION_EVIDENCE" "$GITHUB_SHA" --require-federation-lookup --require-token-algorithm-lookup --require-coordinator-cache --require-federated-credential-lookup
           node test/control/staging-delegated-identity.mjs verify "$TRUSTSPAN_DELEGATED_EVIDENCE" "$GITHUB_SHA"
           node test/control/staging-manual-pin.mjs verify "$TRUSTSPAN_MANUAL_PIN_EVIDENCE" "$GITHUB_SHA" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-target-lookups
