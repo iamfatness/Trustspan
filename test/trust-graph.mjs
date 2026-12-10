@@ -653,7 +653,14 @@ assert.equal(noCertificate.truncated, false);
 assert.deepEqual(noCertificate.coverageWorkflows, []);
 const misleadingCertificateReport = openSignedEnvelope(exactNoCertificate.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
 misleadingCertificateReport.input.certificateSha256 = checkoutCa;
-assert.throws(() => verifyTargetTls({ evidence: seal(misleadingCertificateReport, coordinator.privateKey) }), /classified as a nonmatch/);
+assert.throws(() => verifyTargetTls({ evidence: seal(misleadingCertificateReport, coordinator.privateKey) }),
+  /Workflow mTLS coverage differs from the target certificate query/);
+const mismarkedCertificateReport = openSignedEnvelope(exactCertificate(checkoutCa, targetAt + 11).evidence,
+  'trust-target-graph-impact', [scope.coordinator]).payload;
+const { graph: matchedGraph } = mismarkedCertificateReport.records.pop();
+const coverageInput = { revision: matchedGraph.revision, subject: matchedGraph.root, direction: 'dependencies', action: 'revoke' };
+mismarkedCertificateReport.coverageRecords.push({ graph: matchedGraph, input: coverageInput, result: traverseGraph(matchedGraph, coverageInput) });
+assert.throws(() => verifyTargetTls({ evidence: seal(mismarkedCertificateReport, coordinator.privateKey) }), /classified as a nonmatch/);
 const missingCertificateRecord = openSignedEnvelope(exactNoCertificate.evidence, 'trust-target-graph-impact', [scope.coordinator]).payload;
 missingCertificateRecord.coverageRecords.pop();
 assert.throws(() => verifyTargetTls({ evidence: seal(missingCertificateRecord, coordinator.privateKey) }), /omitted a scanned workflow/);

@@ -330,25 +330,29 @@ export class TrustTelemetry {
     }));
   }
 
-  verifiedPeers(workflow, scope, now, includeReceipts = false) {
+  verifiedPeers(workflow, scope, now, includeReceipts = false, fingerprint) {
+    const exactFilter = fingerprint === undefined ? '' : `
+      AND b.received_at<=? AND (json_extract(e.document,'$.tlsPeer.certificateSha256')=?
+        OR json_extract(e.document,'$.tlsPeer.verifiedIssuerSha256')=?)`;
     const query = this.db.prepare(`WITH peers AS (
       SELECT json_extract(e.document,'$.tlsPeer.certificateSha256') AS certificateSha256,
-        json_extract(e.document,'$.tlsPeer.verifiedIssuerSha256') AS verifiedIssuerSha256, e.occurred_at AS observedAt, e.event, e.batch
+        json_extract(e.document,'$.tlsPeer.verifiedIssuerSha256') AS verifiedIssuerSha256, e.occurred_at AS observedAt, e.event, e.batch, b.received_at AS batchReceivedAt
       FROM trust_runtime_events e JOIN trust_runtime_batches b
         ON b.scope=e.scope AND b.workflow=e.workflow AND b.source=e.source AND b.batch=e.batch
       WHERE e.scope=? AND e.workflow=? AND e.version=? AND e.source=? AND e.stream=? AND e.occurred_at>=?
-        AND e.occurred_at<=? AND e.received_at<=? AND e.result='passed' AND b.observed_at<=? AND json_type(e.document,'$.tlsPeer')='object'
+        AND e.occurred_at<=? AND e.received_at<=? AND e.result='passed' AND b.observed_at<=? AND json_type(e.document,'$.tlsPeer')='object'${exactFilter}
     ), ranked AS (
       SELECT *, row_number() OVER (PARTITION BY certificateSha256,verifiedIssuerSha256 ORDER BY observedAt DESC,event) AS rank FROM peers
     ) SELECT * FROM ranked WHERE rank=1 ORDER BY observedAt DESC,certificateSha256,verifiedIssuerSha256 LIMIT 21`);
     const batch = includeReceipts && this.db.prepare('SELECT document FROM trust_runtime_batches WHERE scope=? AND workflow=? AND source=? AND batch=?');
     return this.peerSources(workflow, scope, now).flatMap(({ rule, status, keys }) => {
-      const rows = query.all(...keys, date(now));
+      const rows = query.all(...keys, date(now), ...(fingerprint === undefined ? [] : [date(now), fingerprint, fingerprint]));
       const selected = rows.slice(0, 20);
       const batches = new Map();
       if (batch) {
         for (const row of selected) if (!batches.has(row.batch)) {
-          batches.set(row.batch, { receipt: JSON.parse(batch.get(scope, workflow.id, rule.source, row.batch).document), events: [] });
+          batches.set(row.batch, { receipt: JSON.parse(batch.get(scope, workflow.id, rule.source, row.batch).document), events: [],
+            ...(fingerprint !== undefined && { receivedAt: row.batchReceivedAt }) });
         }
         for (const row of selected) batches.get(row.batch).events.push(row.event);
       }
@@ -464,6 +468,10 @@ export function verifyPeerAssociation(proof, binding, subject, scope, at) {
   assert.ok(bounded(rule.heartbeatSeconds, 30, 3600));
   assert.ok(validTime(at) && validTime(observedAt) && batch.observedAt <= at && observedAt <= batch.observedAt &&
     Date.parse(at) - Date.parse(observedAt) < rule.heartbeatSeconds * 1000);
+  if (Object.hasOwn(proof, 'receivedAt')) {
+    assert.ok(validTime(proof.receivedAt) && proof.receivedAt <= at, 'mTLS receipt is outside the certificate query cutoff');
+    assert.ok(runtimeBatchTimingAllowed(Date.parse(batch.observedAt), Date.parse(proof.receivedAt)), 'Invalid mTLS telemetry receipt time');
+  }
   const event = batch.events.find(item => item.id === proof.event);
   assert.ok(event?.tlsPeer && event.at === observedAt && classification(rule, event).result === 'passed');
   assert.ok(['client', 'verified-issuer'].includes(role));

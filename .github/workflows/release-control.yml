@@ -100,6 +100,7 @@ jobs:
       - name: Verify scoped mTLS inventory and impact from a disposable Envoy listener
         env:
           TRUSTSPAN_MTLS_EVIDENCE: ${{ runner.temp }}/envoy-mtls.json
+          TRUSTSPAN_MTLS_QUERY_EVIDENCE: ${{ runner.temp }}/mtls-certificate-queries.json
         run: |
           node test/trust-telemetry.mjs --envoy
           jq -c '.inventory' "$TRUSTSPAN_MTLS_EVIDENCE" > "$RUNNER_TEMP/mtls-cbom.json"
@@ -111,10 +112,27 @@ jobs:
             jq -ec --arg field "$field" '.[$field]' "$TRUSTSPAN_MTLS_EVIDENCE" > "$RUNNER_TEMP/mtls-impact.json"
             node src/trust-verify.mjs trust-graph-impact "$RUNNER_TEMP/mtls-impact.json" "$RUNNER_TEMP/mtls-verification.json"
           done
+          jq -e --arg revision "$GITHUB_SHA" '.evidenceClass == "fixture" and .sourceRevision == $revision' "$TRUSTSPAN_MTLS_QUERY_EVIDENCE"
+          for field in leaf issuer unresolved expired; do
+            jq -ec --arg field "$field" '.[$field]' "$TRUSTSPAN_MTLS_QUERY_EVIDENCE" > "$RUNNER_TEMP/mtls-query.json"
+            sudo unshare --net -- "$(command -v node)" src/trust-verify.mjs trust-target-graph-impact "$RUNNER_TEMP/mtls-query.json" "$RUNNER_TEMP/mtls-verification.json" > "$RUNNER_TEMP/mtls-query-result.json"
+            if [[ "$field" == leaf || "$field" == issuer ]]; then
+              jq -e '.affectedWorkflows == 1 and any(.coverageWorkflows[].gaps[]; .source == "tls-returns" and .owner.id == "returns-support")' "$RUNNER_TEMP/mtls-query-result.json"
+            else
+              jq -e '.matched == 0 and any(.coverageWorkflows[].gaps[]; .certificateRole == "mtls-peer")' "$RUNNER_TEMP/mtls-query-result.json"
+            fi
+          done
+          for index in 0 1; do
+            jq -ec --argjson index "$index" '.exactEnvoy[$index]' "$TRUSTSPAN_MTLS_EVIDENCE" > "$RUNNER_TEMP/mtls-query.json"
+            sudo unshare --net -- "$(command -v node)" src/trust-verify.mjs trust-target-graph-impact "$RUNNER_TEMP/mtls-query.json" "$RUNNER_TEMP/mtls-verification.json" \
+              | jq -e '.affectedWorkflows == 1 and (.coverageWorkflows | length) == 0'
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-envoy-mtls
-          path: ${{ runner.temp }}/envoy-mtls.json
+          path: |
+            ${{ runner.temp }}/envoy-mtls.json
+            ${{ runner.temp }}/mtls-certificate-queries.json
           if-no-files-found: error
       - name: Reproduce the Linux reload and negotiated TLS transition drills
         env:

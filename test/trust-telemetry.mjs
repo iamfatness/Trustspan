@@ -520,6 +520,13 @@ if (process.argv.includes('--envoy')) {
   const issuer = assertImpact(accepted.verifiedIssuerFingerprint, 'verified-issuer', now);
   const leafGraphImpact = tracePeer(accepted.peerFingerprint, now, 1);
   const issuerGraphImpact = tracePeer(accepted.verifiedIssuerFingerprint, now, 2);
+  const exactEnvoy = [accepted.peerFingerprint, accepted.verifiedIssuerFingerprint].map(certificateSha256 => {
+    const exact = dependencies.report(target, undefined, { scope: 'target', direction: 'consumers', action: 'revoke', certificateSha256 }, now);
+    const reviewed = verifyTrustExport(exact.evidence, 'trust-target-graph-impact', scope, new Map(), now);
+    assert.deepEqual([reviewed.matched, reviewed.affectedWorkflows, reviewed.coverageWorkflows.length], [1, 1, 0]);
+    assert.equal(reviewed.workflowDependencies[0].owner.id, group.id);
+    return exact.evidence;
+  });
   const inventory = inventoryAt(now - start, true);
   const inventoryProof = signCbom(inventory.bom, scope, inventory.mtlsReceipts);
   const health = trust.healthReport(target, workflow.id, now);
@@ -528,7 +535,7 @@ if (process.argv.includes('--envoy')) {
     scope: 'Disposable loopback Envoy listener with fixture certificates and a scoped checkout workflow',
     evidenceClass: 'fixture', sourceCommit: process.env.GITHUB_SHA ?? null,
     envoy: { version, image }, verification, leafImpact: leaf.evidence, issuerImpact: issuer.evidence, inventory: inventoryProof, health,
-    leafGraphImpact: leafGraphImpact.evidence, issuerGraphImpact: issuerGraphImpact.evidence,
+    leafGraphImpact: leafGraphImpact.evidence, issuerGraphImpact: issuerGraphImpact.evidence, exactEnvoy,
   }, null, 2) + '\n');
   console.log('Verified live Envoy client and issuer fingerprints, reported handshake rejection, and signed workflow ownership.');
 }
@@ -893,6 +900,72 @@ assert.equal(oauthDenied.collectionIssues[0].reason, 'grail-authentication-unava
 const oauthResumed = grailReview(oauthReports[2]);
 assert.equal(oauthResumed.status, 'partial');
 assert.deepEqual(oauthResumed.collectionIssues[0], { ...oauthDenied.collectionIssues[0], checkpoint: 'incomplete' });
+
+const lookupAt = 30_060;
+const returnsGroup = { id: 'returns-support', name: 'Returns support' };
+const returns = { id: 'returns', name: 'Returns gateway', ci: { id: 'returns', owner: returnsGroup, support: returnsGroup } };
+const returnsEntry = { id: 'entry:returns', name: 'Returns customer' };
+const returnsPath = { id: hash({ from: returnsEntry.id, to: returns.id }), from: returnsEntry, to: returns, sources: ['configured-entry'] };
+const extra = { id: 'returns', name: 'Returns', entry: returns, edges: [returnsPath] };
+const twoWorkflows = trust.discover(target, { workflows: [...graph.workflows, extra] }, start + lookupAt - 5);
+const returnsRule = { ...rules[0], path: returnsPath.id, source: 'tls-returns', vantage: 'returns-client' };
+const returnsWorkflow = trust.confirm(target, extra.id, 'operator', { snapshot: hash(twoWorkflows), requiredPaths: [returnsPath.id],
+  successCriterion: 'Return acknowledged', maxAgeSeconds: 120,
+  vantages: { [returnsPath.id]: [{ id: returnsRule.vantage, signer: evidenceKeyId(observer.publicKey) }] },
+  telemetry: [returnsRule] }, start + lookupAt - 4);
+trust.monitor(target, extra.id, 'operator', { version: returnsWorkflow.version, policy }, start + lookupAt - 3);
+
+const otherPeers = Array.from({ length: 21 }, (_, index) => ({ ...livePeer, id: hash('new mTLS peer ' + index), at: at(lookupAt - 2),
+  tlsPeer: { certificateSha256: hash('another client ' + index), verifiedIssuerSha256: hash('another issuer ' + index) } }));
+ingest('tls', otherPeers, lookupAt - 1);
+assert.ok(!dependencies.view(target, workflow.id, start + lookupAt).nodes.some(node => node.ref === certificateSha256),
+  'The workflow graph peer sample can omit an older still-current match');
+
+const search = (fingerprint, offset = lookupAt) => dependencies.report(target, undefined, {
+  scope: 'target', direction: 'consumers', action: 'revoke', certificateSha256: fingerprint,
+}, start + offset);
+const replaySearch = (report, offset = lookupAt) => verifyTrustExport(report.evidence, 'trust-target-graph-impact', scope, new Map(), start + offset);
+const leafLookup = search(certificateSha256);
+const issuerLookup = search(verifiedIssuerSha256);
+const unknownDigest = hash('unseen certificate fingerprint');
+const unknownLookup = search(unknownDigest);
+for (const report of [leafLookup, issuerLookup]) {
+  const verified = replaySearch(report);
+  assert.deepEqual([verified.matched, verified.affectedWorkflows, verified.truncated], [1, 1, false]);
+  assert.equal(verified.workflowDependencies[0].owner.id, group.id);
+  const [unknown] = verified.coverageWorkflows;
+  assert.equal(unknown.workflow, 'returns');
+  assert.deepEqual(unknown.gaps.map(gap => [gap.path, gap.vantage, gap.source, gap.owner.id, gap.certificateRole]),
+    [[returnsPath.id, returnsRule.vantage, returnsRule.source, returnsGroup.id, 'mtls-peer']]);
+  assert.deepEqual(report.coverageWorkflows.map(({ nodes, ...workflow }) => workflow), verified.coverageWorkflows);
+}
+const verifiedUnknown = replaySearch(unknownLookup);
+assert.equal(verifiedUnknown.matched, 0);
+assert.deepEqual(verifiedUnknown.coverageWorkflows.map(row => [row.workflow, row.gaps[0].source]),
+  [['checkout', 'tls-east'], ['returns', 'tls-returns']]);
+const expiredLookup = search(certificateSha256, 60_032);
+assert.equal(replaySearch(expiredLookup, 60_032).matched, 0);
+assert.ok(expiredLookup.coverageWorkflows.some(row => row.workflow === 'checkout' &&
+  row.gaps.some(gap => gap.certificateRole === 'mtls-peer')));
+
+const changedLookup = openSignedEnvelope(leafLookup.evidence, 'trust-target-graph-impact', [coordinator.publicKey]).payload;
+const changedRecord = changedLookup.records[0];
+const changedPeer = changedRecord.graph.edges.flatMap(edge => edge.sources).find(source => source.kind === 'mtls');
+changedPeer.receivedAt = at(lookupAt + 1);
+const { revision: oldRevision, at: queryAt, name: graphName, configuration: graphConfiguration, evidenceSources: graphSources,
+  documents: graphDocuments, ...queryProjection } = changedRecord.graph;
+changedRecord.input.revision = changedRecord.graph.revision = hash(queryProjection);
+changedRecord.result = traverseGraph(changedRecord.graph, changedRecord.input);
+assert.throws(() => replaySearch({ evidence: seal(changedLookup, coordinator.privateKey) }), /mTLS receipt is outside the certificate query cutoff/);
+
+if (process.env.TRUSTSPAN_MTLS_QUERY_EVIDENCE) {
+  const sourceRevision = process.env.GITHUB_SHA;
+  assert.match(sourceRevision, /^[a-f0-9]{40}$/);
+  writeFileSync(process.env.TRUSTSPAN_MTLS_QUERY_EVIDENCE, JSON.stringify({
+    evidenceClass: 'fixture', sourceRevision, verification, leaf: leafLookup.evidence, issuer: issuerLookup.evidence,
+    unresolved: unknownLookup.evidence, expired: expiredLookup.evidence,
+  }, null, 2) + '\n');
+}
 
 if (process.env.TRUSTSPAN_COMPROMISE_EVIDENCE) {
   const sourceRevision = process.env.GITHUB_SHA;
