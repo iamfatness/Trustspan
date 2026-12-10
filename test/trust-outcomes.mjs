@@ -144,7 +144,8 @@ assert.equal(metrics.recoveryMs, 16);
 assert.equal(metrics.recoveryCoverage.coveredPairs, 1);
 assert.equal(metrics.openingCoverage.pairs[0].receipts[1].coverageDeadline, time(60009));
 assert.deepEqual(metrics.openingCoverageDeadlines, [{ path: path.id, observer: null, deadline: time(60009),
-  sources: [{ kind: 'application-outcome' }] }]);
+  sources: [{ kind: 'application-outcome', basis: 'signed-prior-operation', at: time(9), receivedAt: time(9),
+    evidenceSha256: hash(coverageBasis.outcome), probeEvidenceSha256: hash(coverageBasis.probe) }] }]);
 const { payload: gapIncident } = openSignedEnvelope(recovered, 'trust-incident', [coordinator.publicKey]);
 const verifyAlteredGap = change => {
   const changed = structuredClone(gapIncident);
@@ -161,6 +162,10 @@ assert.throws(() => verifyAlteredGap(packet => {
 }), /Probe freshness deadline differs from the workflow policy/);
 assert.throws(() => verifyAlteredGap(packet => { delete packet.checks[0].applicationCoverageBasis; }),
   /Incident coverage basis requires its enrolled receipt proofs/);
+assert.throws(() => verifyAlteredGap(packet => {
+  packet.checks[0].paths[0].outcome.expiresAt = time(60008);
+  for (const event of packet.events) event.affected[0].since = time(60008);
+}), /A missing outcome cannot have a receipt expiry/);
 const archivedGap = verifyAlteredGap(packet => {
   for (const checkpoint of packet.checks) {
     delete checkpoint.incidentCoverageBasis;
@@ -179,5 +184,16 @@ const partial = verifyIncidentMetrics(seal(missingOpening, coordinator.privateKe
 assert.equal(partial.openingCutoffVerified, false);
 assert.equal(partial.recoveryMs, null);
 assert.equal(partial.verifiedRecoveryAt, time(60025));
+
+const newPolicy = hash('new policy');
+trust.monitor(target, workflow.id, 'tester', { version: workflow.version, policy: newPolicy }, now + 60026);
+trust.tick(target, now + 120026);
+const emptyIncident = trust.view(target, now + 120026).workflows[0].incident;
+const emptyReport = trust.exportIncident(target, workflow.id, emptyIncident.id, now + 120026);
+assert.deepEqual(verifyIncidentMetrics(emptyReport, scope, now + 120026).openingCoverageDeadlines, [{
+  path: path.id, observer: null, deadline: time(120026),
+  sources: [{ kind: 'probe', basis: 'monitoring-start', at: time(60026) },
+    { kind: 'application-outcome', basis: 'monitoring-start', at: time(60026) }],
+}]);
 db.close();
 console.log('Verified correlated outcomes, delivery order, source deduplication, lane isolation, rollout gates, and stale application coverage.');
