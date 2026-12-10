@@ -58,11 +58,14 @@ jobs:
           node test/control/staging-monitoring-restore.mjs verify-footprint "$TRUSTSPAN_PVC_RESTORE_EVIDENCE" "$GITHUB_SHA" --require-captures
           node test/control/staging-transition-outcome.mjs verify "$TRUSTSPAN_TRANSITION_EVIDENCE" "$GITHUB_SHA" --require-latest-selection
           node test/control/staging-federation-refresh.mjs verify "$TRUSTSPAN_FEDERATION_EVIDENCE" "$GITHUB_SHA" --require-federation-lookup
-          node test/control/staging-manual-pin.mjs verify "$TRUSTSPAN_MANUAL_PIN_EVIDENCE" "$GITHUB_SHA" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use
+          node test/control/staging-manual-pin.mjs verify "$TRUSTSPAN_MANUAL_PIN_EVIDENCE" "$GITHUB_SHA" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-target-lookups
+          node test/control/staging-manual-pin.mjs verify "${TRUSTSPAN_MANUAL_PIN_EVIDENCE%.json}-public-key.json" "$GITHUB_SHA" --public-key-pin --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-key-impact --require-key-inventory --require-cbom-import --require-target-lookups
       - uses: actions/upload-artifact@v4
         with:
           name: trustspan-staging-manual-pin
-          path: ${{ runner.temp }}/staging-manual-pin.json
+          path: |
+            ${{ runner.temp }}/staging-manual-pin.json
+            ${{ runner.temp }}/staging-manual-pin-public-key.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
