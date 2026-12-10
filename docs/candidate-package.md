@@ -377,8 +377,10 @@ node test/control/negotiated-transition.mjs --verify site/evidence/tls-transitio
 
 The `trustspan-staging-transition-outcome` artifact repeats those checks through a separate Helm-installed coordinator in Trustspan-owned staging. The checkout listener negotiates real hybrid TLS for synthetic orders, and its application signer acknowledges only orders received by the listener. The installed drill also negotiates X25519, ML-KEM-768, and hybrid TLS on the same checkout listener. With 75% aggregate adoption against a signed 60% target, a cohort returns to X25519 and holds readiness even though its application outcome passes. The restored hybrid selection stays held until the application signs the same order. The earlier cutoff still shows the regression. The verifier checks the scoped reviewer session, transition reports, and workflow exports against the installed source revision. Before the first probe, a signed hybrid lookup returns zero matches and identifies both unobserved cohorts and their support group. Later lookups bind the negotiated group to the exact signed probe and receipt at each workflow checkpoint. The regression leaves the storefront in the hybrid result and moves settlement to the X25519 result while the application still passes.
 
+The exact monitoring-policy search replays the same checkout. Before monitoring starts, the confirmed workflow has Unknown policy coverage. After activation, the report names both observers awaiting probes. The pending report verifies hybrid TLS and reports the missing settlement acknowledgment. The recovery report verifies acknowledgment of the same order. After the operator changes policy, the previous digest returns zero matches and the successor starts with both observers awaiting evidence.
+
 ```sh
-node test/control/staging-transition-outcome.mjs verify staging-transition-outcome.json "$(cat SOURCE_COMMIT)" --require-latest-selection --require-algorithm-lookup
+node test/control/staging-transition-outcome.mjs verify staging-transition-outcome.json "$(cat SOURCE_COMMIT)" --require-latest-selection --require-algorithm-lookup --require-policy-lookup
 ```
 
 Use `--require-cohort-readiness` alone for archived packets with the stale cohort checkpoint.

@@ -47,16 +47,16 @@ export async function captureBusinessTransition(context) {
     await outcome(await observe('settlement', 'failed-order'), 'failed');
     const failedReport = await io.transition({ ...input, to: null });
     const failedHealth = await io.health();
-    await io.captureAlgorithmLookup?.('failed');
+    await io.captureImpactLookups?.('failed');
     const pending = await observe('settlement', 'pending-order');
     assert.ok(Date.now() < cutoff, 'Collect the settlement probes before the approved cutoff');
     await delay(cutoff - Date.now() + 20);
     const report = await io.transition({ ...input, to });
     const pendingHealth = await io.health();
-    await io.captureAlgorithmLookup?.('pending');
+    await io.captureImpactLookups?.('pending');
     await outcome(pending, 'passed');
     const recoveredHealth = await io.health();
-    await io.captureAlgorithmLookup?.('recovered');
+    await io.captureImpactLookups?.('recovered');
     await outcome(await observe('settlement', 'later-order'), 'passed');
     const laterHealth = await io.health();
     return { approval, report, pendingHealth, recoveredHealth, laterHealth, failedReport, failedHealth };
@@ -134,7 +134,7 @@ export async function captureLatestTransition(context) {
     const initial = await checkpoint(0);
     await outcome(await negotiate('settlement', 'X25519', 'settlement-regressed'), 'passed');
     const regressed = await checkpoint(1);
-    await io.captureAlgorithmLookup?.('regressed');
+    await io.captureImpactLookups?.('regressed');
     const order = await negotiate('settlement', hybridGroup, 'settlement-restored');
     const pending = await checkpoint(2);
     await outcome(order, 'passed');

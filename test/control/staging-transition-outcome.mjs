@@ -15,18 +15,21 @@ import { businessOutcomeRule, captureBusinessTransition, captureLatestTransition
 const [mode, input, revision, ...extra] = process.argv.slice(2);
 const requireLatest = extra.includes('--require-latest-selection');
 const requireAlgorithmLookup = extra.includes('--require-algorithm-lookup');
+const requirePolicyLookup = extra.includes('--require-policy-lookup');
 assert.ok(input && (mode === 'capture' && !extra.length || mode === 'verify' &&
-  extra.every(flag => ['--require-latest-selection', '--require-algorithm-lookup'].includes(flag))));
+  extra.every(flag => ['--require-latest-selection', '--require-algorithm-lookup', '--require-policy-lookup'].includes(flag))));
 assert.match(revision, gitCommit);
 const readJSON = file => JSON.parse(readFileSync(file, 'utf8'));
 
 function verify(packet) {
   const hasLatest = Object.hasOwn(packet, 'latestSelection');
   const hasAlgorithms = Object.hasOwn(packet, 'algorithmLookups');
+  const hasPolicies = Object.hasOwn(packet, 'policyLookups');
   requireShape(packet, ['verification', 'transition', 'session', ...(hasLatest ? ['latestSelection'] : []),
-    ...(hasAlgorithms ? ['algorithmLookups'] : [])]);
+    ...(hasAlgorithms ? ['algorithmLookups'] : []), ...(hasPolicies ? ['policyLookups'] : [])]);
   assert.ok(!requireLatest || hasLatest, 'Supply the staged latest selection rehearsal');
   assert.ok(!requireAlgorithmLookup || hasAlgorithms, 'Supply the staged algorithm lookup reports');
+  assert.ok(!requirePolicyLookup || hasPolicies, 'Supply the staged monitoring policy lookup reports');
   const scope = verificationScope(packet.verification);
   assert.equal(scope.selected.environment, 'staging');
   const session = verifyTrustExport(packet.session, accessSessionKind, scope);
@@ -36,8 +39,9 @@ function verify(packet) {
   const result = verifyBusinessTransition(packet.transition, scope, options);
   const latestSelection = hasLatest && verifyLatestTransition(packet.latestSelection, scope, options);
   const algorithmLookup = hasAlgorithms && verifyAlgorithmLookups(packet, scope, session);
+  const policyLookup = hasPolicies && verifyPolicyLookups(packet, scope, session);
   return { ...options, target: scope.selected.targetId, ...result, ...(latestSelection && { latestSelection }),
-    ...(algorithmLookup && { algorithmLookup }) };
+    ...(algorithmLookup && { algorithmLookup }), ...(policyLookup && { policyLookup }) };
 }
 
 function verifyAlgorithmLookups({ algorithmLookups, transition, latestSelection }, scope, session) {
@@ -107,6 +111,84 @@ function verifyAlgorithmLookups({ algorithmLookups, transition, latestSelection 
   return { hybridAndLegacyVerified: true, unobservedCohortsVerified: true, businessHoldAndRecoveryVerified: true };
 }
 
+function policyImpact(policySha256) {
+  return { policySha256, direction: 'consumers', scope: 'target', action: 'change-policy' };
+}
+
+function verifyPolicyLookups({ policyLookups, algorithmLookups, transition, latestSelection }, scope, session) {
+  requireShape(policyLookups, ['inactive', 'unobserved', 'pending', 'recovered', 'replaced', 'successor', 'successorHealth']);
+  const health = document => openSignedEnvelope(document, 'workflow-health', [scope.coordinator]).payload;
+  verifyTrustExport(policyLookups.successorHealth, 'workflow-health', scope);
+  const initial = health(algorithmLookups.initialHealth);
+  const pending = health(transition.pendingHealth);
+  const recovered = health(transition.recoveredHealth);
+  const restored = health(latestSelection.restoredHealth);
+  const successor = health(policyLookups.successorHealth);
+  assert.notEqual(successor.policy, initial.policy);
+  assert.ok(successor.since >= restored.at && successor.since > initial.since);
+  const owner = 'checkout-support';
+  const noProbe = 'No current signed policy evaluation';
+  const pendingOutcome = 'Workflow outcome lacks complete current evidence under this policy';
+  const checks = snapshot => snapshot.paths.flatMap(item => pathChecks(item));
+  const pendingOrder = checks(pending).find(check => check.vantage === 'settlement');
+  const recoveredOrder = checks(recovered).find(check => check.vantage === 'settlement');
+  assert.match(pendingOrder.operationSha256, sha256);
+  assert.equal(pendingOrder.operationSha256, recoveredOrder.operationSha256);
+  assert.equal(pendingOrder.transport.keyExchange.toLowerCase(), hybridGroup.toLowerCase());
+  assert.ok(pendingOrder.probeReceivedAt && !pendingOrder.outcome.evidence);
+  assert.equal(recoveredOrder.outcome.status, 'passed');
+  assert.ok(recoveredOrder.outcome.receivedAt >= pending.at);
+
+  for (const [name, policy, checkpoint, from, until, counts, reason, observers] of [
+    ['inactive', initial.policy, null, session.at, initial.since, null, 'No active monitoring policy is recorded', [null]],
+    ['unobserved', initial.policy, initial, initial.at, health(transition.failedHealth).at, [0, 0], noProbe, ['settlement', 'storefront']],
+    ['pending', initial.policy, pending, pending.at, recoveredOrder.outcome.receivedAt, [2, 1], pendingOutcome, ['settlement']],
+    ['recovered', initial.policy, recovered, recovered.at, health(transition.laterHealth).at, [2, 2], null, []],
+    ['replaced', initial.policy, successor, successor.at, null, null, null, []],
+    ['successor', successor.policy, successor, successor.at, null, [0, 0], noProbe, ['settlement', 'storefront']],
+  ]) {
+    const envelope = policyLookups[name];
+    const result = verifyTrustExport(envelope, 'trust-target-graph-impact', scope);
+    const { payload } = openSignedEnvelope(envelope, 'trust-target-graph-impact', [scope.coordinator]);
+    assert.deepEqual(payload.input, policyImpact(policy));
+    assert.equal(result.subject.ref, policy);
+    assert.equal(result.coverageProtocol, 'monitoring-policy');
+    assert.deepEqual([result.scanned, result.matched, result.truncated], [1, counts ? 1 : 0, false]);
+    assert.deepEqual(result.coordinatorBuild, session.coordinatorBuild);
+    assert.ok(result.at >= from && (!until || result.at <= until), 'Policy lookup is outside its installed checkpoint');
+    const [{ graph }] = [...payload.records, ...payload.coverageRecords];
+    assert.equal(graph.workflow, initial.workflow);
+    assert.equal(graph.version, initial.version);
+    assert.equal(graph.owner.id, owner);
+    assert.equal(graph.policy, checkpoint?.policy ?? null);
+    assert.equal(graph.monitoringSince, checkpoint?.since ?? null);
+    assert.deepEqual(result.workflowDependencies.map(item => [item.workflow, item.owner.id, item.confidence]),
+      counts ? [[graph.workflow, owner, 'potential']] : []);
+    const path = initial.paths[0].path.id;
+    assert.deepEqual(result.coverageWorkflows.flatMap(item => item.gaps.map(gap =>
+      [item.workflow, gap.path, gap.vantage, gap.owner.id, gap.reason])).sort(),
+      observers.map(observer => [graph.workflow, observer ? path : null, observer, owner, reason]).sort());
+    if (!counts) {
+      assert.equal(result.policyEvaluations, undefined);
+      assert.equal(graph.policyLookup.evidenceSha256, null);
+      continue;
+    }
+    const [evaluation] = result.policyEvaluations;
+    assert.deepEqual([evaluation.requiredPairs, evaluation.evaluatedPairs, evaluation.coveredPairs], [2, ...counts]);
+    assert.equal(evaluation.status, name === 'recovered' ? 'healthy' : 'unverified');
+    const signedHealth = health(graph.documents[evaluation.evidenceSha256]);
+    assert.equal(signedHealth.at, result.at);
+    assert.deepEqual(signedHealth.coordinatorBuild, session.coordinatorBuild);
+    const witness = snapshot => checks(snapshot).map(check => ({
+      observer: check.vantage, operation: check.operationSha256, probe: check.evidence, probeReceivedAt: check.probeReceivedAt,
+      outcome: check.outcome?.evidence, outcomeReceivedAt: check.outcome?.receivedAt,
+    }));
+    assert.deepEqual(witness(signedHealth), witness(checkpoint), 'Policy lookup uses different probe or outcome receipts');
+  }
+  return { inactivePolicyUnknown: true, awaitingProbeVerified: true, pendingOrderVerified: true,
+    sameOrderRecoveryVerified: true, replacedPolicyExcluded: true };
+}
+
 async function capture(state) {
   const read = name => readFileSync(join(state, name), 'utf8');
   const { verification } = readJSON(join(state, 'config.json')).targets[0];
@@ -147,6 +229,9 @@ async function capture(state) {
         endpoint: authority })) },
       outcomes: { [path]: { ...businessOutcomeRule, signer: evidenceKeyId(application) } } });
     const policy = hash('Installed checkout hybrid policy');
+    const lookupPolicy = async fingerprint => (await request('reviewer', '/trust-settings/' + target + '/graph-impact',
+      policyImpact(fingerprint))).evidence;
+    const policyLookups = { inactive: await lookupPolicy(policy) };
     const { monitoringSince } = await request('operator', workflow + '/monitor', { version: enrollment.version, policy });
     const binding = { targetSha256: scope.selected.targetSha256, workflow: workflowId, path,
       version: enrollment.version, policy, lane: 'live' };
@@ -162,18 +247,25 @@ async function capture(state) {
       },
       transition: async criteria => (await request('reviewer', '/trust-settings/' + target + '/transitions', criteria)).evidence,
       health: () => request('reviewer', workflow + '/health-export'),
-      captureAlgorithmLookup: async name => {
+      captureImpactLookups: async name => {
         algorithmLookups[name] = await lookup(hybridGroup);
         if (name === 'regressed') algorithmLookups.legacy = await lookup('X25519');
+        if (['pending', 'recovered'].includes(name)) policyLookups[name] = await lookupPolicy(policy);
       },
     };
     algorithmLookups.initialHealth = await io.health();
     algorithmLookups.unobserved = await lookup(hybridGroup);
+    policyLookups.unobserved = await lookupPolicy(policy);
     const context = { scope, binding, monitoringSince, approver: read('transition-approver.key'), application, observerFiles,
       endpoint: endpoint.href, bindEndpoint: true, caFile: join(state, 'ca.pem'), io, evidenceClass: 'owned-staging', windowMs: 10_000 };
     const transition = await captureBusinessTransition(context);
     const latestSelection = await captureLatestTransition(context);
-    const packet = { verification, transition, latestSelection, session, algorithmLookups };
+    const successor = hash('Successor installed checkout monitoring policy');
+    await request('operator', workflow + '/monitor', { version: enrollment.version, policy: successor });
+    policyLookups.successorHealth = await io.health();
+    policyLookups.replaced = await lookupPolicy(policy);
+    policyLookups.successor = await lookupPolicy(successor);
+    const packet = { verification, transition, latestSelection, session, algorithmLookups, policyLookups };
     verify(packet);
     return packet;
   } finally {
