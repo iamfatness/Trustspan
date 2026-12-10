@@ -502,7 +502,7 @@ jobs:
               node test/control/verify-cohort-reload.mjs /proof/installed-unknown-predecessor-reload.json "$1" --require-reload-receipts --require-first-use-order
               node test/control/negotiated-transition.mjs --verify /proof/negotiated-transition.json "$1" --require-cohort-readiness --require-approved-criteria --require-business-outcome --require-probe-receipt-cutoff
               node test/control/staging-transition-outcome.mjs verify /proof/staging-transition-outcome.json "$1" --require-latest-selection --require-algorithm-lookup
-              node test/control/staging-ssh-algorithm.mjs verify /proof/staging-ssh-algorithm.json "$1"
+              node test/control/staging-ssh-algorithm.mjs verify /proof/staging-ssh-algorithm.json "$1" --require-authentication-readiness
               node test/control/staging-impact-scope.mjs verify /proof/staging-impact-scope.json "$1"
               node test/control/staging-federation-refresh.mjs verify /proof/staging-federation-refresh.json "$1" --require-gateway-telemetry --require-federation-lookup --require-token-algorithm-lookup
               node test/control/staging-delegated-identity.mjs verify /proof/staging-delegated-identity.json "$1"

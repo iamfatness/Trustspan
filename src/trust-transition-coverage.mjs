@@ -18,13 +18,18 @@ const observerPair = (path, observer) => JSON.stringify([path, observer]);
 
 function validateReadinessCriteria(criteria, purpose, selections) {
   const version = criteria?.schemaVersion;
-  assert.ok([1, 2, 3].includes(version), 'Unsupported transition criteria version');
+  assert.ok([1, 2, 3, 4].includes(version), 'Unsupported transition criteria version');
   requireShape(criteria, ['schemaVersion', 'purpose', 'acceptedSelections', 'minimumAdoptionPercent', 'minimumAttemptsPerCohort',
-    ...(version >= 2 ? ['requireApplicationOutcome'] : []), ...(version === 3 ? ['requireLatestAcceptedSelection'] : [])]);
+    ...([2, 3].includes(version) ? ['requireApplicationOutcome'] : []), ...(version >= 3 ? ['requireLatestAcceptedSelection'] : []),
+    ...(version === 4 ? ['requireSshAuthentication'] : [])]);
   if (version === 2) assert.equal(criteria.requireApplicationOutcome, true, 'Version 2 criteria require signed application outcomes');
+  if (version >= 3) assert.equal(criteria.requireLatestAcceptedSelection, true, 'Criteria require the latest accepted selection');
   if (version === 3) {
-    assert.equal(criteria.requireLatestAcceptedSelection, true, 'Version 3 criteria require the latest accepted selection');
     assert.equal(typeof criteria.requireApplicationOutcome, 'boolean', 'Specify whether the latest selection requires a signed application outcome');
+  }
+  if (version === 4) {
+    assert.equal(purpose, sshKeyExchangePurpose, 'Version 4 criteria apply to SSH key establishment');
+    assert.equal(criteria.requireSshAuthentication, true, 'Version 4 criteria require verified SSH user authentication');
   }
   assert.equal(criteria.purpose, purpose, 'Transition criteria specify another cryptographic purpose');
   const successors = [...selections.successor, ...selections.hybrid];
@@ -49,17 +54,24 @@ function assessApplicationOutcome(cohort, acceptedSamples, check, health, scope,
   return payload.result;
 }
 
-function reviewLatestSelection(cohort, acceptedSamples, check, assessedAt, receiptCutoff) {
+function latestCheckpointSamples(cohort, check, assessedAt, receiptCutoff) {
   const latest = cohort.samples.filter(sample => sample.at === cohort.latest);
-  if (!check?.evidence || !latest.length) return false;
-  const acceptedAtLatest = new Set(acceptedSamples.filter(sample => sample.at === cohort.latest)
-    .map(sample => sample.observationSha256));
+  if (!check?.evidence || !latest.length) return [];
   const arrivedLater = check.probeReceivedAt > assessedAt;
   // When later health shows a probe outside the cutoff, use the latest attempt in the signed window.
-  if (check.observedAt > assessedAt || (receiptCutoff && arrivedLater)) {
-    return latest.every(sample => acceptedAtLatest.has(sample.observationSha256));
-  }
-  return !arrivedLater && acceptedAtLatest.has(hash(check.evidence));
+  if (check.observedAt > assessedAt || (receiptCutoff && arrivedLater)) return latest;
+  const reference = hash(check.evidence);
+  return arrivedLater ? [] : latest.filter(sample => sample.observationSha256 === reference);
+}
+
+function reviewSshAuthentication(latest, report, scope, freshnessCutoff) {
+  const fresh = latest.filter(sample => Date.parse(sample.at) > freshnessCutoff);
+  const verdicts = fresh.map(({ observationSha256 }) => {
+    const { payload } = openSignedEnvelope(report.probeReceipts[observationSha256], 'workflow-check', scope.trust.evidenceKeys);
+    return payload.ssh.userTrust;
+  });
+  if (verdicts.includes('rejected')) return 'rejected';
+  return verdicts.length && verdicts.every(verdict => verdict === 'accepted') ? 'accepted' : 'unverified';
 }
 
 function reviewReadiness(report, health, checks, criteria, assessedAt, scope) {
@@ -89,14 +101,18 @@ function reviewReadiness(report, health, checks, criteria, assessedAt, scope) {
     if (attempts < criteria.minimumAttemptsPerCohort) reasons.push('insufficient-attempts');
     if (attempts && !measures.meetsTarget) reasons.push('below-adoption-target');
     const check = checks.get(observerPair(cohort.path, cohort.vantage));
-    const latestAccepted = criteria.requireLatestAcceptedSelection ?
-      reviewLatestSelection(cohort, acceptedSamples, check, assessedAt, report.probeReceiptCutoff) : undefined;
+    const latest = criteria.requireLatestAcceptedSelection ? latestCheckpointSamples(cohort, check, assessedAt, report.probeReceiptCutoff) : [];
+    const latestAccepted = criteria.requireLatestAcceptedSelection ? latest.length > 0 &&
+      latest.every(sample => acceptedSamples.includes(sample)) : undefined;
     if (latestAccepted === false && attempts) reasons.push('latest-observation-not-accepted');
+    const sshAuthentication = criteria.requireSshAuthentication && reviewSshAuthentication(latest, report, scope, freshnessCutoff);
+    if (sshAuthentication && sshAuthentication !== 'accepted') reasons.push('ssh-authentication-' + sshAuthentication);
     const applicationOutcome = criteria.requireApplicationOutcome &&
       assessApplicationOutcome(cohort, acceptedSamples, check, health, scope, report.lowerBound, assessedAt);
     if (applicationOutcome && applicationOutcome !== 'passed') reasons.push('application-outcome-' + applicationOutcome);
     return { path: cohort.path, observer: cohort.vantage, ...measures, currentAccepted,
-      ...(latestAccepted !== undefined && { latestAccepted }), ...(applicationOutcome && { applicationOutcome }), reasons };
+      ...(latestAccepted !== undefined && { latestAccepted }), ...(sshAuthentication && { sshAuthentication }),
+      ...(applicationOutcome && { applicationOutcome }), reasons };
   });
   const reasons = report.from === report.lowerBound ? [] : ['window-predates-monitoring'];
   const aggregate = adoption(cohorts.reduce((sum, item) => sum + item.successfulAcceptedAttempts, 0), report.totals.attempts);

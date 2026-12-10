@@ -431,11 +431,17 @@ The `staging-federation-refresh.json` packet comes from an **owned staging** Hel
 node test/control/staging-federation-refresh.mjs verify /path/to/staging-federation-refresh.json "$(cat /path/to/SOURCE_COMMIT)" --require-gateway-telemetry --require-token-algorithm-lookup
 ```
 
+### Verify SSH transitions and certificate authentication
+
 The `staging-ssh-algorithm.json` packet covers a Helm-installed coordinator in **owned staging**. An enrolled probe uses a disposable OpenSSH listener. Before the first check, target-wide algorithm lookup returns zero matches and identifies the unobserved automation path and its support group. After the probe verifies the host and negotiates Curve25519, the algorithm appears in lookup even though the server rejects the user certificate. The replacement listener negotiates ML-KEM-768 with X25519 and accepts the certificate. The incident stays open through the successful HTTPS order check until the checkout ledger signs the acknowledgment for that exact order. Offline replay binds each algorithm lookup to its checkpoint, signed probe receipt, and workflow. [Cohort transition acceptance criteria](must-have-features.md)
 
 ```bash
-node test/control/staging-ssh-algorithm.mjs verify /path/to/staging-ssh-algorithm.json "$(cat /path/to/SOURCE_COMMIT)"
+node test/control/staging-ssh-algorithm.mjs verify /path/to/staging-ssh-algorithm.json "$(cat /path/to/SOURCE_COMMIT)" --require-authentication-readiness
 ```
+
+The same packet compares two signed SSH readiness windows. The first reaches 100% hybrid exchange adoption, then holds because the latest probe's user certificate is rejected. A second window passes after the observer authenticates with the hybrid exchange. A historical review using the later workflow health still reproduces the first hold. [SSH transition criteria](trust-operations.md#measure-cryptographic-transitions)
+
+### Verify target-scoped impact lookup
 
 The `staging-impact-scope.json` packet covers a **Trustspan-owned staging** Helm install with two populated targets. Both use the same checkout workflow ID and path ID, and each HTTPS listener presents a different certificate and key. Each scoped reviewer can find their own certificate and key. A fingerprint from the other target and a fingerprint absent from both targets each return zero matches in the reviewer's scope. Requests to the other target and an unknown target return the same denial. Signed sessions, workflow health, and impact reports verify against their enrolled target. An enrolled observer signs the recorded HTTP denials for independent replay. [TO-10 and TO-13](trust-observability-spec.md#functional-requirements)
 

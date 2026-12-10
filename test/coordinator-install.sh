@@ -92,6 +92,7 @@ write('receiver-signing.key', receiver.privateKey);
 write('receiver-verification.pem', receiver.publicKey);
 write('graph-adapter-signing.key', adapter.privateKey);
 if (sshLedgerObserver) write('ssh-ledger-observer.key', sshLedgerObserver.privateKey);
+if (sshLedgerObserver) write('ssh-transition-approver.key', signer.privateKey);
 if (adapterReviewer) write('graph-adapter-reviewer.key', adapterReviewer.privateKey);
 if (webhookVerifier) {
   write('webhook-verifier.key', webhookVerifier.privateKey);
