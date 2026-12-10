@@ -119,6 +119,7 @@ write('trust-integrations.json', JSON.stringify({ schemaVersion: 1, targets: {
       { id: 'stage-support', type: 'webhook', group: routing.primaryGroup, url: issuer + '/incident-notifications', receiptSigner },
       { id: 'stage-backup', type: 'webhook', backup: true, url: issuer + '/incident-backup', receiptSigner },
       { id: 'stage-on-call', type: 'webhook', group: routing.successorGroup, url: issuer + '/incident-on-call', receiptSigner },
+      ...(webhookVerifier ? [{ id: 'stage-webhook-owner', type: 'webhook', group: 'checkout-support', url: issuer + '/webhook-advisory' }] : []),
     ] },
   },
 } }));
@@ -226,9 +227,12 @@ YAML
 
 base_chart=(--set "image=$image" --set configSecret=coordinator-config --set tlsSecret=coordinator-tls --set issuerCAConfigMap=issuer-ca)
 chart=("${base_chart[@]}")
-if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
+integration_chart=(--set trustIntegrations.enabled=true --set trustIntegrations.credentialsSecret=coordinator-integrations)
+if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}${TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE:-}" ]]; then
   "${kube[@]}" create secret generic coordinator-integrations --from-literal=FIXTURE_DISCOVERY_TOKEN=fixture-only
-  chart+=(--set trustIntegrations.enabled=true --set trustIntegrations.credentialsSecret=coordinator-integrations)
+fi
+if [[ -n "${TRUSTSPAN_ROUTING_EVIDENCE:-}" ]]; then
+  chart+=("${integration_chart[@]}")
 fi
 helm lint "$chart_path" "${chart[@]}"
 wait_for_deployment() {
@@ -353,16 +357,37 @@ fi
 
 if [[ -n "${TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE:-}" ]]; then
   (
-    helm install coordinator-webhook "$chart_path" --kube-context "$context" --namespace "$ns" "${base_chart[@]}"
+    helm install coordinator-webhook "$chart_path" --kube-context "$context" --namespace "$ns" "${base_chart[@]}" "${integration_chart[@]}"
     wait_for_deployment coordinator-webhook
-    "${kube[@]}" exec -i deployment/coordinator-webhook -- env TRUSTSPAN_WEBHOOK_DRILL=1 node --input-type=module \
-      < test/control/seed-federation-workflow.mjs > "$state/webhook-workflow.json"
     "${kube[@]}" port-forward --address 127.0.0.1 deployment/coordinator-webhook 28796:8788 > "$state/webhook-forward.log" 2>&1 &
     webhook_forward=$!
     trap 'kill "$webhook_forward" 2>/dev/null || true; wait "$webhook_forward" 2>/dev/null || true' EXIT
     curl "${curl_options[@]}" --fail --retry 8 --retry-delay 1 --retry-connrefused https://localhost:28796/health | jq -e '.status == "ready"'
+    printf 'Authorization: Bearer %s\n' "$(cat "$state/fixture-reviewer.token")" > "$state/webhook-auth-header"
+    for attempt in {1..15}; do
+      curl "${curl_options[@]}" --fail -H "@$state/webhook-auth-header" https://localhost:28796/api/v1/trust-workflows/fixture > "$state/webhook-discovery.json"
+      if jq -e '.snapshotHash != null' "$state/webhook-discovery.json" > /dev/null; then break; fi
+      sleep 1
+    done
+    jq -e '.snapshotHash != null' "$state/webhook-discovery.json"
+    "${kube[@]}" exec -i deployment/coordinator-webhook -- env TRUSTSPAN_WEBHOOK_DRILL=1 node --input-type=module \
+      < test/control/seed-federation-workflow.mjs > "$state/webhook-workflow.json"
     NODE_EXTRA_CA_CERTS="$state/ca.pem" TRUSTSPAN_WEBHOOK_STAGING_STATE="$state" TRUSTSPAN_WEBHOOK_EVIDENCE="$TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE" \
       node test/trust-webhook-verifier.mjs
+    "${kube[@]}" logs deployment/issuer > "$state/webhook-receiver.log"
+    node --input-type=module - "$TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE" "$state" <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const [, , evidencePath, state] = process.argv;
+const packet = JSON.parse(readFileSync(evidencePath, 'utf8'));
+const { advisoryDispatch } = packet.checkpoints;
+advisoryDispatch.receiverPublicKey = readFileSync(join(state, 'receiver-verification.pem'), 'utf8');
+const receipts = readFileSync(join(state, 'webhook-receiver.log'), 'utf8').trim().split('\n').map(JSON.parse);
+advisoryDispatch.receiverReceipt = receipts.find(document =>
+  JSON.parse(Buffer.from(document.payload, 'base64url')).kind === 'staging-webhook-advisory-acceptance');
+if (!advisoryDispatch.receiverReceipt) throw new Error('Missing webhook advisory acceptance from the staging receiver');
+writeFileSync(evidencePath, JSON.stringify(packet) + '\n');
+JS
     chmod 644 "$TRUSTSPAN_WEBHOOK_STAGING_EVIDENCE"
   )
 fi

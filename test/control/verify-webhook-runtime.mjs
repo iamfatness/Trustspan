@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
+import { createPublicKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { openSignedEnvelope } from '../../src/operator-evidence.mjs';
+import { evidenceKeyId, openSignedEnvelope } from '../../src/operator-evidence.mjs';
 import { accessSessionKind } from '../../src/release-identity.mjs';
 import { verificationScope } from '../../src/release-journal.mjs';
 import { hash, requireShape, sha256 } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
+import { verifyRiskNotification } from '../../src/trust-risk-evidence.mjs';
 
 const [file, revision, ...flags] = process.argv.slice(2);
-assert.ok(file && revision && flags.every(flag => ['--require-owned-staging', '--require-webhook-signer-lookup'].includes(flag)),
-  'Usage: node test/control/verify-webhook-runtime.mjs evidence.json source-commit [--require-owned-staging] [--require-webhook-signer-lookup]');
+assert.ok(file && revision && flags.every(flag => ['--require-owned-staging', '--require-webhook-signer-lookup',
+  '--require-webhook-advisory'].includes(flag)),
+  'Usage: node test/control/verify-webhook-runtime.mjs evidence.json source-commit [--require-owned-staging] [--require-webhook-signer-lookup] [--require-webhook-advisory]');
 assert.match(revision, /^[a-f0-9]{40}$/);
 const { verification, evidence, checkpoints, session } = JSON.parse(readFileSync(file, 'utf8'));
 const scope = verificationScope(verification);
@@ -188,8 +191,58 @@ function verifySignerLookups(lookups) {
   return true;
 }
 
+function verifyAdvisoryDispatch(proof) {
+  assert.ok(ownedStaging, 'Webhook advisory receiver proof requires an owned-staging session');
+  requireShape(proof, ['document', 'receiverReceipt', 'receiverPublicKey']);
+  const delivered = verifyRiskNotification(proof.document, scope);
+  const payload = signed(proof.document, 'trust-risk-notification');
+  const group = 'checkout-support';
+  const route = 'stage-webhook-owner';
+  assert.deepEqual([delivered.advisory, delivered.workflow, delivered.workflowRevision, delivered.policy, delivered.status],
+    ['staging-webhook-ed25519', workflow, version, policy, 'delivered']);
+  assert.deepEqual(delivered.delivery.recipientGroupsConfirmed, [group]);
+  assert.equal(delivered.delivery.acceptedDestinations.length, 1);
+  assert.equal(delivered.delivery.dispatches.length, 1);
+  const [acceptance] = delivered.delivery.acceptedDestinations;
+  const [dispatch] = delivered.delivery.dispatches;
+  assert.equal(acceptance.route, route);
+  assert.equal(dispatch.matches.length, 1);
+  const [match] = dispatch.matches;
+  assert.deepEqual([match.path, match.purpose, match.algorithm, match.probeReceiptStatus, match.verifierReceiptStatus],
+    [path, 'webhook-signature', 'ED25519', 'verified', 'verified']);
+  assert.equal(match.evidenceSha256, link.probeReceiptSha256);
+  assert.equal(match.verifierReceiptSha256, link.verifierReceiptSha256);
+  const dispatchHealth = snapshot(payload.delivery.dispatchProofs[dispatch.evidenceSha256]);
+  const [operation] = dispatchHealth.paths;
+  assert.equal(operation.operationSha256, closed.operationSha256);
+  assert.equal(hash(operation.outcome.evidence), link.outcomeReceiptSha256);
+
+  const receiver = createPublicKey(proof.receiverPublicKey);
+  const receiverId = evidenceKeyId(receiver);
+  assert.ok(scope.trust.evidenceKeys.map(evidenceKeyId).includes(receiverId), 'The staging receiver key must be enrolled');
+  const operationSigners = [
+    openSignedEnvelope(operation.evidence, 'workflow-check', scope.trust.evidenceKeys).signer,
+    openSignedEnvelope(operation.decisions[0].evidence, 'workflow-verifier', scope.trust.evidenceKeys).signer,
+    openSignedEnvelope(operation.outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys).signer,
+  ];
+  assert.ok(![...operationSigners, ...[scope.coordinator, ...scope.trust.approvalKeys].map(evidenceKeyId)].includes(receiverId),
+    'The HTTPS receiver must sign independently of the workflow and coordinator');
+  const kind = 'staging-webhook-advisory-acceptance';
+  const { payload: receipt } = openSignedEnvelope(proof.receiverReceipt, kind, [receiver]);
+  assert.match(receipt.receiverPod, /^[a-f0-9-]{36}$/);
+  assert.equal(receipt.at, new Date(receipt.at).toISOString());
+  assert.ok(acceptance.attemptedAt <= receipt.at && receipt.at <= acceptance.acceptedAt);
+  assert.deepEqual(receipt, { schemaVersion: 1, kind, sourceRevision: revision, receiverPod: receipt.receiverPod,
+    target: scope.selected.targetId, workflow, notification: delivered.notification, advisorySha256: payload.record.revision,
+    workflowRevision: version, policy, route, group, endpointSha256: acceptance.endpointSha256,
+    deliveryId: acceptance.deliveryId, at: receipt.at });
+  return true;
+}
+
+if (flags.includes('--require-webhook-advisory')) assert.ok(fixture.advisoryDispatch, 'Missing signed webhook advisory dispatch and acceptance');
+const webhookAdvisoryDispatchVerified = fixture.advisoryDispatch && verifyAdvisoryDispatch(fixture.advisoryDispatch);
 if (flags.includes('--require-webhook-signer-lookup')) assert.ok(fixture.signerLookups, 'Missing signed webhook signer lookup reports');
 const webhookSignerLookupVerified = fixture.signerLookups && verifySignerLookups(fixture.signerLookups);
 console.log(JSON.stringify({ evidenceClass: ownedStaging ? 'owned-staging' : 'fixture', sourceRevision: revision, workflow, webhookRuntimeVerified: true,
   duplicateDenialVerified: true, expiredRetirementWasUnknown: true, retiredPublisherDenialVerified: true, pendingOutcomeVerified: true, recoveryVerified: true,
-  ...(webhookSignerLookupVerified && { webhookSignerLookupVerified }) }));
+  ...(webhookSignerLookupVerified && { webhookSignerLookupVerified }), ...(webhookAdvisoryDispatchVerified && { webhookAdvisoryDispatchVerified }) }));

@@ -521,7 +521,7 @@ jobs:
               node test/control/verify-federated-refresh.mjs /proof/installed-federated-verifier-refresh.json "$1" --require-cache-evidence --require-coordinator-cache --require-federated-credential-lookup --require-signature-impact --require-signature-cbom --require-signature-transition --require-target-signature-coverage --require-federated-issuer-impact --require-retired-credential-impact --require-federated-audience-impact --require-verifier-transition-outcomes --require-gateway-telemetry --require-federation-lookup --require-algorithm-lookup
               node test/control/verify-webhook-runtime.mjs /proof/webhook-runtime-recovery.json "$1" --require-webhook-signer-lookup
               node test/control/verify-webhook-runtime.mjs /proof/installed-webhook-runtime-recovery.json "$1" --require-webhook-signer-lookup
-              node test/control/verify-webhook-runtime.mjs /proof/staging-webhook-runtime-recovery.json "$1" --require-owned-staging --require-webhook-signer-lookup
+              node test/control/verify-webhook-runtime.mjs /proof/staging-webhook-runtime-recovery.json "$1" --require-owned-staging --require-webhook-signer-lookup --require-webhook-advisory
               node test/control/verify-graph-alternative.mjs /proof/graph-alternative.json "$1" --require-receipt-holds
               node test/control/verify-graph-alternative.mjs /proof/installed-graph-alternative.json "$1" --require-receipt-holds
               node test/control/https-trust-anchor.mjs --verify /proof/https-trust-anchor.json "$1" --require-rsa-inventory --require-server-key-inventory --require-cbom-import

@@ -424,10 +424,10 @@ The **fixture** packets `webhook-runtime-recovery.json` and `installed-webhook-r
 node test/control/verify-webhook-runtime.mjs /path/to/webhook-runtime-recovery.json "$(cat /path/to/SOURCE_COMMIT)" --require-webhook-signer-lookup
 ```
 
-The separate `staging-webhook-runtime-recovery.json` packet uses an **owned staging** Helm coordinator and scoped OIDC credentials. It includes the actual coordinator's signed health, runtime and recovery exports, and the reviewer's signed session. The webhook sender and order inbox are disposable test workloads. The exact signer lookups verify the owner, accepted use, a signed denial, an inconclusive retirement challenge, and a verified rejection. The active signer result shows the pending order before acknowledgment and the same order after recovery. A fresh observation of a different key resolves the observer for a zero-match query.
+The separate `staging-webhook-runtime-recovery.json` packet uses an **owned staging** Helm coordinator and scoped OIDC credentials. It includes the actual coordinator's signed health, runtime and recovery exports, and the reviewer's signed session. The webhook sender and order inbox are disposable test workloads. The exact signer lookups verify the owner, accepted use, a signed denial, an inconclusive retirement challenge, and a verified rejection. The active signer result shows the pending order before acknowledgment and the same order after recovery. A fresh observation of a different key resolves the observer for a zero-match query. The installed coordinator routes a signature advisory from the recovered order's accepted verifier decision to an HTTPS receiver for checkout support. Offline review ties the receiver's independently signed acceptance to the coordinator dispatch and the same signed business outcome.
 
 ```sh
-node test/control/verify-webhook-runtime.mjs /path/to/staging-webhook-runtime-recovery.json "$(cat /path/to/SOURCE_COMMIT)" --require-owned-staging --require-webhook-signer-lookup
+node test/control/verify-webhook-runtime.mjs /path/to/staging-webhook-runtime-recovery.json "$(cat /path/to/SOURCE_COMMIT)" --require-owned-staging --require-webhook-signer-lookup --require-webhook-advisory
 ```
 
 ### Verify the installed HTTPS issuer refresh
