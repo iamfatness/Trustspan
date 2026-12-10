@@ -60,7 +60,8 @@ function verifyRetirementTiming(wave, required) {
   assert.equal(wave.timeToRetirementObservationMs, Date.parse(wave.latestRequiredObservationAt) - Date.parse(wave.eligibleSince));
   if (required) assert.equal(wave.receiptTiming, 'known', 'Current rollout evidence must include all required receipt times');
   if (wave.receiptTiming === 'known') {
-    assert.equal(wave.evidenceAvailableAt, [wave.latestRequiredObservationAt, wave.latestRequiredReceiptAt].sort().at(-1));
+    assert.equal(wave.evidenceAvailableAt, [wave.latestRequiredObservationAt, wave.latestRequiredReceiptAt,
+      wave.transitionGate?.windowClosedAt].filter(Boolean).sort().at(-1));
     assert.ok(wave.evidenceAvailableAt <= wave.verifiedAt);
     assert.equal(wave.timeToRetirementEvidenceMs, Date.parse(wave.evidenceAvailableAt) - Date.parse(wave.eligibleSince));
     assert.equal(wave.timeFromMonitoringToRetirementEvidenceMs, Date.parse(wave.evidenceAvailableAt) - Date.parse(wave.monitoringSince));
@@ -398,8 +399,9 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     }
   }
   if (requireLatestTransitionRollout || requireRecordedDispatchHolds) assert.ok(report.latestTransitionRollout, 'Current package requires a signed latest transition rollout');
+  let transitionRetirementTimingVerified = false;
   if (report.latestTransitionRollout) {
-    const { evidenceClass, dispatchHold, completionHold, completed: final } = report.latestTransitionRollout;
+    const { evidenceClass, dispatchHold, completionHold, completionRegression, completed: final } = report.latestTransitionRollout;
     assert.equal(evidenceClass, 'fixture');
     const [dispatch, completion, verified] = [dispatchHold, completionHold, final].map(verifiedRollout);
     assert.equal(dispatch.rollout.id, verified.rollout.id);
@@ -409,6 +411,35 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     assert.match(completion.result.blockedReason, /signed transition approval is required/);
     assert.equal(verified.result.transitionGateVerified, true);
     assert.equal(verified.result.waveDispatchesVerified, manifest.targets.length);
+    if (verified.rollout.retiredIdentity !== null) {
+      assert.ok(completionRegression, 'Transition-gated retirement requires a retained regression checkpoint');
+      const awaiting = verifyRetirementMetrics(completionHold, first, scopes);
+      assert.equal(awaiting.waves[0].transitionGate.status, 'verified');
+      assert.equal(awaiting.waves[1].transitionGate.status, 'held');
+      assert.equal(awaiting.waves[1].verifiedAt, null);
+      const regression = verifyRetirementMetrics(completionRegression, first, scopes);
+      const west = regression.waves.at(-1);
+      assert.equal(regression.retirementVerified, false);
+      assert.equal(west.verifiedPairs, west.requiredPairs);
+      assert.equal(west.transitionGate.status, 'held');
+      assert.match(west.transitionGate.reason, /latest-observation-not-accepted/);
+      assert.deepEqual([west.verifiedAt, west.evidenceAvailableAt, west.timeToRetirementEvidenceMs], [null, null, null]);
+      const finalTiming = verifyRetirementMetrics(final, first, scopes);
+      assert.equal(finalTiming.retirementVerified, true);
+      for (const [index, wave] of finalTiming.waves.entries()) {
+        const { report, approval } = verified.rollout.waveLive[index].transition;
+        const { to } = signed(report, 'trust-transition', scopes.get(wave.target));
+        assert.equal(wave.transitionGate.status, 'verified');
+        assert.equal(wave.transitionGate.windowClosedAt, to);
+        assert.equal(wave.transitionGate.approvalReceivedAt, approval.receivedAt);
+        assert.ok(wave.latestRequiredReceiptAt >= wave.transitionGate.latestReceiptAt);
+        verifyRetirementTiming(wave, true);
+      }
+      const finalWave = finalTiming.waves.at(-1);
+      assert.ok(finalWave.latestRequiredReceiptAt < finalWave.transitionGate.windowClosedAt);
+      assert.equal(finalWave.evidenceAvailableAt, finalWave.transitionGate.windowClosedAt);
+      transitionRetirementTimingVerified = true;
+    }
     if (requireRecordedDispatchHolds) {
       assert.equal(dispatch.result.dispatchHoldHistory?.length, 1, 'Retain the failed transition dispatch check');
       assert.deepEqual(verified.result.dispatchHoldHistory, dispatch.result.dispatchHoldHistory);
@@ -561,6 +592,7 @@ export function verifyEmergencyRotation(report, expectedSource, { requireSignedC
     ...(report.caRetirementRollouts && { caRetirementControlsVerified: true }),
     ...(requireRolloutProbeReceipts && { rolloutProbeReceiptHoldsVerified: true }),
     ...(report.latestTransitionRollout && { latestTransitionRolloutVerified: true }),
+    ...(transitionRetirementTimingVerified && { transitionRetirementTimingVerified }),
     ...(requireRecordedDispatchHolds && { recordedDispatchHoldsVerified: true }) };
 }
 

@@ -6,6 +6,7 @@ import { replay, verificationScope } from './release-journal.mjs';
 import { hash } from './release-state.mjs';
 import { consumerOutcome, consumerStageIntervals } from './trust-consumers.mjs';
 import { compliantRotationLive } from './trust-emergency.mjs';
+import { rolloutTransitionBlocker } from './trust-transition-coverage.mjs';
 import { pathChecks } from './trust-vantages.mjs';
 import { verifyTrustExport } from './trust-verify.mjs';
 import { measureWavePaths, unresolvedWaveConsumers } from './trust-wave-hold.mjs';
@@ -35,6 +36,20 @@ export function measureWaveConsumers(proof, requireOutcomes, scope) {
   });
 }
 
+function measureWaveTransition(proof, scope, planner) {
+  if (!proof) return { status: 'awaiting-live-evidence' };
+  const reason = rolloutTransitionBlocker(proof, scope, planner);
+  if (reason) return { status: 'held', reason };
+  const { approval, report } = proof.transition;
+  const { payload } = openSignedEnvelope(report, 'trust-transition', [scope.coordinator]);
+  const samples = payload.cohorts.flatMap(cohort => cohort.samples);
+  const receipts = [approval.receivedAt, ...samples.flatMap(sample =>
+    [sample.probeReceivedAt, ...(sample.verifierSha256 ? [sample.verifierReceivedAt] : [])])];
+  return { status: 'verified', approvalReceivedAt: approval.receivedAt, windowClosedAt: payload.to,
+    latestObservationAt: latestTime(samples.flatMap(sample => [sample.at, sample.verifierAt])),
+    latestReceiptAt: receipts.every(Boolean) ? latestTime(receipts) : null };
+}
+
 function measureWave(rollout, wave, index, scope, waveScope) {
   const binding = wave.rotation ?? wave.workflowBinding;
   const { timeline } = replay(rollout.releaseExports[index].events, waveScope);
@@ -51,15 +66,19 @@ function measureWave(rollout, wave, index, scope, waveScope) {
     pathChecks(item).map(check => ({ path: path.id, observer: check.vantage ?? null, status: 'awaiting-live-evidence',
       observedAt: null }))) ?? null;
   const consumers = unresolvedWaveConsumers(proof, binding, rollout.requireConsumerOutcomes, waveScope);
-  const verified = Boolean(proof && compliantRotationLive(proof, binding) && !consumers.length);
+  const transitionGate = rollout.requireLatestTransition ? measureWaveTransition(proof, waveScope, rollout.actor) : null;
+  const verified = Boolean(proof && compliantRotationLive(proof, binding) && !consumers.length &&
+    (!transitionGate || transitionGate.status === 'verified'));
   const verifiedAt = verified ? proof.at : null;
   const stages = verified ? (proof.consumerProof ?? []).flatMap(row => Object.values(row.stages)) : [];
   const latestRequiredObservationAt = verified ? latestTime([
-    ...pairs.map(pair => pair.requiredEvidenceAt), ...stages.map(stage => stage.event?.observedAt),
+    ...pairs.map(pair => pair.requiredEvidenceAt), ...stages.map(stage => stage.event?.observedAt), transitionGate?.latestObservationAt,
   ]) : null;
-  const receipts = verified ? [...pairs.map(pair => pair.requiredReceiptAt), ...stages.map(stage => stage.receivedAt)] : [];
+  const receipts = verified ? [...pairs.map(pair => pair.requiredReceiptAt), ...stages.map(stage => stage.receivedAt),
+    ...(transitionGate ? [transitionGate.latestReceiptAt] : [])] : [];
   const latestRequiredReceiptAt = receipts.length && receipts.every(Boolean) ? latestTime(receipts) : null;
-  const evidenceAvailableAt = latestRequiredReceiptAt ? latestTime([latestRequiredObservationAt, latestRequiredReceiptAt]) : null;
+  const evidenceAvailableAt = latestRequiredReceiptAt ?
+    latestTime([latestRequiredObservationAt, latestRequiredReceiptAt, transitionGate?.windowClosedAt]) : null;
   return {
     target: wave.target, environment: waveScope.selected.environment, release: wave.id,
     workflowRevision: binding.version, policy: binding.policy, releaseStatus: wave.status,
@@ -72,6 +91,7 @@ function measureWave(rollout, wave, index, scope, waveScope) {
     verifiedPairs: pairs?.filter(pair => pair.status === 'verified').length ?? null, pairs,
     unresolvedPairs: pairs?.filter(pair => pair.status !== 'verified') ?? null, unresolvedConsumers: consumers,
     consumers: proof ? measureWaveConsumers(proof, rollout.requireConsumerOutcomes, waveScope) : null,
+    ...(transitionGate && { transitionGate }),
     ...(rehearsal && { rehearsal: { at: rehearsal.at, pairs: measureWavePaths(rehearsal, binding),
       unresolvedConsumers: unresolvedWaveConsumers(rehearsal, binding, rollout.requireConsumerOutcomes, waveScope),
       consumers: measureWaveConsumers(rehearsal, rollout.requireConsumerOutcomes, waveScope) } }),

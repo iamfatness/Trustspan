@@ -106,7 +106,8 @@ function probe(ctx, lane, outcome = 'rejected', group = 'X25519MLKEM768', operat
   now++;
   return trust.observe(ctx.id, 'checkout', seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: ctx.scope.selected.targetSha256,
     workflow: 'checkout', version: ctx.workflow.version, policy: ctx.policy, path: ctx.path, lane, observedAt: at(),
-    identitySha256: group === 'X25519' ? ctx.retired : hash(ctx.id + ' replacement certificate'), trust: 'accepted', operation: 'passed',
+    identitySha256: group === 'X25519' && outcome !== 'rejected' ? ctx.retired : hash(ctx.id + ' replacement certificate'),
+    trust: 'accepted', operation: 'passed',
     ...(operationSha256 && { operationSha256 }), detail: 'Checkout synthetic result',
     retirement: { identitySha256: ctx.retired, outcome, ...(anchorControl && { anchorControl }) },
     ...(anchorControl && { endpoint: { hostname: ctx.id + '.example', port: 443 } }),
@@ -202,12 +203,12 @@ function exerciseLatestTransitionRollout() {
   const policy = hash('planned latest TLS selection');
   for (const ctx of fixture) {
     ctx.policy = policy;
-    ctx.retired = hash('retirement outside the transition test');
+    ctx.retired = hash('retirement with the transition test');
     prepare(ctx, [], true);
     now++;
   }
   const plan = rollouts.create(east.id, 'checkout', operator, { version: east.workflow.version, policy, since: at(),
-    waves: [east.release, west.release], retiredIdentity: null, requireLatestTransition: true }, now);
+    waves: [east.release, west.release], retiredIdentity: east.retired, requireLatestTransition: true }, now);
   const selections = { legacy: ['x25519'], successor: [], hybrid: ['x25519mlkem768'] };
   function approve(ctx, from, to) {
     const enrolled = trust.workflow(ctx.id, 'checkout');
@@ -282,6 +283,11 @@ function exerciseLatestTransitionRollout() {
   assert.equal(completionReview.hold.criterion, 'latest-transition');
   assert.equal(completionReview.hold.gate, 'completion');
   assert.equal(completionReview.hold.target, west.id);
+  const [eastBeforeApproval, westBeforeApproval] = verifyRetirementMetrics(completionHold, east.scope, scopes, now).waves;
+  assert.equal(eastBeforeApproval.transitionGate.status, 'verified');
+  assert.ok(eastBeforeApproval.verifiedAt);
+  assert.equal(westBeforeApproval.transitionGate.status, 'held');
+  assert.equal(westBeforeApproval.verifiedAt, null);
   assert.equal(completionReview.completionHoldHistory[0].proofSha256, completionReview.hold.proofSha256);
   const { payload: activeHold } = openSignedEnvelope(completionHold, 'trust-rollout', [east.scope.coordinator]);
   assert.throws(() => verifyTrustExport(seal({ ...activeHold, blockedReason: 'Incorrect completion blocker' }, east.scope.privateKey),
@@ -300,6 +306,11 @@ function exerciseLatestTransitionRollout() {
   const regressionReview = verifyTrustExport(completionRegression, 'trust-rollout', east.scope, scopes, now);
   assert.equal(regressionReview.hold.criterion, 'latest-transition');
   assert.match(regressionReview.hold.reason, /rotation-west.*latest-observation-not-accepted/);
+  const westRegressionTiming = verifyRetirementMetrics(completionRegression, east.scope, scopes, now).waves[1];
+  assert.equal(westRegressionTiming.verifiedPairs, westRegressionTiming.requiredPairs);
+  assert.deepEqual(westRegressionTiming.transitionGate, { status: 'held', reason: regressionReview.hold.reason });
+  assert.equal(westRegressionTiming.verifiedAt, null);
+  assert.equal(westRegressionTiming.timeToRetirementEvidenceMs, null);
   assert.equal(regressionReview.completionHoldHistory.length, 2);
   update(west, westRestored);
   checkout(west, 'live');
@@ -313,6 +324,15 @@ function exerciseLatestTransitionRollout() {
   assert.deepEqual(done.dispatchHoldHistory, held.dispatchHoldHistory);
   assert.equal(done.dispatchHoldHistory[0].criterion, 'latest-transition');
   assert.deepEqual(done.completionHoldHistory, regressionReview.completionHoldHistory);
+  const measured = verifyRetirementMetrics(completed, east.scope, scopes, now);
+  assert.equal(measured.retirementVerified, true);
+  const westRetirement = measured.waves[1];
+  assert.equal(westRetirement.transitionGate.status, 'verified');
+  assert.equal(westRetirement.transitionGate.windowClosedAt, new Date(westEnd).toISOString());
+  assert.ok(westRetirement.transitionGate.latestReceiptAt <= westRetirement.latestRequiredReceiptAt);
+  assert.ok(westRetirement.latestRequiredReceiptAt < westRetirement.transitionGate.windowClosedAt);
+  assert.equal(westRetirement.evidenceAvailableAt, westRetirement.transitionGate.windowClosedAt);
+  assert.equal(westRetirement.verifiedAt, measured.measuredAt);
   const { payload: changed } = openSignedEnvelope(completed, 'trust-rollout', [east.scope.coordinator]);
   const [unapprovedHold, approvedHold] = changed.completionHolds;
   const { payload: approvedEntry } = openSignedEnvelope(approvedHold, 'trust-rollout-completion-hold', [east.scope.coordinator]);
