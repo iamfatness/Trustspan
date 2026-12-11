@@ -235,6 +235,22 @@ function renderCbomCheckpoint(report, checkpoint) {
   ]);
 }
 
+function renderCyclonedxCheckpoint(rehearsal, checkpoint) {
+  const observation = rehearsal.checkpoints[checkpoint];
+  const [certificate, publicKey] = rehearsal.assets;
+  const fingerprint = digest => digest.slice(0, 12);
+  factList(byId('cyclonedx-fixture-facts'), [
+    ['Declared certificate', fingerprint(certificate.digest)],
+    ['Declared public key', fingerprint(publicKey.digest)],
+    ['Observed certificate', fingerprint(observation.certificateSha256)],
+    ['Observed public key', observation.tlsServerKeyCoverage === 'observed' ?
+      fingerprint(observation.publicKeySha256) : 'Unknown · probe omitted the key'],
+    ['Observer', rehearsal.observer],
+    ['Support group', rehearsal.supportGroup],
+    ['Evidence cutoff', observation.at],
+  ]);
+}
+
 function renderCacheCheckpoint(fixture, checkpoint) {
   const report = signedPayload(fixture[checkpoint]);
   const paths = report.paths ?? report.checks.at(-1).paths;
@@ -351,6 +367,7 @@ function showCoverage() {
   for (const [id, path, render] of [
     ['graph', '/evidence/graph-source-refresh.json', renderGraphCheckpoint],
     ['reload', '/evidence/process-reload-drill.json', renderReloadCheckpoint],
+    ['cyclonedx', '/demo/cyclonedx-import.json', renderCyclonedxCheckpoint],
     ['cbom', '/evidence/emergency-rotation.json', renderCbomCheckpoint],
     ['cache', '/evidence/federated-verifier-refresh.json', renderCacheCheckpoint],
     ['portfolio', '/demo/workflow-portfolio.json', renderPortfolioCheckpoint],
@@ -359,20 +376,34 @@ function showCoverage() {
     const prefix = id + '-fixture-';
     const status = byId(prefix + 'status');
     const checkpoint = byId(prefix + 'checkpoint');
-    status.textContent = 'Loading the signed fixture…';
-    coverageRequests.set(id, fetchEvidence(path).then(document => {
-      const fixture = document.evidence ? signedPayload(document.evidence) : document;
+    const retry = byId(prefix + 'retry');
+    retry?.setAttribute('aria-disabled', 'true');
+    status.textContent = 'Loading the recorded checkpoints…';
+    coverageRequests.set(id, fetchEvidence(path).then(evidence => {
+      const fixture = evidence.evidence ? signedPayload(evidence.evidence) : evidence;
       const renderSelected = () => render(fixture, checkpoint.value);
       renderSelected();
       checkpoint.addEventListener('change', renderSelected);
       byId(prefix + 'results').hidden = false;
       status.textContent = '';
+      if (retry) {
+        if (document.activeElement === retry) checkpoint.focus();
+        retry.hidden = true;
+      }
     }).catch(() => {
       coverageRequests.delete(id);
-      status.textContent = 'The fixture could not load. Reopen this view to retry.';
+      if (retry) {
+        retry.removeAttribute('aria-disabled');
+        retry.hidden = false;
+        status.textContent = 'The recorded checkpoints could not load.';
+      } else {
+        status.textContent = 'The fixture could not load. Reopen this view to retry.';
+      }
     }));
   }
 }
+
+byId('cyclonedx-fixture-retry').addEventListener('click', showCoverage);
 
 function renderTransition(report) {
   const cohort = report.cohorts.find(item => item.vantage === transitionObserver.value);
@@ -750,7 +781,9 @@ function route() {
   if (view === 'coverage') showCoverage();
   if (view === 'transition') showTransition();
   if (view === 'integrations') showIntegrations(params);
-  if (view === 'integrations' && params.has('record') && selectedIntegration) {
+  if (view === 'coverage' && params.get('review') === 'cyclonedx') {
+    byId('cyclonedx-fixture-title').focus();
+  } else if (view === 'integrations' && params.has('record') && selectedIntegration) {
     byId('integration-title').focus();
   } else if (!firstView && view === 'integrations' && document.activeElement !== integrationWorkflow) {
     (selectedConnector ? byId('connector-title') : title).focus();

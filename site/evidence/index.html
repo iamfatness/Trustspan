@@ -110,6 +110,11 @@
             <dd>The graph fixture traces checkout to a federation key as a source becomes stale and refreshes. The reload fixture follows a replacement from delivery through verified use and records loss of readiness when coverage goes away.</dd>
             <dd class="report-actions"><a href="/evidence/graph-source-refresh.json">Signed graph fixture</a> · <a href="/evidence/process-reload-drill.json">Signed reload fixture</a> · <a href="/evidence/staging-manual-pin.json" download>Signed manual refresh in owned staging</a> · <a href="/demo/dashboard/#coverage">Explore trust coverage</a></dd>
           </div>
+          <div id="workflow-cyclonedx-import">
+            <dt>Compare imported and observed checkout trust material</dt>
+            <dd>Four signed checkpoints from Trustspan-owned staging follow a synthetic checkout. A declared key stays Unknown when the probe omits it and is observed under two different certificates.</dd>
+            <dd class="report-actions"><a href="/evidence/staging-cyclonedx-import.json" download>Signed inventory and workflow health</a> · <a href="/demo/dashboard/#coverage?review=cyclonedx">Compare the checkpoints</a></dd>
+          </div>
           <div id="federated-verifier-refresh">
             <dt>Refresh a stale federated verifier</dt>
             <dd>Signed cache observations record the missing successor key and its refresh. The incident stays open through checkout acknowledgment until a separate signed check rejects the retired credential.</dd>

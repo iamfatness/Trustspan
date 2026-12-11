@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { transitionReadinessFixture } from './transition-readiness.mjs';
 import { manualReloadRehearsal } from './manual-reload-rehearsal.mjs';
+import { cyclonedxImportRehearsal } from './cyclonedx-import-rehearsal.mjs';
 import { vaultRenewalRehearsal } from './vault-renewal-rehearsal.mjs';
 import { plannedRolloutRehearsal } from './planned-rollout-rehearsal.mjs';
 import { portfolioRehearsal } from './portfolio-rehearsal.mjs';
@@ -50,6 +51,7 @@ const files = {
   '/evidence/graph-source-refresh.json': ['evidence/graph-source-refresh.json', 'application/json; charset=utf-8'],
   '/evidence/process-reload-drill.json': ['evidence/process-reload-drill.json', 'application/json; charset=utf-8'],
   '/evidence/staging-manual-pin.json': ['evidence/staging-manual-pin.json', 'application/json; charset=utf-8'],
+  '/evidence/staging-cyclonedx-import.json': ['evidence/staging-cyclonedx-import.json', 'application/json; charset=utf-8'],
   '/evidence/coordinator-upgrade.json': ['evidence/coordinator-upgrade.json', 'application/json; charset=utf-8'],
   '/evidence/federated-verifier-refresh.json': ['evidence/federated-verifier-refresh.json', 'application/json; charset=utf-8'],
   '/evidence/digicert-lifecycle.json': ['evidence/digicert-lifecycle.json', 'application/json; charset=utf-8'],
@@ -111,6 +113,7 @@ const assets = Object.fromEntries(Object.entries(files).map(([route, [name, mime
 for (const [route, evidenceRoute, replay] of [
   ['/demo/transition-readiness.json', '/evidence/tls-transition-order-readiness.json', transitionReadinessFixture],
   ['/demo/manual-reload.json', '/evidence/staging-manual-pin.json', manualReloadRehearsal],
+  ['/demo/cyclonedx-import.json', '/evidence/staging-cyclonedx-import.json', cyclonedxImportRehearsal],
   ['/demo/vault-renewal.json', '/evidence/staging-vault-renewal.json', vaultRenewalRehearsal],
   ['/demo/planned-rollout.json', '/evidence/planned-rollout-review.json', plannedRolloutRehearsal],
   ['/demo/workflow-portfolio.json', '/evidence/workflow-portfolio-review.json', portfolioRehearsal],
