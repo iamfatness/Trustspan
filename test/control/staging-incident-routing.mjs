@@ -487,10 +487,12 @@ if (mode === 'wait') {
   const receiverPublicKey = readFileSync(join(file, 'receiver-verification.pem'), 'utf8');
   const receiver = createPublicKey(receiverPublicKey);
   const coordinator = verificationScope(verification).coordinator;
+  // The issuer pod's log is shared with other staging receivers (for example webhook advisory
+  // acceptances), so keep only the incident-routing envelopes this packet is built from.
   const records = readFileSync(join(file, 'receiver-receipts.jsonl'), 'utf8').trim().split(/\r?\n/).map(line => {
     const document = JSON.parse(line);
-    const { kind } = JSON.parse(Buffer.from(document.payload, 'base64url'));
-    assert.ok([acceptance, rejection, ownership].includes(kind));
+    return { document, kind: JSON.parse(Buffer.from(document.payload, 'base64url')).kind };
+  }).filter(({ kind }) => [acceptance, rejection, ownership].includes(kind)).map(({ document, kind }) => {
     const { payload } = openSignedEnvelope(document, kind, [receiver]);
     return { document, kind, incident: payload.incident };
   });

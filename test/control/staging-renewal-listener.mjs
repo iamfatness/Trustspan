@@ -95,7 +95,8 @@ export async function exerciseRenewalListener({ adapter, directory: state, bindi
       const input = { proposal, approval, predecessor, previousReport };
       const local = { directory, [adapter]: binary, upstreamPort, caFile };
       const receipt = await runLinuxDeployment('apply', deployment, local, input, runner.privateKey);
-      assert.equal(openDeploymentReceipt(deployment, receipt).execution, 'read-back');
+      const opened = openDeploymentReceipt(deployment, receipt);
+      assert.equal(opened.execution, 'read-back', 'Deployment held: ' + opened.reason);
       const checks = [];
       for (const client of clients) {
         const observation = await observe(client, after.ref.leafSha256);
