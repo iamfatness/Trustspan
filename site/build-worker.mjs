@@ -117,6 +117,12 @@ const files = {
   '/bridge.webp': ['bridge.webp', 'image/webp', true],
   '/product-dashboard.webp': ['product-dashboard.webp', 'image/webp', true],
   '/product-dashboard-720.webp': ['product-dashboard-720.webp', 'image/webp', true],
+  '/shots/incident.webp': ['shots/incident.webp', 'image/webp', true],
+  '/shots/incident-720.webp': ['shots/incident-720.webp', 'image/webp', true],
+  '/shots/impact.webp': ['shots/impact.webp', 'image/webp', true],
+  '/shots/impact-720.webp': ['shots/impact-720.webp', 'image/webp', true],
+  '/shots/dynatrace.webp': ['shots/dynatrace.webp', 'image/webp', true],
+  '/shots/dynatrace-720.webp': ['shots/dynatrace-720.webp', 'image/webp', true],
 };
 
 // Evidence from releases before 2.0 RC 26, kept on the site after those releases were retired.

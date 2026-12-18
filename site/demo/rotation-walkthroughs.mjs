@@ -19,6 +19,18 @@ const codeLabels = {
 const codeLabel = value => value === null || value === undefined ? 'Not recorded' : codeLabels[value] ??
   value.split(' · ').map(part => part.replaceAll('-', ' ')).map(part => part[0].toUpperCase() + part.slice(1)).join(' · ');
 
+
+// Failed fixture loads offer an in-place Retry instead of asking the visitor to reopen the view.
+export function offerRetry(status, message, again) {
+  status.textContent = message + ' ';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'plain retry';
+  button.textContent = 'Retry';
+  button.addEventListener('click', () => { status.textContent = 'Retrying…'; again(); }, { once: true });
+  status.append(button);
+}
+
 function add(parent, tag, text, className) {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -225,7 +237,7 @@ export async function showImpactLookup(params) {
     data = await loadImpact();
   } catch {
     byId('impact-run-panel').hidden = false;
-    status.textContent = 'The signed lookups could not load. Reopen this view to retry.';
+    offerRetry(status, 'The signed lookups could not load.', () => showImpactLookup(params));
     return;
   }
   renderChoices(data.lookups);
@@ -348,7 +360,7 @@ async function showCbomWalkthrough() {
   try {
     cbomData = await json('/demo/cyclonedx-import.json');
   } catch {
-    status.textContent = 'The staging checkpoints could not load. Reopen this view to retry.';
+    offerRetry(status, 'The staging checkpoints could not load.', showCbomWalkthrough);
     return;
   }
   const list = byId('cbom-steps');

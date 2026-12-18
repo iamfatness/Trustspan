@@ -453,3 +453,7 @@ code, .dql { font-family: ui-monospace, "Cascadia Mono", SFMono-Regular, Consola
   .trace-tree tr:not([data-trust="entry"]) .trace-service::before { display: none; }
   .queue-toolbar > * { flex: 1 1 100%; }
 }
+.shortcut-hint { margin: 1.5rem 0 0 .7rem; color: var(--muted); font-size: .78rem; }
+.shortcut-hint kbd { display: inline-block; min-width: 1.2rem; padding: 0 .3rem; color: var(--ink); background: var(--canvas); border: 1px solid var(--line); border-radius: .25rem; font: 600 .75rem/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace; text-align: center; }
+.retry { margin-inline-start: .5rem; min-height: 2rem; padding-block: .2rem; }
+@media (max-width: 60rem) { .shortcut-hint { display: none; } }

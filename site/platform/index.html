@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#0a1220">
   <link rel="canonical" href="https://trustspan.app/platform/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=critique">
+  <link rel="stylesheet" href="/style.css?v=polish">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -47,6 +47,10 @@
           <li><h3>Control changes and retirements</h3><p>Test proposed changes and rollbacks against required workflows. Require independent approval for supported actions and hold a rollout when a required check fails or goes stale. For supported DNSSEC algorithm changes, verify both signing algorithms at each enrolled location before changing the parent delegation.</p></li>
           <li><h3>Prove recovery</h3><p>Confirm that the required clients accept the approved trust and complete the operation. When retiring a credential, also check that enrolled clients reject the old one. Export a signed record of what passed and where coverage still needs work.</p></li>
         </ol>
+        <figure class="platform-shot">
+          <img src="/shots/incident.webp" srcset="/shots/incident-720.webp 720w, /shots/incident.webp 1440w" sizes="(max-width: 48rem) 100vw, 68rem" width="1440" height="900" alt="Checkout incident with recovery verified: three of three signed checks pass and both regions reject the revoked credential." loading="lazy" decoding="async">
+          <figcaption>A checkout incident closed on signed evidence from both regions. <a href="/demo/">Work the checkout incident</a></figcaption>
+        </figure>
       </section>
 
       <section aria-labelledby="control-title">
@@ -63,6 +67,10 @@
           <li><h3>Compare declared and observed cryptography</h3><p>Import CycloneDX declarations from your teams and compare them with what Trustspan observes. Export a cryptographic bill of materials bound to the build and monitoring session that produced it.</p></li>
           <li><h3>Test post-quantum readiness</h3><p>The Interop Lab, included in the CLI package, checks hybrid <abbr title="Module-Lattice Key Encapsulation Mechanism, the NIST post-quantum key exchange standard">ML-KEM</abbr> key exchange and <abbr title="Module-Lattice Digital Signature Algorithm, the NIST post-quantum signature standard">ML-DSA</abbr> signatures against OpenSSL and Bouncy Castle peers with reproducible, signed results.</p></li>
         </ol>
+        <figure class="platform-shot">
+          <img src="/shots/impact.webp" srcset="/shots/impact-720.webp 720w, /shots/impact.webp 1440w" sizes="(max-width: 48rem) 100vw, 68rem" width="1440" height="900" alt="Impact lookup for a certificate fingerprint: two affected workflows with owners, one Unknown path, and a hold-the-change verdict." loading="lazy" decoding="async">
+          <figcaption>An impact lookup before revoking a certificate. One path has no current evidence, so the change is held. <a href="/demo/dashboard/#impact-lookup">Try an impact lookup</a></figcaption>
+        </figure>
         <p class="meta">These capabilities are verified against fixtures and owned staging environments. They have not yet run in a customer environment.</p>
         <div class="report-actions"><a href="/demo/dashboard/#impact-lookup">Try an impact lookup</a> <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/interop-lab.md">Read the Interop Lab guide</a></div>
       </section>
@@ -76,6 +84,10 @@
           <li><h3>Find risk and route the response</h3><p>Match cryptographic advisories to observed algorithms and their use. Show the affected workflow, owner, priority rationale, recommended next step, and the evidence required to verify it. Use Slack or Teams to deliver incident and recovery notices and see which destinations confirmed delivery.</p></li>
           <li><h3>Keep monitoring through delivery and restore failures</h3><p>Slow or failed notification delivery stays visible while monitoring continues. Search and export role-scoped inventory across enrolled domains, certificates, Windows hosts, and Kubernetes workloads. Use signed reconciliation to restore monitoring and response records.</p></li>
         </ol>
+        <figure class="platform-shot">
+          <img src="/shots/dynatrace.webp" srcset="/shots/dynatrace-720.webp 720w, /shots/dynatrace.webp 1440w" sizes="(max-width: 48rem) 100vw, 68rem" width="1440" height="900" alt="Dynatrace connector: read-only OAuth scopes and a trace whose calls show the ServiceNow owner and a Trustspan trust verdict." loading="lazy" decoding="async">
+          <figcaption>Dynatrace traces with owners and trust verdicts on each call. Simulated Grail responses. <a href="/demo/dashboard/#integrations?source=Dynatrace">See the Dynatrace connector</a></figcaption>
+        </figure>
         <div class="report-actions"><a href="/demo/dashboard/#integrations">Explore the demo connectors</a> <a href="/evidence/#operator-controls">Check integration coverage and evidence</a></div>
       </section>
 
@@ -89,7 +101,15 @@
 
       <section aria-labelledby="inbox-title">
         <h2 id="inbox-title">Triage incidents across targets</h2>
-        <p>The incident inbox brings the affected workflow, support group, and failing checks into one view. See notification delivery and the next safe action. The inbox flags changes to the current results while you work in an open incident. The inbox groups open incidents when signed verifier evidence confirms a shared credential failure and labels suspected relationships separately. It reevaluates the grouping when signed evidence changes. Share a link to the exact incident and open related records outside the current filters. Filter by target or team, acknowledge the issue, record mitigation, and follow every required check in the recovery checklist. If a check still blocks recovery, see which team owns it and what evidence must pass. Request rollback approval from the incident when it matches a configured Windows certificate deployment.</p>
+        <p>The incident inbox brings the affected workflow, support group, and failing checks into one view, with notification delivery and the next safe action.</p>
+        <ul class="plain-list">
+          <li>Groups open incidents when signed verifier evidence confirms a shared credential failure, labels suspected relationships separately, and reevaluates the grouping when evidence changes.</li>
+          <li>Flags changes to the current results while you work in an open incident.</li>
+          <li>Shares a link to the exact incident and opens related records outside the current filters.</li>
+          <li>Filters by target or team; acknowledge, record mitigation, and follow every required check in the recovery checklist.</li>
+          <li>Shows which team owns a check that still blocks recovery and what evidence must pass.</li>
+          <li>Requests rollback approval from the incident when it matches a configured Windows certificate deployment.</li>
+        </ul>
         <div class="report-actions"><a href="https://github.com/iamfatness/Trustspan/blob/main/docs/trust-operations.md#triage-across-targets">Read the incident inbox guide</a> <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/trust-operations.md#run-the-enterprise-operator-demo">Run the enterprise operator demo</a></div>
       </section>
 

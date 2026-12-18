@@ -473,3 +473,13 @@ abbr[title] { text-decoration: underline dotted; text-underline-offset: .2em; cu
 .run-details, .release-history { margin-top: 1rem; border-top: 1px solid var(--line); }
 .run-details > summary, .release-history > summary { width: fit-content; min-height: 2.75rem; padding: .7rem 0; cursor: pointer; color: var(--pale-mint); font-weight: 700; }
 .release-history > section { margin-top: 2.5rem; }
+.field-error { margin: .5rem 0 0; color: #ffb3a9; font-weight: 650; }
+.site-check-form input[aria-invalid="true"] { border-color: #ffb3a9; }
+.site-check-results .hero-note { margin-bottom: 1.5rem; }
+.site-check-results h3 { margin-top: 1.75rem; }
+.muted { color: var(--muted); }
+.plain-list { max-width: 42rem; margin: .75rem 0 1rem; padding-inline-start: 1.2rem; color: var(--muted); }
+.plain-list li + li { margin-top: .4rem; }
+.platform-shot { margin: 1.75rem 0 0; }
+.platform-shot img { width: 100%; height: auto; border: 1px solid var(--line); border-radius: .75rem; box-shadow: 0 18px 44px -22px rgb(0 0 0 / .7); }
+.platform-shot figcaption { margin-top: .6rem; color: var(--muted); font-size: .875rem; }

@@ -63,7 +63,8 @@ export default {
     if (request.method === 'HEAD') return new Response(null, { headers });
     if (isSiteCheck) {
       if (host !== null) return siteCheckResponse(content, host, headers, env);
-      return new Response(content.replace('__SITE_CHECK_HOST__', '').replace('__SITE_CHECK_RESULTS__', ''), { headers });
+      return new Response(content.replace('__SITE_CHECK_HOST__', '').replace('__SITE_CHECK_INVALID__', '')
+        .replace('__SITE_CHECK_ERROR__', '').replace('__SITE_CHECK_RESULTS__', ''), { headers });
     }
     if (encoding === 'utf8') return new Response(content, { headers });
     const bytes = Uint8Array.from(atob(content), character => character.charCodeAt(0));
