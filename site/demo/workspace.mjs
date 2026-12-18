@@ -2,11 +2,12 @@ import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgre
 
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=cloudflare-custom-edge';
 import { verifyPartnerFixture } from './partner-review.mjs';
+import { showCoverageWalkthroughs, showImpactLookup, stopImpactLookup } from './rotation-walkthroughs.mjs?v=impact-lookup';
 
 const byId = id => document.getElementById(id);
-const views = ['dashboard', 'incidents', 'inventory', 'coverage', 'transition', 'integrations', 'scenario'];
+const views = ['dashboard', 'incidents', 'inventory', 'impact-lookup', 'coverage', 'transition', 'integrations', 'scenario'];
 const titles = { dashboard: 'Trust dashboard', incidents: 'Incidents and changes', inventory: 'Estate inventory',
-  coverage: 'Trust coverage', transition: 'TLS transition', integrations: 'Integrations' };
+  'impact-lookup': 'What breaks if I rotate this?', coverage: 'Trust coverage', transition: 'TLS transition', integrations: 'Integrations' };
 const kinds = [...new Set(assets.map(row => row.kind))].sort();
 const [search, kind, environment] = ['asset-search', 'asset-kind', 'asset-environment'].map(byId);
 let filter = 'all';
@@ -778,11 +779,17 @@ function route() {
     incidents();
   }
   if (view === 'dashboard') dashboard();
-  if (view === 'coverage') showCoverage();
+  if (view !== 'impact-lookup') stopImpactLookup();
+  if (view === 'impact-lookup') showImpactLookup(params);
+  let coverageFocus = false;
+  if (view === 'coverage') {
+    showCoverage();
+    coverageFocus = showCoverageWalkthroughs(params);
+  }
   if (view === 'transition') showTransition();
   if (view === 'integrations') showIntegrations(params);
-  if (view === 'coverage' && params.get('review') === 'cyclonedx') {
-    byId('cyclonedx-fixture-title').focus();
+  if (coverageFocus) {
+    // The walkthrough or evidence panel named in the link already has focus.
   } else if (view === 'integrations' && params.has('record') && selectedIntegration) {
     byId('integration-title').focus();
   } else if (!firstView && view === 'integrations' && document.activeElement !== integrationWorkflow) {

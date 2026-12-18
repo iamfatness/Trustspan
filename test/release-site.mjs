@@ -19,6 +19,7 @@ import { verifyDeployment } from '../src/trust-certificate-deployment.mjs';
 import { verifyPilotReviewReceipt } from '../src/trust-pilot-review-receipt.mjs';
 import { verifyPartnerFixture } from '../site/demo/partner-review.mjs';
 import { cyclonedxImportRehearsal } from '../site/cyclonedx-import-rehearsal.mjs';
+import { algorithmMigrationReplay, impactLookupReplay } from '../site/demo/impact-lookup-replay.mjs';
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
 const get = path => site.fetch(new Request('https://trustspan.app' + path));
@@ -351,7 +352,8 @@ assert.match(dashboardHtml, /id="workspace-title" tabindex="-1">Trust dashboard/
 assert.match(dashboardHtml, /href="\/demo\/" id="checkout-feature-action">Work the checkout incident/);
 const featuredWalkthroughs = /<section class="workspace-feature"[^>]*>([\s\S]*?)<\/section>/.exec(dashboardHtml)?.[1];
 const walkthroughCatalog = /<details class="workspace-walkthroughs">([\s\S]*?)<\/details>/.exec(dashboardHtml)?.[1];
-assert.equal(featuredWalkthroughs?.match(/<a /g)?.length, 2);
+assert.equal(featuredWalkthroughs?.match(/<a /g)?.length, 3);
+assert.ok(featuredWalkthroughs.includes('href="#impact-lookup"'));
 assert.equal(walkthroughCatalog?.match(/<a /g)?.length, 14);
 assert.ok(featuredWalkthroughs.includes('href="#certificate-lifecycle"'));
 const lifecycleScenario = scenarios.find(scenario => scenario.id === 'certificate-lifecycle');
@@ -366,6 +368,58 @@ assert.match(dashboardHtml, /href="#integrations">Explore integration records<\/
 assert.match(dashboardHtml, /href="#partner">Recover a pending partner order<\/a>/);
 assert.match(dashboardHtml, /href="#transition">TLS transition<\/a>/);
 assert.match(dashboardHtml, /href="#coverage">Trust coverage<\/a>/);
+assert.match(dashboardHtml, /href="#impact-lookup">Rotation impact<\/a>/);
+assert.match(dashboardHtml, /id="workspace-impact-lookup"/);
+assert.doesNotMatch(dashboardHtml, /installed coordinator verified/);
+for (const id of ['coverage-cbom', 'coverage-migration', 'coverage-portfolio']) {
+  const walkthrough = new RegExp('<section class="incident-detail coverage-walkthrough" id="' + id + '"[\\s\\S]*?<details class="coverage-evidence"[^>]*>\\s*<summary>Inspect evidence</summary>').exec(dashboardHtml);
+  assert.ok(walkthrough, id + ' keeps its evidence behind an Inspect evidence disclosure');
+}
+for (const id of ['partner-review-load', 'portfolio-fixture-checkpoint', 'graph-fixture-checkpoint', 'reload-fixture-checkpoint',
+  'manual-reload-checkpoint', 'cyclonedx-fixture-checkpoint', 'cbom-fixture-checkpoint', 'cache-fixture-checkpoint']) {
+  assert.ok(dashboardHtml.includes('id="' + id + '"'), id + ' stays reachable in Trust coverage');
+}
+assert.equal(get('/demo/rotation-walkthroughs.mjs').status, 200);
+const impactEvidenceResponse = get('/demo/impact-lookup-evidence.json');
+assert.equal(impactEvidenceResponse.status, 200);
+assert.ok(dashboardHtml.includes('href="/demo/impact-lookup-evidence.json" download'));
+const impactEvidence = await impactEvidenceResponse.json();
+assert.equal(impactEvidence.evidenceClass, 'fixture');
+const impactDemo = await get('/demo/impact-lookup.json').json();
+assert.deepEqual(impactDemo, impactLookupReplay(impactEvidence));
+const impactById = new Map(impactDemo.lookups.map(lookup => [lookup.id, lookup]));
+assert.deepEqual([...impactById.keys()], ['certificate', 'tls-server-key', 'ca-bundle', 'ssh-user-ca', 'federated-signing-key',
+  'webhook-signing-key', 'artifact-signing-key', 'unseen-certificate']);
+for (const lookup of impactDemo.lookups) {
+  const scope = verificationScope(impactEvidence.lookups[lookup.id].verification);
+  const verified = verifyTrustExport(impactEvidence.lookups[lookup.id].report, 'trust-target-graph-impact', scope);
+  assert.equal(lookup.matched, verified.matched, lookup.id);
+  assert.equal(lookup.workflows.length, verified.workflowDependencies.length, lookup.id);
+  assert.ok(lookup.query.elapsedMicros > 0, lookup.id);
+}
+const certificateImpact = impactById.get('certificate');
+assert.deepEqual(certificateImpact.workflows.map(row => [row.name, row.role, row.confidence]),
+  [['Checkout', 'TLS trust anchor', 'Confirmed'], ['Returns', 'TLS certificate', 'Potential']]);
+assert.deepEqual(certificateImpact.unknown.map(gap => [gap.name, gap.observer, gap.owner]), [['Returns', 'west-client', 'Returns processor support']]);
+assert.match(certificateImpact.next, /^Hold the change/);
+assert.equal(impactById.get('unseen-certificate').matched, 0);
+assert.equal(impactById.get('unseen-certificate').unknown.length, 4);
+assert.deepEqual(impactById.get('webhook-signing-key').bindings[0].facts.find(([label]) => label === 'Last attempt'), ['Last attempt', 'denied · retired-credential']);
+assert.equal(impactById.get('ssh-user-ca').coverageReported, false);
+const tamperedImpact = structuredClone(impactEvidence);
+tamperedImpact.lookups.certificate.report.signature = tamperedImpact.lookups['tls-server-key'].report.signature;
+assert.throws(() => impactLookupReplay(tamperedImpact));
+const migrationEvidence = await get('/demo/algorithm-migration-evidence.json').json();
+const migrationDemo = await get('/demo/algorithm-migration.json').json();
+assert.deepEqual(migrationDemo, algorithmMigrationReplay(migrationEvidence));
+const migrationLookups = new Map(migrationDemo.rows.flatMap(row => row.lookups).map(lookup => [lookup.id, lookup]));
+assert.equal(migrationLookups.size, 11);
+assert.ok(dashboardHtml.includes('Run 11 recorded lookups'));
+assert.deepEqual([migrationLookups.get('ssh-hybrid-earlier').matched, migrationLookups.get('ssh-hybrid-latest').matched], [1, 2]);
+assert.equal(migrationLookups.get('ssh-hybrid-earlier').unknown.length, 1);
+assert.equal(migrationLookups.get('artifact-ml-dsa-65').matched, 0);
+assert.ok(migrationLookups.get('ssh-hybrid-earlier').at < migrationLookups.get('ssh-hybrid-latest').at);
+console.log('Rotation impact lookups and algorithm migration replay signed fixture reports.');
 assert.match(dashboardHtml, /href="\/evidence\/negotiated-transition\.json"/);
 assert.match(dashboardHtml, /id="transition-readiness-checkpoint"/);
 assert.match(dashboardHtml, /id="manual-reload-checkpoint"/);
