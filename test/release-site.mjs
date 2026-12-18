@@ -1209,9 +1209,9 @@ console.log('Document policies cover GET and HEAD, release media remains allowed
   const product = readFileSync(new URL('../console/index.html', import.meta.url), 'utf8');
   assert.ok(html.includes('Replay of a simulated environment. Data is recorded from a local test coordinator.'));
   assert.match(html, /<button id="replay-reset" class="plain" type="button">Reset<\/button>/);
-  const scripts = [...html.matchAll(/<script\b[^>]*>/g)].map(match => match[0]);
+  const scripts = [...html.matchAll(/<script\b[^>]*>/gi)].map(match => match[0]);
   assert.deepEqual(scripts, ['<script type="module" src="/demo/console/replay.mjs">']);
-  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/);
+  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
   assert.ok(html.includes(product.slice(product.indexOf('<body>'), product.indexOf('</main>'))), 'The replay must serve the product console markup');
   for (const [route, source] of [['/demo/console/console.js', 'app.js'], ['/demo/console/trust-settings.js', 'trust-settings.js'],
     ['/demo/console/cbom-import.js', 'cbom-import.js']]) {
