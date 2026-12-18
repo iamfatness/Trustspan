@@ -26,6 +26,14 @@ const files = {
   '/demo/cirg.mjs': ['demo/cirg.mjs', 'text/javascript; charset=utf-8'],
   '/demo/cirg-report.json': ['demo/cirg-report.json', 'application/json; charset=utf-8'],
   '/demo/console.css': ['../console/style.css', 'text/css; charset=utf-8'],
+  '/demo/console/console.js': ['../console/app.js', 'text/javascript; charset=utf-8'],
+  '/demo/console/trust-settings.js': ['../console/trust-settings.js', 'text/javascript; charset=utf-8'],
+  '/demo/console/cbom-import.js': ['../console/cbom-import.js', 'text/javascript; charset=utf-8'],
+  '/demo/console/replay.mjs': ['demo/console-replay/replay.mjs', 'text/javascript; charset=utf-8'],
+  '/demo/console/replay.css': ['demo/console-replay/replay.css', 'text/css; charset=utf-8'],
+  '/demo/console/recording.json': ['demo/console-replay/recording.json', 'application/json; charset=utf-8'],
+  '/console-brand/trustspan-logo-dark.svg': ['../console/brand/trustspan-logo-dark.svg', 'image/svg+xml'],
+  '/console-brand/mark.svg': ['../console/brand/mark.svg', 'image/svg+xml'],
   '/console-brand/space-grotesk-latin.woff2': ['../console/brand/space-grotesk-latin.woff2', 'font/woff2', true],
   '/console-brand/dm-sans-latin.woff2': ['../console/brand/dm-sans-latin.woff2', 'font/woff2', true],
   '/demo/checkout.css': ['demo/checkout.css', 'text/css; charset=utf-8'],
@@ -141,6 +149,20 @@ for (const [route, evidenceRoute, replay] of [
     mime: 'application/json; charset=utf-8', encoding: 'gzip', content: gzipSync(JSON.stringify(summary)).toString('base64'),
   };
 }
+// The console replay serves the product's own index.html. Only its script and stylesheet addresses
+// change, and the replay notice is appended. Each substitution must match exactly once.
+let consolePage = readFileSync(new URL('../console/index.html', import.meta.url), 'utf8');
+for (const [from, to] of [
+  ['<link rel="stylesheet" href="/console.css">',
+    '<link rel="stylesheet" href="/demo/console.css">\n  <link rel="stylesheet" href="/demo/console/replay.css">'],
+  ['<script type="module" src="/console.js"></script>', '<script type="module" src="/demo/console/replay.mjs"></script>'],
+  ['<title>Trust Observability · Trustspan</title>', '<title>Trust Observability · Trustspan (replay)</title>'],
+  ['</body>', readFileSync(new URL('demo/console-replay/banner.html', import.meta.url), 'utf8') + '</body>'],
+]) {
+  if (consolePage.split(from).length !== 2) throw new Error('Console replay: expected one ' + from + ' in console/index.html');
+  consolePage = consolePage.replace(from, () => to);
+}
+assets['/demo/console/'] = { mime: 'text/html; charset=utf-8', encoding: 'utf8', content: consolePage };
 const template = readFileSync(new URL('worker.template.js', import.meta.url), 'utf8');
 if (!process.argv[2]) throw new Error('Usage: node site/build-worker.mjs <output.mjs>');
 const siteCheck = readFileSync(new URL('site-check.worker.js', import.meta.url), 'utf8');

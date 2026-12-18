@@ -18,7 +18,7 @@ export default {
     }
 
     const { pathname } = url;
-    if (pathname === '/demo' || pathname === '/demo/cirg' || pathname === '/demo/dashboard' || pathname === '/site-check') {
+    if (pathname === '/demo' || pathname === '/demo/cirg' || pathname === '/demo/dashboard' || pathname === '/demo/console' || pathname === '/site-check') {
       url.pathname += '/';
       return Response.redirect(url.href, 308);
     }
@@ -49,7 +49,7 @@ export default {
       const mediaPolicy = pathname === '/evidence/'
         ? `img-src 'self' ${githubAssets}; media-src 'self' ${githubAssets}`
         : "img-src 'self'";
-      const isDemo = pathname === '/demo/' || pathname === '/demo/cirg/' || pathname === '/demo/dashboard/';
+      const isDemo = pathname === '/demo/' || pathname === '/demo/cirg/' || pathname === '/demo/dashboard/' || pathname === '/demo/console/';
       const scriptPolicy = isDemo ? "script-src 'self'; connect-src 'self'" : "script-src 'none'";
       headers['Content-Security-Policy'] =
         `default-src 'none'; ${scriptPolicy}; style-src 'self'; font-src 'self'; ${mediaPolicy}; base-uri 'none'; form-action ${isSiteCheck ? "'self'" : "'none'"}; frame-ancestors 'none'`;

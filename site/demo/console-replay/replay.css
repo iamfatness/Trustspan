@@ -1,0 +1,23 @@
+/* Replay notice for /demo/console/. The console's own style.css is served unchanged. */
+.replay-banner {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .75rem;
+  padding: .4rem max(1rem, calc((100vw - 90rem) / 2));
+  border-top: 1px solid var(--line);
+  background: var(--sheet);
+  color: var(--muted);
+  font-size: .82rem;
+  line-height: 1.35;
+}
+.replay-banner p { margin: 0; flex: 1 1 18rem; }
+.replay-banner .replay-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.replay-banner button { min-height: 2.75rem; padding: .3rem .75rem; font-size: .82rem; }
+.replay-banner [role="status"]:empty { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .replay-banner button { transition: border-color .15s var(--ease-out); }
+}

@@ -1249,3 +1249,68 @@ for (const font of ['space-grotesk-latin.woff2', 'dm-sans-latin.woff2']) {
 }
 assert.equal(get('/fonts/licenses.txt').status, 200);
 console.log('Document policies cover GET and HEAD, release media remains allowed, and fonts are served locally.');
+
+{
+  // Operator console replay at /demo/console/: the unmodified console with a recorded coordinator.
+  assert.equal(get('/demo/console').headers.get('location'), 'https://trustspan.app/demo/console/');
+  const page = get('/demo/console/');
+  assert.equal(page.status, 200);
+  const policy = page.headers.get('Content-Security-Policy');
+  assert.match(policy, /default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'/);
+  assert.match(policy, /frame-ancestors 'none'/);
+  assert.doesNotMatch(policy, /unsafe-|https:\/\//);
+  const html = await page.text();
+  const product = readFileSync(new URL('../console/index.html', import.meta.url), 'utf8');
+  assert.ok(html.includes('Replay of a simulated environment. Data is recorded from a local test coordinator.'));
+  assert.match(html, /<button id="replay-reset" class="plain" type="button">Reset<\/button>/);
+  const scripts = [...html.matchAll(/<script\b[^>]*>/gi)].map(match => match[0]);
+  assert.deepEqual(scripts, ['<script type="module" src="/demo/console/replay.mjs">']);
+  assert.doesNotMatch(html, /<script(?![^>]*\bsrc=)[^>]*>/i);
+  assert.ok(html.includes(product.slice(product.indexOf('<body>'), product.indexOf('</main>'))), 'The replay must serve the product console markup');
+  for (const [route, source] of [['/demo/console/console.js', 'app.js'], ['/demo/console/trust-settings.js', 'trust-settings.js'],
+    ['/demo/console/cbom-import.js', 'cbom-import.js']]) {
+    const response = get(route);
+    assert.match(response.headers.get('Content-Type'), /^text\/javascript/);
+    assert.equal(await response.text(), readFileSync(new URL('../console/' + source, import.meta.url), 'utf8'));
+  }
+  for (const asset of [...html.matchAll(/(?:href|src)="(\/[^"]+)"/g)].map(match => match[1])) {
+    assert.equal(get(asset).status, 200, asset + ' must be served');
+  }
+  const shim = await get('/demo/console/replay.mjs').text();
+  assert.match(shim, /window\.fetch = function replayFetch/);
+  assert.match(shim, /startsWith\('\/api\/v1\/'\)/);
+  assert.match(shim, /not available in the replay/);
+  assert.match(shim, /import\('\/demo\/console\/console\.js'\)/);
+  assert.equal(get('/demo/console/replay.css').status, 200);
+  const recording = await get('/demo/console/recording.json').json();
+  assert.deepEqual(recording, JSON.parse(readFileSync(new URL('../site/demo/console-replay/recording.json', import.meta.url), 'utf8')));
+  assert.equal(recording.kind, 'trustspan-console-replay');
+  assert.equal(recording.simulated, true);
+  assert.equal(recording.notice, 'Replay of a simulated environment. Data is recorded from a local test coordinator.');
+  assert.deepEqual(recording.steps.map(item => item.id), [0, 1, 2, 3]);
+  assert.equal(recording.restore.toStep, 3);
+  for (const exchange of recording.exchanges) {
+    assert.ok(['GET', 'POST'].includes(exchange.method) && exchange.path.startsWith('/'), exchange.path);
+    assert.ok(Number.isInteger(exchange.durationMs) && exchange.durationMs >= 0);
+    assert.ok(recording.steps.some(item => item.id === exchange.step));
+  }
+  const text = JSON.stringify(recording);
+  assert.doesNotMatch(text, /Bearer |[A-Za-z]:\\|\/Users\/|\/home\/|AppData|127\.0\.0\.1:\d+/);
+  const open = recording.exchanges.filter(item => item.path.startsWith('/trust-incidents?') && item.path.includes('state=open') && item.step === 0);
+  assert.equal(open[0].response.incidents.length, 3);
+  const recovered = recording.exchanges.filter(item => item.path.startsWith('/trust-incidents?search=&') && item.path.includes('state=recovered'));
+  assert.equal(recovered.at(-1).response.incidents.length, 3);
+  assert.deepEqual(recording.exchanges.filter(item => item.method === 'POST').map(item => [item.request.type, item.advancesTo]),
+    [['acknowledged', 1], ['mitigation', 2]]);
+  const exports = recording.exchanges.filter(item => item.path.includes('/incident-export?'));
+  assert.ok(exports.some(item => item.step === 3));
+  for (const { response } of exports) {
+    assert.deepEqual(Object.keys(response).sort(), ['payload', 'protected', 'signature']);
+    assert.equal(JSON.parse(Buffer.from(response.protected, 'base64url')).alg, 'EdDSA');
+    assert.equal(Buffer.from(response.signature, 'base64url').length, 64);
+  }
+  const demoIndex = await get('/demo/').text();
+  assert.match(demoIndex, /<a [^>]*href="\/demo\/console\/"[^>]*>Open the operator console \(replay\)<\/a>/);
+  console.log('The operator console replay serves the product console, a fetch replay module, and ' + recording.exchanges.length +
+    ' recorded coordinator exchanges.');
+}

@@ -49,3 +49,13 @@ node --input-type=module -e "import { readFileSync } from 'node:fs'; import { cy
 ```
 
 Chrome exercised all four checkpoints, keyboard navigation, the signed download, and retry after an injected HTTP 503 in the local build. The layout was checked at widths of 320, 390, 768, and 1,440 pixels. This walkthrough uses owned staging evidence for a synthetic checkout. [Trust Observability acceptance and replay](../docs/agenda.md#acceptance-and-replay)
+
+### Operator console replay
+
+`/demo/console/` serves the product console from `console/` without changes. The build rewrites only the console's stylesheet and script addresses in its `index.html` and appends a replay notice. `site/demo/console-replay/replay.mjs` loads first and answers `/api/v1` requests from `recording.json`. Other requests use the network as usual. Requests that were not recorded return an error, which the console displays.
+
+The recording comes from the real coordinator started by `fixtures/enterprise-operator-demo.mjs`. Chrome drove the console through a recording proxy while it opened the three related incidents, acknowledged checkout and added a mitigation note. After the fixture restored authorization, Chrome reviewed the verified recoveries and downloaded the signed incident exports. Each exchange records the step it was observed in and the coordinator response time over loopback. During replay, each response is delayed by its recorded time plus a modeled 120 ms round trip and transfer time, between 150 ms and 3 s. Each operator POST moves to the next recorded step. **Simulate fix: restore authorization** stands in for the demo's terminal `recover` command. A visitor's mitigation note appears in the timeline. The signed exports keep the recorded note. To re-record after console or coordinator changes, run this command with Chrome installed.
+
+```sh
+TRUSTSPAN_PLAYWRIGHT=/path/to/playwright/index.mjs node site/demo/console-replay/record.mjs
+```
