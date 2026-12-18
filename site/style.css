@@ -428,3 +428,27 @@ footer { background: #09121f; }
 .site-check-results h2 { scroll-margin-top: 1rem; }
 .site-check-results dd { margin: 0 0 .65rem; overflow-wrap: anywhere; }
 .site-check-results dt { font-weight: 700; }
+
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Product screenshot band */
+.product-shot { padding-block: clamp(1.5rem, 4vw, 3rem) clamp(2.5rem, 5vw, 4rem); border-bottom: 1px solid var(--line); background: linear-gradient(180deg, var(--panel), var(--ink) 70%); }
+.product-frame { display: block; overflow: hidden; border: 1px solid var(--line); border-radius: .9rem; box-shadow: 0 24px 60px -24px rgb(0 0 0 / .7), 0 2px 6px rgb(0 0 0 / .3); transition: border-color 200ms ease, transform 300ms cubic-bezier(.16, 1, .3, 1); }
+.product-frame:hover { border-color: color-mix(in srgb, var(--mint) 45%, var(--line)); transform: translateY(-2px); }
+.product-frame img { width: 100%; height: auto; }
+.product-caption { margin: .9rem 0 0; color: var(--muted); font-size: .9rem; }
+
+/* Dynatrace integration */
+.dynatrace-points { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; margin: 0 0 1.5rem; padding: 0; list-style: none; border-block: 1px solid var(--line); }
+.dynatrace-points li { padding: 1.25rem 1.5rem 1.35rem 0; }
+.dynatrace-points li + li { padding-inline-start: 1.5rem; border-inline-start: 1px solid var(--line); }
+.dynatrace-points h3 { margin: 0 0 .4rem; font: 700 1.1rem/1.3 var(--heading); }
+.dynatrace-points p { margin: 0; color: var(--muted); font-size: .95rem; }
+.dynatrace-points code { color: var(--text); font-size: .85em; overflow-wrap: anywhere; }
+.meta-line { margin: .75rem 0 0; color: var(--muted); font-size: .875rem; }
+@media (max-width: 48rem) {
+  .dynatrace-points { grid-template-columns: minmax(0, 1fr); }
+  .dynatrace-points li, .dynatrace-points li + li { padding: 1rem 0; border-inline-start: 0; }
+  .dynatrace-points li + li { border-top: 1px solid var(--line); }
+}
+@media (prefers-reduced-motion: reduce) { .product-frame { transition: none; } .product-frame:hover { transform: none; } }

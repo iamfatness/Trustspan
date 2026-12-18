@@ -13,7 +13,7 @@
   <meta property="og:image" content="https://trustspan.app/bridge.webp">
   <link rel="canonical" href="https://trustspan.app/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=product-pages">
+  <link rel="stylesheet" href="/style.css?v=dynatrace">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -70,6 +70,16 @@
       </div>
     </section>
 
+    <section class="product-shot" aria-labelledby="product-shot-title">
+      <div class="wrap">
+        <h2 id="product-shot-title" class="visually-hidden">The Trustspan workspace</h2>
+        <a class="product-frame" href="/demo/dashboard/">
+          <img src="/product-dashboard.png" width="1440" height="900" alt="Trustspan dashboard showing open incidents, changes in flight, a priority work queue with owners, and signal sources including Dynatrace and ServiceNow." loading="lazy" decoding="async">
+        </a>
+        <p class="product-caption">The Trustspan workspace with a synthetic estate. <a href="/demo/dashboard/">Open the interactive demo</a></p>
+      </div>
+    </section>
+
     <section class="section trust-stakes" aria-labelledby="stakes-title">
       <div class="wrap split">
         <div><h2 id="stakes-title">More software acts on your customers’ behalf.</h2></div>
@@ -96,6 +106,22 @@
           <p class="section-intro">Use the same workflow map to respond to a live incident or plan a certificate, key, or DNS change. The owners and checks that guide your response also tell you whether it’s safe to proceed and whether customers can complete the operation afterward.</p>
         </header>
         <div class="report-actions"><a href="/platform/">Explore the platform</a><a href="/evidence/#operator-controls">See supported integrations and controls</a><a href="/demo/dashboard/#coverage">Trace checkout’s trust dependencies</a><a href="/evidence/#trust-operations">See how we prove it</a></div>
+      </div>
+    </section>
+
+    <section class="section dynatrace" id="dynatrace" aria-labelledby="dynatrace-title">
+      <div class="wrap">
+        <header class="section-heading">
+          <h2 id="dynatrace-title">Dynatrace sees the call. Trustspan proves the trust behind it.</h2>
+          <p class="section-intro">Trustspan reads Smartscape topology, spans and logs from Grail to learn which services each customer workflow depends on. It then adds what traces alone can’t show: who owns each dependency, and whether the certificate, key or credential on each call still holds.</p>
+        </header>
+        <ul class="dynatrace-points">
+          <li><h3>Read-only, scoped access</h3><p>An OAuth client with <code>storage:smartscape:read</code>, <code>storage:spans:read</code> and <code>storage:buckets:read</code>. Trustspan never writes to your tenant.</p></li>
+          <li><h3>A trust verdict on every edge</h3><p>Signed client checks mark each call on the path as verified, failing or not yet checked, with the owner from your ServiceNow CMDB.</p></li>
+          <li><h3>No guessing from partial data</h3><p>Sampled or partial Grail results are refused and reported. A workflow without spans stays unknown, never healthy.</p></li>
+        </ul>
+        <p class="report-actions"><a href="/demo/dashboard/#integrations?source=Dynatrace">See the Dynatrace connector</a><a href="/demo/">Work the checkout incident</a></p>
+        <p class="meta-line">The connector is tested against simulated Grail responses. Live tenant validation has not started.</p>
       </div>
     </section>
 

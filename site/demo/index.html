@@ -9,29 +9,34 @@
   <link rel="canonical" href="https://trustspan.app/demo/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/demo/console.css">
-  <link rel="stylesheet" href="/demo/checkout.css?v=console">
+  <link rel="stylesheet" href="/demo/checkout.css?v=app-shell-2">
   <script type="module" src="/demo/checkout.mjs"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
-  <header class="masthead">
+  <header class="masthead app-header">
     <div class="wordmark">
-      <a href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" width="165" height="44" alt=""></a>
+      <a href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" width="120" height="32" alt=""></a>
       <span>Trust Observability</span>
     </div>
-    <a class="demo-site-link" href="/platform/">Explore the platform</a>
-    <a class="demo-site-link" href="/demo/console/">Open the operator console (replay)</a>
+    <nav class="app-links" aria-label="Site">
+      <a class="demo-site-link" href="/demo/console/">Operator console (replay)</a>
+      <a class="demo-site-link" href="/platform/">Platform</a>
+      <a class="demo-site-link" href="/site-check/">Check your site</a>
+    </nav>
   </header>
   <div class="console-shell">
     <nav class="console-views demo-navigation" aria-label="Demo workspace">
       <div class="nav-group">
         <p>Workspace</p>
-        <a href="/demo/dashboard/">Dashboard</a>
-        <a href="/demo/dashboard/#incidents">Incidents and changes</a>
-        <a href="/demo/dashboard/#inventory">Estate inventory</a>
+        <a href="/demo/dashboard/#dashboard">Dashboard</a>
+        <a href="/demo/dashboard/#incidents" aria-current="page">Work queue</a>
+        <a href="/demo/dashboard/#inventory">Inventory</a>
+        <a href="/demo/dashboard/#impact-lookup">Rotation impact</a>
+        <a href="/demo/dashboard/#coverage">Trust coverage</a>
+        <a href="/demo/dashboard/#transition">TLS transition</a>
         <a href="/demo/dashboard/#integrations">Integrations</a>
-        <a href="/demo/" aria-current="page">Checkout incident</a>
-        <a href="/demo/cirg/">CIRG advisory</a>
+        <a href="/demo/cirg/">Risk advice</a>
       </div>
     </nav>
     <main class="demo" id="main" tabindex="-1">
