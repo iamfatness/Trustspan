@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  RELEASE_VERSION: 2.0.0-rc.26
+  RELEASE_VERSION: 2.0.0-rc.27
 jobs:
   control:
     uses: ./.github/workflows/release-control.yml
@@ -265,8 +265,8 @@ jobs:
       - name: Verify the published upgrade baseline
         env:
           GH_TOKEN: ${{ github.token }}
-          BASELINE_TAG: v2.0.0-rc.24
-          BASELINE_SOURCE: 11eab24a1da8ad3f380818b72a5da243cf38e273
+          BASELINE_TAG: v2.0.0-rc.26
+          BASELINE_SOURCE: 97cec0157d5078ebf8958e950e1ef55c4a7d3bb0
         run: |
           set -euo pipefail
           baseline="$RUNNER_TEMP/upgrade-baseline"
