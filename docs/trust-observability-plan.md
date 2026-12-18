@@ -10,7 +10,7 @@ The entry point is a critical business workflow with an accountable owner and a 
 
 ## Starting point
 
-Trustspan 2.0 RC 23 is the packaged baseline for the [enterprise transition](project-planning.md). It includes the coordinator, console, Helm chart, CLI, and signed evidence histories. The release strategy records fixture and owned staging validation and the tenant qualification that remains. [Operator guide](trust-operations.md) · [Release status](next-major-release-plan.md#current-status) · [RC 23 release](https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.23)
+Trustspan 2.0 RC 23 is the packaged baseline for the [enterprise transition](project-planning.md). It includes the coordinator, console, Helm chart, CLI, and signed evidence histories. The release strategy records fixture and owned staging validation and the tenant qualification that remains. [Operator guide](trust-operations.md) · [Release status](next-major-release-plan.md#current-status) · [RC 23 release](https://github.com/iamfatness/Trustspan/tree/v2.0.0-rc.23)
 
 ## Delivery sequence
 

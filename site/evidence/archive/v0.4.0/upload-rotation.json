@@ -1,0 +1,1115 @@
+{
+  "schemaVersion": 1,
+  "profile": "upload-rotation",
+  "approvedBaseline": {
+    "case": "approved-baseline",
+    "sourceCommit": "ba12c180909cfcd03d31ea7f1683e04e02fa6cb9",
+    "runId": "7dd99344-900f-46d3-b193-446faf97f9e7",
+    "policySha256": "8ace1f232b518c8007d48c2e13f845a4197a878017d7adf37e957b31685f3dd7",
+    "fixtureSha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3",
+    "verdict": "pass",
+    "firstFinding": null,
+    "comparison": null,
+    "rules": [
+      {
+        "rule": "rotation.incomplete-not-committed",
+        "verdict": "pass",
+        "expected": {
+          "commits": 0
+        },
+        "observed": {
+          "commits": 0
+        }
+      },
+      {
+        "rule": "rotation.retry-committed-once",
+        "verdict": "pass",
+        "expected": {
+          "status": 201,
+          "commits": 1
+        },
+        "observed": {
+          "group": "X25519MLKEM768",
+          "status": 201,
+          "commits": 1
+        }
+      },
+      {
+        "rule": "rotation.retired-credential-denied",
+        "verdict": "pass",
+        "expected": {
+          "verdict": null,
+          "status": 403,
+          "commits": 0
+        },
+        "observed": {
+          "verdict": null,
+          "status": 403,
+          "commits": 0
+        }
+      },
+      {
+        "rule": "rotation.readback-integrity",
+        "verdict": "pass",
+        "expected": {
+          "status": 200,
+          "bytes": 4194304,
+          "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+        },
+        "observed": {
+          "status": 200,
+          "bytes": 4194304,
+          "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+        }
+      },
+      {
+        "rule": "rotation.replay-and-conflict",
+        "verdict": "pass",
+        "expected": {
+          "commits": 1,
+          "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+        },
+        "observed": {
+          "commits": 1,
+          "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+        }
+      },
+      {
+        "rule": "rotation.concurrent-and-lost-response",
+        "verdict": "pass",
+        "expected": {},
+        "observed": {}
+      },
+      {
+        "rule": "rotation.invalid-principal-and-digest",
+        "verdict": "pass",
+        "expected": {
+          "commits": 0
+        },
+        "observed": {
+          "commits": 0
+        }
+      },
+      {
+        "rule": "rotation.required-tls",
+        "verdict": "pass",
+        "expected": {
+          "groups": [
+            "X25519MLKEM768"
+          ],
+          "versions": [
+            "TLSv1.3"
+          ]
+        },
+        "observed": {
+          "groups": [
+            "X25519MLKEM768"
+          ],
+          "versions": [
+            "TLSv1.3"
+          ]
+        }
+      },
+      {
+        "rule": "https.hybrid",
+        "verdict": "pass",
+        "expected": {
+          "verdict": "pass",
+          "httpOutcome": "delivered",
+          "edgeGroup": "X25519MLKEM768",
+          "originGroup": "X25519MLKEM768"
+        },
+        "observed": {
+          "verdict": "pass",
+          "httpOutcome": "delivered",
+          "edgeGroup": "X25519MLKEM768",
+          "originGroup": "X25519MLKEM768"
+        }
+      },
+      {
+        "rule": "https.permitted-fallback",
+        "verdict": "pass",
+        "expected": {
+          "verdict": "pass",
+          "httpOutcome": "delivered",
+          "edgeGroup": "X25519",
+          "originGroup": "X25519"
+        },
+        "observed": {
+          "verdict": "pass",
+          "httpOutcome": "delivered",
+          "edgeGroup": "X25519",
+          "originGroup": "X25519"
+        }
+      },
+      {
+        "rule": "https.strict-classical-rejected",
+        "verdict": "pass",
+        "expected": {
+          "verdict": "fail",
+          "httpOutcome": "no-response",
+          "edgeGroup": null,
+          "originGroup": null
+        },
+        "observed": {
+          "verdict": "fail",
+          "httpOutcome": "no-response",
+          "edgeGroup": null,
+          "originGroup": null
+        }
+      },
+      {
+        "rule": "https.http-access-blocked",
+        "verdict": "pass",
+        "expected": {
+          "verdict": "unknown",
+          "httpOutcome": null,
+          "edgeGroup": "X25519MLKEM768",
+          "originGroup": null
+        },
+        "observed": {
+          "verdict": "unknown",
+          "httpOutcome": null,
+          "edgeGroup": "X25519MLKEM768",
+          "originGroup": null
+        }
+      },
+      {
+        "rule": "https.strict-classical-origin",
+        "verdict": "pass",
+        "expected": {
+          "verdict": "fail",
+          "httpOutcome": "delivered",
+          "edgeGroup": "X25519MLKEM768",
+          "originGroup": "X25519"
+        },
+        "observed": {
+          "verdict": "fail",
+          "httpOutcome": "delivered",
+          "edgeGroup": "X25519MLKEM768",
+          "originGroup": "X25519"
+        }
+      },
+      {
+        "rule": "https.unobserved-tunnel-transit",
+        "verdict": "pass",
+        "expected": {
+          "verdict": "unknown",
+          "httpOutcome": "delivered",
+          "edgeGroup": "X25519MLKEM768",
+          "originGroup": "X25519MLKEM768",
+          "transit": "unknown"
+        },
+        "observed": {
+          "verdict": "unknown",
+          "httpOutcome": "delivered",
+          "edgeGroup": "X25519MLKEM768",
+          "originGroup": "X25519MLKEM768",
+          "transit": "unknown"
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "case": "baseline",
+      "sourceCommit": "0f66b19db30ce2278da518b58948d2075cbe999d",
+      "runId": "74126eae-e211-49c3-9a9e-369503368b8c",
+      "policySha256": "8ace1f232b518c8007d48c2e13f845a4197a878017d7adf37e957b31685f3dd7",
+      "fixtureSha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3",
+      "verdict": "pass",
+      "firstFinding": null,
+      "comparison": null,
+      "rules": [
+        {
+          "rule": "rotation.incomplete-not-committed",
+          "verdict": "pass",
+          "expected": {
+            "commits": 0
+          },
+          "observed": {
+            "commits": 0
+          }
+        },
+        {
+          "rule": "rotation.retry-committed-once",
+          "verdict": "pass",
+          "expected": {
+            "status": 201,
+            "commits": 1
+          },
+          "observed": {
+            "group": "X25519MLKEM768",
+            "status": 201,
+            "commits": 1
+          }
+        },
+        {
+          "rule": "rotation.retired-credential-denied",
+          "verdict": "pass",
+          "expected": {
+            "verdict": null,
+            "status": 403,
+            "commits": 0
+          },
+          "observed": {
+            "verdict": null,
+            "status": 403,
+            "commits": 0
+          }
+        },
+        {
+          "rule": "rotation.readback-integrity",
+          "verdict": "pass",
+          "expected": {
+            "status": 200,
+            "bytes": 4194304,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          },
+          "observed": {
+            "status": 200,
+            "bytes": 4194304,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          }
+        },
+        {
+          "rule": "rotation.replay-and-conflict",
+          "verdict": "pass",
+          "expected": {
+            "commits": 1,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          },
+          "observed": {
+            "commits": 1,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          }
+        },
+        {
+          "rule": "rotation.concurrent-and-lost-response",
+          "verdict": "pass",
+          "expected": {},
+          "observed": {}
+        },
+        {
+          "rule": "rotation.invalid-principal-and-digest",
+          "verdict": "pass",
+          "expected": {
+            "commits": 0
+          },
+          "observed": {
+            "commits": 0
+          }
+        },
+        {
+          "rule": "rotation.required-tls",
+          "verdict": "pass",
+          "expected": {
+            "groups": [
+              "X25519MLKEM768"
+            ],
+            "versions": [
+              "TLSv1.3"
+            ]
+          },
+          "observed": {
+            "groups": [
+              "X25519MLKEM768"
+            ],
+            "versions": [
+              "TLSv1.3"
+            ]
+          }
+        },
+        {
+          "rule": "https.hybrid",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768"
+          },
+          "observed": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768"
+          }
+        },
+        {
+          "rule": "https.permitted-fallback",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519",
+            "originGroup": "X25519"
+          },
+          "observed": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519",
+            "originGroup": "X25519"
+          }
+        },
+        {
+          "rule": "https.strict-classical-rejected",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "fail",
+            "httpOutcome": "no-response",
+            "edgeGroup": null,
+            "originGroup": null
+          },
+          "observed": {
+            "verdict": "fail",
+            "httpOutcome": "no-response",
+            "edgeGroup": null,
+            "originGroup": null
+          }
+        },
+        {
+          "rule": "https.http-access-blocked",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "unknown",
+            "httpOutcome": null,
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": null
+          },
+          "observed": {
+            "verdict": "unknown",
+            "httpOutcome": null,
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": null
+          }
+        },
+        {
+          "rule": "https.strict-classical-origin",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "fail",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519"
+          },
+          "observed": {
+            "verdict": "fail",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519"
+          }
+        },
+        {
+          "rule": "https.unobserved-tunnel-transit",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "unknown",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768",
+            "transit": "unknown"
+          },
+          "observed": {
+            "verdict": "unknown",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768",
+            "transit": "unknown"
+          }
+        }
+      ]
+    },
+    {
+      "case": "candidate",
+      "sourceCommit": "0f66b19db30ce2278da518b58948d2075cbe999d",
+      "runId": "c3a4143e-6c40-4db0-b852-da18832ad0d6",
+      "policySha256": "8ace1f232b518c8007d48c2e13f845a4197a878017d7adf37e957b31685f3dd7",
+      "fixtureSha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3",
+      "verdict": "pass",
+      "firstFinding": null,
+      "comparison": {
+        "status": "compatible",
+        "baselineRunId": "7dd99344-900f-46d3-b193-446faf97f9e7",
+        "changes": []
+      },
+      "rules": [
+        {
+          "rule": "rotation.incomplete-not-committed",
+          "verdict": "pass",
+          "expected": {
+            "commits": 0
+          },
+          "observed": {
+            "commits": 0
+          }
+        },
+        {
+          "rule": "rotation.retry-committed-once",
+          "verdict": "pass",
+          "expected": {
+            "status": 201,
+            "commits": 1
+          },
+          "observed": {
+            "group": "X25519MLKEM768",
+            "status": 201,
+            "commits": 1
+          }
+        },
+        {
+          "rule": "rotation.retired-credential-denied",
+          "verdict": "pass",
+          "expected": {
+            "verdict": null,
+            "status": 403,
+            "commits": 0
+          },
+          "observed": {
+            "verdict": null,
+            "status": 403,
+            "commits": 0
+          }
+        },
+        {
+          "rule": "rotation.readback-integrity",
+          "verdict": "pass",
+          "expected": {
+            "status": 200,
+            "bytes": 4194304,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          },
+          "observed": {
+            "status": 200,
+            "bytes": 4194304,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          }
+        },
+        {
+          "rule": "rotation.replay-and-conflict",
+          "verdict": "pass",
+          "expected": {
+            "commits": 1,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          },
+          "observed": {
+            "commits": 1,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          }
+        },
+        {
+          "rule": "rotation.concurrent-and-lost-response",
+          "verdict": "pass",
+          "expected": {},
+          "observed": {}
+        },
+        {
+          "rule": "rotation.invalid-principal-and-digest",
+          "verdict": "pass",
+          "expected": {
+            "commits": 0
+          },
+          "observed": {
+            "commits": 0
+          }
+        },
+        {
+          "rule": "rotation.required-tls",
+          "verdict": "pass",
+          "expected": {
+            "groups": [
+              "X25519MLKEM768"
+            ],
+            "versions": [
+              "TLSv1.3"
+            ]
+          },
+          "observed": {
+            "groups": [
+              "X25519MLKEM768"
+            ],
+            "versions": [
+              "TLSv1.3"
+            ]
+          }
+        },
+        {
+          "rule": "https.hybrid",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768"
+          },
+          "observed": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768"
+          }
+        },
+        {
+          "rule": "https.permitted-fallback",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519",
+            "originGroup": "X25519"
+          },
+          "observed": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519",
+            "originGroup": "X25519"
+          }
+        },
+        {
+          "rule": "https.strict-classical-rejected",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "fail",
+            "httpOutcome": "no-response",
+            "edgeGroup": null,
+            "originGroup": null
+          },
+          "observed": {
+            "verdict": "fail",
+            "httpOutcome": "no-response",
+            "edgeGroup": null,
+            "originGroup": null
+          }
+        },
+        {
+          "rule": "https.http-access-blocked",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "unknown",
+            "httpOutcome": null,
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": null
+          },
+          "observed": {
+            "verdict": "unknown",
+            "httpOutcome": null,
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": null
+          }
+        },
+        {
+          "rule": "https.strict-classical-origin",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "fail",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519"
+          },
+          "observed": {
+            "verdict": "fail",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519"
+          }
+        },
+        {
+          "rule": "https.unobserved-tunnel-transit",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "unknown",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768",
+            "transit": "unknown"
+          },
+          "observed": {
+            "verdict": "unknown",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768",
+            "transit": "unknown"
+          }
+        },
+        {
+          "rule": "baseline.comparison",
+          "verdict": "pass",
+          "expected": null,
+          "observed": null
+        }
+      ]
+    },
+    {
+      "case": "failure",
+      "sourceCommit": "0f66b19db30ce2278da518b58948d2075cbe999d",
+      "runId": "4ad58e4d-7c81-4568-8475-22abd03a1074",
+      "policySha256": "8ace1f232b518c8007d48c2e13f845a4197a878017d7adf37e957b31685f3dd7",
+      "fixtureSha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3",
+      "verdict": "fail",
+      "firstFinding": "rotation.retired-credential-denied",
+      "comparison": {
+        "status": "compatible",
+        "baselineRunId": "7dd99344-900f-46d3-b193-446faf97f9e7",
+        "changes": [
+          {
+            "rule": "rotation.retired-credential-denied",
+            "before": "pass",
+            "after": "fail",
+            "previous": {
+              "verdict": null,
+              "status": 403,
+              "commits": 0
+            },
+            "current": {
+              "verdict": null,
+              "status": 201,
+              "commits": 1
+            }
+          }
+        ]
+      },
+      "rules": [
+        {
+          "rule": "rotation.incomplete-not-committed",
+          "verdict": "pass",
+          "expected": {
+            "commits": 0
+          },
+          "observed": {
+            "commits": 0
+          }
+        },
+        {
+          "rule": "rotation.retry-committed-once",
+          "verdict": "pass",
+          "expected": {
+            "status": 201,
+            "commits": 1
+          },
+          "observed": {
+            "group": "X25519MLKEM768",
+            "status": 201,
+            "commits": 1
+          }
+        },
+        {
+          "rule": "rotation.retired-credential-denied",
+          "verdict": "fail",
+          "expected": {
+            "verdict": null,
+            "status": 403,
+            "commits": 0
+          },
+          "observed": {
+            "verdict": null,
+            "status": 201,
+            "commits": 1
+          }
+        },
+        {
+          "rule": "rotation.readback-integrity",
+          "verdict": "pass",
+          "expected": {
+            "status": 200,
+            "bytes": 4194304,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          },
+          "observed": {
+            "status": 200,
+            "bytes": 4194304,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          }
+        },
+        {
+          "rule": "rotation.replay-and-conflict",
+          "verdict": "pass",
+          "expected": {
+            "commits": 1,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          },
+          "observed": {
+            "commits": 1,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          }
+        },
+        {
+          "rule": "rotation.concurrent-and-lost-response",
+          "verdict": "pass",
+          "expected": {},
+          "observed": {}
+        },
+        {
+          "rule": "rotation.invalid-principal-and-digest",
+          "verdict": "pass",
+          "expected": {
+            "commits": 0
+          },
+          "observed": {
+            "commits": 0
+          }
+        },
+        {
+          "rule": "rotation.required-tls",
+          "verdict": "pass",
+          "expected": {
+            "groups": [
+              "X25519MLKEM768"
+            ],
+            "versions": [
+              "TLSv1.3"
+            ]
+          },
+          "observed": {
+            "groups": [
+              "X25519MLKEM768"
+            ],
+            "versions": [
+              "TLSv1.3"
+            ]
+          }
+        },
+        {
+          "rule": "https.hybrid",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768"
+          },
+          "observed": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768"
+          }
+        },
+        {
+          "rule": "https.permitted-fallback",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519",
+            "originGroup": "X25519"
+          },
+          "observed": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519",
+            "originGroup": "X25519"
+          }
+        },
+        {
+          "rule": "https.strict-classical-rejected",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "fail",
+            "httpOutcome": "no-response",
+            "edgeGroup": null,
+            "originGroup": null
+          },
+          "observed": {
+            "verdict": "fail",
+            "httpOutcome": "no-response",
+            "edgeGroup": null,
+            "originGroup": null
+          }
+        },
+        {
+          "rule": "https.http-access-blocked",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "unknown",
+            "httpOutcome": null,
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": null
+          },
+          "observed": {
+            "verdict": "unknown",
+            "httpOutcome": null,
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": null
+          }
+        },
+        {
+          "rule": "https.strict-classical-origin",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "fail",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519"
+          },
+          "observed": {
+            "verdict": "fail",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519"
+          }
+        },
+        {
+          "rule": "https.unobserved-tunnel-transit",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "unknown",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768",
+            "transit": "unknown"
+          },
+          "observed": {
+            "verdict": "unknown",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768",
+            "transit": "unknown"
+          }
+        },
+        {
+          "rule": "baseline.comparison",
+          "verdict": "pass",
+          "expected": null,
+          "observed": null
+        }
+      ]
+    },
+    {
+      "case": "unknown",
+      "sourceCommit": "0f66b19db30ce2278da518b58948d2075cbe999d",
+      "runId": "5598128f-8442-4855-8d7d-5b46c25645f1",
+      "policySha256": "8ace1f232b518c8007d48c2e13f845a4197a878017d7adf37e957b31685f3dd7",
+      "fixtureSha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3",
+      "verdict": "unknown",
+      "firstFinding": "https.hybrid",
+      "comparison": {
+        "status": "compatible",
+        "baselineRunId": "7dd99344-900f-46d3-b193-446faf97f9e7",
+        "changes": [
+          {
+            "rule": "https.hybrid",
+            "before": "pass",
+            "after": "unknown",
+            "previous": {
+              "verdict": "pass",
+              "httpOutcome": "delivered",
+              "edgeGroup": "X25519MLKEM768",
+              "originGroup": "X25519MLKEM768"
+            },
+            "current": {
+              "verdict": "unknown",
+              "httpOutcome": "delivered",
+              "edgeGroup": "X25519MLKEM768",
+              "originGroup": null
+            }
+          }
+        ]
+      },
+      "rules": [
+        {
+          "rule": "rotation.incomplete-not-committed",
+          "verdict": "pass",
+          "expected": {
+            "commits": 0
+          },
+          "observed": {
+            "commits": 0
+          }
+        },
+        {
+          "rule": "rotation.retry-committed-once",
+          "verdict": "pass",
+          "expected": {
+            "status": 201,
+            "commits": 1
+          },
+          "observed": {
+            "group": "X25519MLKEM768",
+            "status": 201,
+            "commits": 1
+          }
+        },
+        {
+          "rule": "rotation.retired-credential-denied",
+          "verdict": "pass",
+          "expected": {
+            "verdict": null,
+            "status": 403,
+            "commits": 0
+          },
+          "observed": {
+            "verdict": null,
+            "status": 403,
+            "commits": 0
+          }
+        },
+        {
+          "rule": "rotation.readback-integrity",
+          "verdict": "pass",
+          "expected": {
+            "status": 200,
+            "bytes": 4194304,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          },
+          "observed": {
+            "status": 200,
+            "bytes": 4194304,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          }
+        },
+        {
+          "rule": "rotation.replay-and-conflict",
+          "verdict": "pass",
+          "expected": {
+            "commits": 1,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          },
+          "observed": {
+            "commits": 1,
+            "sha256": "4f1f8b605b8fd4ba8b9a16234a54da5a4cb15268d08bcc7dc8acd84a0d90bea3"
+          }
+        },
+        {
+          "rule": "rotation.concurrent-and-lost-response",
+          "verdict": "pass",
+          "expected": {},
+          "observed": {}
+        },
+        {
+          "rule": "rotation.invalid-principal-and-digest",
+          "verdict": "pass",
+          "expected": {
+            "commits": 0
+          },
+          "observed": {
+            "commits": 0
+          }
+        },
+        {
+          "rule": "rotation.required-tls",
+          "verdict": "pass",
+          "expected": {
+            "groups": [
+              "X25519MLKEM768"
+            ],
+            "versions": [
+              "TLSv1.3"
+            ]
+          },
+          "observed": {
+            "groups": [
+              "X25519MLKEM768"
+            ],
+            "versions": [
+              "TLSv1.3"
+            ]
+          }
+        },
+        {
+          "rule": "https.hybrid",
+          "verdict": "unknown",
+          "expected": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768"
+          },
+          "observed": {
+            "verdict": "unknown",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": null
+          }
+        },
+        {
+          "rule": "https.permitted-fallback",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519",
+            "originGroup": "X25519"
+          },
+          "observed": {
+            "verdict": "pass",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519",
+            "originGroup": "X25519"
+          }
+        },
+        {
+          "rule": "https.strict-classical-rejected",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "fail",
+            "httpOutcome": "no-response",
+            "edgeGroup": null,
+            "originGroup": null
+          },
+          "observed": {
+            "verdict": "fail",
+            "httpOutcome": "no-response",
+            "edgeGroup": null,
+            "originGroup": null
+          }
+        },
+        {
+          "rule": "https.http-access-blocked",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "unknown",
+            "httpOutcome": null,
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": null
+          },
+          "observed": {
+            "verdict": "unknown",
+            "httpOutcome": null,
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": null
+          }
+        },
+        {
+          "rule": "https.strict-classical-origin",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "fail",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519"
+          },
+          "observed": {
+            "verdict": "fail",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519"
+          }
+        },
+        {
+          "rule": "https.unobserved-tunnel-transit",
+          "verdict": "pass",
+          "expected": {
+            "verdict": "unknown",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768",
+            "transit": "unknown"
+          },
+          "observed": {
+            "verdict": "unknown",
+            "httpOutcome": "delivered",
+            "edgeGroup": "X25519MLKEM768",
+            "originGroup": "X25519MLKEM768",
+            "transit": "unknown"
+          }
+        },
+        {
+          "rule": "baseline.comparison",
+          "verdict": "pass",
+          "expected": null,
+          "observed": null
+        }
+      ]
+    }
+  ]
+}

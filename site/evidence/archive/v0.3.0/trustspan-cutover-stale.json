@@ -1,0 +1,1049 @@
+{
+  "schemaVersion": 1,
+  "runId": "c6fb203f-ceb0-4e9e-9e43-6921b737638d",
+  "recordedAt": "2026-11-29T03:24:33.179Z",
+  "sourceCommit": "4d409872d5b7f4a1b0a6aa896db700b38382693f",
+  "tools": {
+    "node": "v24.22.3"
+  },
+  "rules": [
+    {
+      "id": "trust-chain.known-good-a.client-to-proxy",
+      "scenarioId": "known-good-a",
+      "hopIds": [
+        "client-to-proxy"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "evidence": [
+        "cutover.json#known-good-a"
+      ]
+    },
+    {
+      "id": "trust-chain.known-good-a.proxy-to-origin",
+      "scenarioId": "known-good-a",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "A"
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "A"
+      },
+      "evidence": [
+        "cutover.json#known-good-a"
+      ]
+    },
+    {
+      "id": "trust-chain.known-good-a.trust-revision",
+      "scenarioId": "known-good-a",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": "a-only",
+      "observed": "a-only",
+      "evidence": [
+        "cutover.json#known-good-a"
+      ]
+    },
+    {
+      "id": "trust-chain.known-good-a.workload",
+      "scenarioId": "known-good-a",
+      "hopIds": [
+        "client-to-proxy",
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "delivered",
+        "httpStatus": 200,
+        "receiptVerified": true,
+        "bytes": 41,
+        "sha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999"
+      },
+      "observed": {
+        "outcome": "delivered",
+        "httpStatus": 200,
+        "receiptVerified": true,
+        "bytes": 41,
+        "sha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999"
+      },
+      "evidence": [
+        "cutover.json#known-good-a"
+      ]
+    },
+    {
+      "id": "trust-chain.overlap-a.client-to-proxy",
+      "scenarioId": "overlap-a",
+      "hopIds": [
+        "client-to-proxy"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "evidence": [
+        "cutover.json#overlap-a"
+      ]
+    },
+    {
+      "id": "trust-chain.overlap-a.proxy-to-origin",
+      "scenarioId": "overlap-a",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "A"
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "A"
+      },
+      "evidence": [
+        "cutover.json#overlap-a"
+      ]
+    },
+    {
+      "id": "trust-chain.overlap-a.trust-revision",
+      "scenarioId": "overlap-a",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": "a-and-b",
+      "observed": "a-and-b",
+      "evidence": [
+        "cutover.json#overlap-a"
+      ]
+    },
+    {
+      "id": "trust-chain.overlap-a.workload",
+      "scenarioId": "overlap-a",
+      "hopIds": [
+        "client-to-proxy",
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "delivered",
+        "httpStatus": 200,
+        "receiptVerified": true,
+        "bytes": 41,
+        "sha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999"
+      },
+      "observed": {
+        "outcome": "delivered",
+        "httpStatus": 200,
+        "receiptVerified": true,
+        "bytes": 41,
+        "sha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999"
+      },
+      "evidence": [
+        "cutover.json#overlap-a"
+      ]
+    },
+    {
+      "id": "trust-chain.overlap-b.client-to-proxy",
+      "scenarioId": "overlap-b",
+      "hopIds": [
+        "client-to-proxy"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "evidence": [
+        "cutover.json#overlap-b"
+      ]
+    },
+    {
+      "id": "trust-chain.overlap-b.proxy-to-origin",
+      "scenarioId": "overlap-b",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "B"
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "B"
+      },
+      "evidence": [
+        "cutover.json#overlap-b"
+      ]
+    },
+    {
+      "id": "trust-chain.overlap-b.trust-revision",
+      "scenarioId": "overlap-b",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": "a-and-b",
+      "observed": "a-and-b",
+      "evidence": [
+        "cutover.json#overlap-b"
+      ]
+    },
+    {
+      "id": "trust-chain.overlap-b.workload",
+      "scenarioId": "overlap-b",
+      "hopIds": [
+        "client-to-proxy",
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "delivered",
+        "httpStatus": 200,
+        "receiptVerified": true,
+        "bytes": 41,
+        "sha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999"
+      },
+      "observed": {
+        "outcome": "delivered",
+        "httpStatus": 200,
+        "receiptVerified": true,
+        "bytes": 41,
+        "sha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999"
+      },
+      "evidence": [
+        "cutover.json#overlap-b"
+      ]
+    },
+    {
+      "id": "trust-chain.cutover-b.client-to-proxy",
+      "scenarioId": "cutover-b",
+      "hopIds": [
+        "client-to-proxy"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "evidence": [
+        "cutover.json#cutover-b"
+      ]
+    },
+    {
+      "id": "trust-chain.cutover-b.proxy-to-origin",
+      "scenarioId": "cutover-b",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "fail",
+      "reason": "untrusted-chain",
+      "expected": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "B"
+      },
+      "observed": {
+        "outcome": "untrusted-chain",
+        "identity": "origin.trustspan.test"
+      },
+      "evidence": [
+        "cutover.json#cutover-b"
+      ]
+    },
+    {
+      "id": "trust-chain.cutover-b.trust-revision",
+      "scenarioId": "cutover-b",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "fail",
+      "reason": "unexpected-proxy-trust-revision",
+      "expected": "a-and-b",
+      "observed": "a-only",
+      "evidence": [
+        "cutover.json#cutover-b"
+      ]
+    },
+    {
+      "id": "trust-chain.cutover-b.workload",
+      "scenarioId": "cutover-b",
+      "hopIds": [
+        "client-to-proxy",
+        "proxy-to-origin"
+      ],
+      "verdict": "fail",
+      "reason": "workload-outcome-changed",
+      "expected": {
+        "outcome": "delivered",
+        "httpStatus": 200,
+        "receiptVerified": true,
+        "bytes": 41,
+        "sha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999"
+      },
+      "observed": {
+        "outcome": "gateway-error",
+        "httpStatus": 502,
+        "receiptVerified": false,
+        "bytes": null,
+        "sha256": null
+      },
+      "evidence": [
+        "cutover.json#cutover-b"
+      ]
+    },
+    {
+      "id": "trust-chain.retained-b.client-to-proxy",
+      "scenarioId": "retained-b",
+      "hopIds": [
+        "client-to-proxy"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "evidence": [
+        "cutover.json#retained-b"
+      ]
+    },
+    {
+      "id": "trust-chain.retained-b.proxy-to-origin",
+      "scenarioId": "retained-b",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "B"
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "B"
+      },
+      "evidence": [
+        "cutover.json#retained-b"
+      ]
+    },
+    {
+      "id": "trust-chain.retained-b.trust-revision",
+      "scenarioId": "retained-b",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": "b-only",
+      "observed": "b-only",
+      "evidence": [
+        "cutover.json#retained-b"
+      ]
+    },
+    {
+      "id": "trust-chain.retained-b.workload",
+      "scenarioId": "retained-b",
+      "hopIds": [
+        "client-to-proxy",
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "delivered",
+        "httpStatus": 200,
+        "receiptVerified": true,
+        "bytes": 41,
+        "sha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999"
+      },
+      "observed": {
+        "outcome": "delivered",
+        "httpStatus": 200,
+        "receiptVerified": true,
+        "bytes": 41,
+        "sha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999"
+      },
+      "evidence": [
+        "cutover.json#retained-b"
+      ]
+    },
+    {
+      "id": "trust-chain.retired-a.client-to-proxy",
+      "scenarioId": "retired-a",
+      "hopIds": [
+        "client-to-proxy"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "evidence": [
+        "cutover.json#retired-a"
+      ]
+    },
+    {
+      "id": "trust-chain.retired-a.proxy-to-origin",
+      "scenarioId": "retired-a",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "untrusted-chain",
+        "identity": "origin.trustspan.test"
+      },
+      "observed": {
+        "outcome": "untrusted-chain",
+        "identity": "origin.trustspan.test"
+      },
+      "evidence": [
+        "cutover.json#retired-a"
+      ]
+    },
+    {
+      "id": "trust-chain.retired-a.trust-revision",
+      "scenarioId": "retired-a",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": "b-only",
+      "observed": "b-only",
+      "evidence": [
+        "cutover.json#retired-a"
+      ]
+    },
+    {
+      "id": "trust-chain.retired-a.workload",
+      "scenarioId": "retired-a",
+      "hopIds": [
+        "client-to-proxy",
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "gateway-error",
+        "httpStatus": 502,
+        "receiptVerified": false
+      },
+      "observed": {
+        "outcome": "gateway-error",
+        "httpStatus": 502,
+        "receiptVerified": false
+      },
+      "evidence": [
+        "cutover.json#retired-a"
+      ]
+    },
+    {
+      "id": "trust-chain.wrong-name.client-to-proxy",
+      "scenarioId": "wrong-name",
+      "hopIds": [
+        "client-to-proxy"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "evidence": [
+        "cutover.json#wrong-name"
+      ]
+    },
+    {
+      "id": "trust-chain.wrong-name.proxy-to-origin",
+      "scenarioId": "wrong-name",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "identity-mismatch",
+        "identity": "origin.trustspan.test"
+      },
+      "observed": {
+        "outcome": "identity-mismatch",
+        "identity": "origin.trustspan.test"
+      },
+      "evidence": [
+        "cutover.json#wrong-name"
+      ]
+    },
+    {
+      "id": "trust-chain.wrong-name.trust-revision",
+      "scenarioId": "wrong-name",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": "b-only",
+      "observed": "b-only",
+      "evidence": [
+        "cutover.json#wrong-name"
+      ]
+    },
+    {
+      "id": "trust-chain.wrong-name.workload",
+      "scenarioId": "wrong-name",
+      "hopIds": [
+        "client-to-proxy",
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "gateway-error",
+        "httpStatus": 502,
+        "receiptVerified": false
+      },
+      "observed": {
+        "outcome": "gateway-error",
+        "httpStatus": 502,
+        "receiptVerified": false
+      },
+      "evidence": [
+        "cutover.json#wrong-name"
+      ]
+    },
+    {
+      "id": "trust-chain.disallowed-group.client-to-proxy",
+      "scenarioId": "disallowed-group",
+      "hopIds": [
+        "client-to-proxy"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "evidence": [
+        "cutover.json#disallowed-group"
+      ]
+    },
+    {
+      "id": "trust-chain.disallowed-group.proxy-to-origin",
+      "scenarioId": "disallowed-group",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "disallowed-group",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519",
+        "fresh": true,
+        "anchor": "B"
+      },
+      "observed": {
+        "outcome": "disallowed-group",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519",
+        "fresh": true,
+        "anchor": "B"
+      },
+      "evidence": [
+        "cutover.json#disallowed-group"
+      ]
+    },
+    {
+      "id": "trust-chain.disallowed-group.trust-revision",
+      "scenarioId": "disallowed-group",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": "b-only",
+      "observed": "b-only",
+      "evidence": [
+        "cutover.json#disallowed-group"
+      ]
+    },
+    {
+      "id": "trust-chain.disallowed-group.workload",
+      "scenarioId": "disallowed-group",
+      "hopIds": [
+        "client-to-proxy",
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "gateway-error",
+        "httpStatus": 502,
+        "receiptVerified": false
+      },
+      "observed": {
+        "outcome": "gateway-error",
+        "httpStatus": 502,
+        "receiptVerified": false
+      },
+      "evidence": [
+        "cutover.json#disallowed-group"
+      ]
+    },
+    {
+      "id": "trust-chain.http-denial.client-to-proxy",
+      "scenarioId": "http-denial",
+      "hopIds": [
+        "client-to-proxy"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "evidence": [
+        "cutover.json#http-denial"
+      ]
+    },
+    {
+      "id": "trust-chain.http-denial.proxy-to-origin",
+      "scenarioId": "http-denial",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "B"
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "B"
+      },
+      "evidence": [
+        "cutover.json#http-denial"
+      ]
+    },
+    {
+      "id": "trust-chain.http-denial.trust-revision",
+      "scenarioId": "http-denial",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": "b-only",
+      "observed": "b-only",
+      "evidence": [
+        "cutover.json#http-denial"
+      ]
+    },
+    {
+      "id": "trust-chain.http-denial.workload",
+      "scenarioId": "http-denial",
+      "hopIds": [
+        "client-to-proxy",
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "access-denied",
+        "httpStatus": 403,
+        "receiptVerified": false
+      },
+      "observed": {
+        "outcome": "access-denied",
+        "httpStatus": 403,
+        "receiptVerified": false
+      },
+      "evidence": [
+        "cutover.json#http-denial"
+      ]
+    },
+    {
+      "id": "trust-chain.bad-receipt.client-to-proxy",
+      "scenarioId": "bad-receipt",
+      "hopIds": [
+        "client-to-proxy"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "proxy.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true
+      },
+      "evidence": [
+        "cutover.json#bad-receipt"
+      ]
+    },
+    {
+      "id": "trust-chain.bad-receipt.proxy-to-origin",
+      "scenarioId": "bad-receipt",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "B"
+      },
+      "observed": {
+        "outcome": "verified",
+        "identity": "origin.trustspan.test",
+        "tlsVersion": "TLSv1.3",
+        "group": "X25519MLKEM768",
+        "fresh": true,
+        "anchor": "B"
+      },
+      "evidence": [
+        "cutover.json#bad-receipt"
+      ]
+    },
+    {
+      "id": "trust-chain.bad-receipt.trust-revision",
+      "scenarioId": "bad-receipt",
+      "hopIds": [
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": "b-only",
+      "observed": "b-only",
+      "evidence": [
+        "cutover.json#bad-receipt"
+      ]
+    },
+    {
+      "id": "trust-chain.bad-receipt.workload",
+      "scenarioId": "bad-receipt",
+      "hopIds": [
+        "client-to-proxy",
+        "proxy-to-origin"
+      ],
+      "verdict": "pass",
+      "reason": "matched",
+      "expected": {
+        "outcome": "integrity-failed",
+        "httpStatus": 200,
+        "integrityMismatch": true
+      },
+      "observed": {
+        "outcome": "integrity-failed",
+        "httpStatus": 200,
+        "integrityMismatch": true
+      },
+      "evidence": [
+        "cutover.json#bad-receipt"
+      ]
+    },
+    {
+      "id": "baseline.comparison",
+      "verdict": "pass",
+      "reason": "matched",
+      "evidence": []
+    }
+  ],
+  "profile": "trust-chain-cutover",
+  "scenarioVersion": 1,
+  "targetId": "trustspan-reference",
+  "topologyId": "tls-terminating-proxy-v1",
+  "policySha256": "08cf854e81897489807d73d89646a1ac7bbe5057b84c926f270f36c7c8d07dc7",
+  "fixtureSha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999",
+  "fixture": "stale-origin-trust",
+  "adapter": "reference",
+  "comparison": {
+    "status": "compatible",
+    "baselineRunId": "bd9954f8-fb5c-4941-9bc6-778d2a9380af",
+    "differences": [
+      {
+        "id": "trust-chain.cutover-b.proxy-to-origin",
+        "scenarioId": "cutover-b",
+        "hopIds": [
+          "proxy-to-origin"
+        ],
+        "previous": {
+          "verdict": "pass",
+          "reason": "matched",
+          "observed": {
+            "outcome": "verified",
+            "identity": "origin.trustspan.test",
+            "tlsVersion": "TLSv1.3",
+            "group": "X25519MLKEM768",
+            "fresh": true,
+            "anchor": "B"
+          }
+        },
+        "current": {
+          "verdict": "fail",
+          "reason": "untrusted-chain",
+          "observed": {
+            "outcome": "untrusted-chain",
+            "identity": "origin.trustspan.test"
+          }
+        },
+        "evidence": [
+          "cutover.json#cutover-b"
+        ]
+      },
+      {
+        "id": "trust-chain.cutover-b.trust-revision",
+        "scenarioId": "cutover-b",
+        "hopIds": [
+          "proxy-to-origin"
+        ],
+        "previous": {
+          "verdict": "pass",
+          "reason": "matched",
+          "observed": "a-and-b"
+        },
+        "current": {
+          "verdict": "fail",
+          "reason": "unexpected-proxy-trust-revision",
+          "observed": "a-only"
+        },
+        "evidence": [
+          "cutover.json#cutover-b"
+        ]
+      },
+      {
+        "id": "trust-chain.cutover-b.workload",
+        "scenarioId": "cutover-b",
+        "hopIds": [
+          "client-to-proxy",
+          "proxy-to-origin"
+        ],
+        "previous": {
+          "verdict": "pass",
+          "reason": "matched",
+          "observed": {
+            "outcome": "delivered",
+            "httpStatus": 200,
+            "receiptVerified": true,
+            "bytes": 41,
+            "sha256": "f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999"
+          }
+        },
+        "current": {
+          "verdict": "fail",
+          "reason": "workload-outcome-changed",
+          "observed": {
+            "outcome": "gateway-error",
+            "httpStatus": 502,
+            "receiptVerified": false,
+            "bytes": null,
+            "sha256": null
+          }
+        },
+        "evidence": [
+          "cutover.json#cutover-b"
+        ]
+      }
+    ]
+  },
+  "verdict": "fail",
+  "firstFinding": {
+    "id": "trust-chain.cutover-b.proxy-to-origin",
+    "scenarioId": "cutover-b",
+    "hopIds": [
+      "proxy-to-origin"
+    ],
+    "verdict": "fail",
+    "reason": "untrusted-chain",
+    "expected": {
+      "outcome": "verified",
+      "identity": "origin.trustspan.test",
+      "tlsVersion": "TLSv1.3",
+      "group": "X25519MLKEM768",
+      "fresh": true,
+      "anchor": "B"
+    },
+    "observed": {
+      "outcome": "untrusted-chain",
+      "identity": "origin.trustspan.test"
+    },
+    "evidence": [
+      "cutover.json#cutover-b"
+    ]
+  }
+}
