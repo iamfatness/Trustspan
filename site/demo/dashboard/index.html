@@ -10,8 +10,8 @@
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/demo/console.css">
   <link rel="stylesheet" href="/demo/checkout.css?v=console">
-  <link rel="stylesheet" href="/demo/workspace.css?v=certificate-lifecycle">
-  <script type="module" src="/demo/workspace.mjs?v=cyclonedx-import"></script>
+  <link rel="stylesheet" href="/demo/workspace.css?v=impact-lookup">
+  <script type="module" src="/demo/workspace.mjs?v=impact-lookup"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -29,6 +29,7 @@
         <a href="#dashboard" aria-current="page">Dashboard</a>
         <a href="#incidents">Work queue</a>
         <a href="#inventory">Inventory</a>
+        <a href="#impact-lookup">Rotation impact</a>
         <a href="#coverage">Trust coverage</a>
         <a href="#transition">TLS transition</a>
         <a href="#integrations">Integrations</a>
@@ -53,6 +54,11 @@
             <h2>Follow the certificate lifecycle</h2>
             <p>Find an expiring certificate, issue and deploy its replacement, then verify recovery after a failed order lookup.</p>
             <a class="demo-link-button" href="#certificate-lifecycle">Start the certificate lifecycle</a>
+          </div>
+          <div>
+            <h2>What breaks if I rotate this?</h2>
+            <p>Paste a certificate, server key, CA bundle, SSH, token, webhook or artifact signing key. See every affected workflow, its owner, and the paths Trustspan cannot vouch for.</p>
+            <a class="demo-link-button" href="#impact-lookup">Look up rotation impact</a>
           </div>
         </section>
         <details class="workspace-walkthroughs">
@@ -128,141 +134,273 @@
         </div>
       </section>
       <section id="workspace-coverage" aria-labelledby="workspace-title" hidden>
-        <p>Follow a checkout dependency as its source expires. Inspect what verifiers load and use during a key rollover, and compare cryptographic inventory before and after rotation.</p>
-        <section class="incident-detail" aria-labelledby="partner-review-title">
-          <h2 id="partner-review-title">Signed partner-order recovery</h2>
-          <p>Inspect how an installed coordinator verified the route configuration, response handoff, and acknowledgment of the same order.</p>
+        <p class="coverage-intro">Three questions a security or platform lead asks before a cryptographic change. Each answer replays signed fixture or Trustspan-owned staging evidence for synthetic workflows. Open <strong>Inspect evidence</strong> under a walkthrough to see the signed records behind it.</p>
+        <nav class="coverage-index" aria-label="Coverage walkthroughs">
+          <a href="#coverage?walkthrough=cbom">1. Does our CBOM match what is running?</a>
+          <a href="#coverage?walkthrough=migration">2. How far along is our algorithm migration?</a>
+          <a href="#coverage?walkthrough=portfolio">3. What goes in the audit report?</a>
+        </nav>
+        <section class="incident-detail coverage-walkthrough" id="coverage-cbom" aria-labelledby="coverage-cbom-title">
+          <p class="eyebrow">Walkthrough 1 · Trustspan-owned staging · synthetic checkout</p>
+          <h2 id="coverage-cbom-title" tabindex="-1">Does our CBOM match what is running?</h2>
+          <p>A team declared its checkout certificate and server key in a CycloneDX CBOM. Trustspan compares that declaration with the certificate and key a signed HTTPS probe saw at four moments during a rotation.</p>
+          <ol class="coverage-steps" id="cbom-steps" aria-label="Rotation checkpoints"></ol>
+          <p id="cbom-walk-status" class="notice" role="status" aria-live="polite"></p>
+          <div id="cbom-walk-results" hidden>
+            <h3 id="cbom-walk-heading"></h3>
+            <p id="cbom-walk-summary"></p>
+            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="cbom-walk-heading">
+              <table class="compare-table">
+                <thead><tr><th scope="col">Asset</th><th scope="col">Declared in CycloneDX</th><th scope="col">Observed by Trustspan</th><th scope="col">Result</th></tr></thead>
+                <tbody id="cbom-walk-rows"></tbody>
+              </table>
+            </div>
+            <p class="notice" id="cbom-walk-meta"></p>
+            <div class="actions">
+              <button type="button" class="plain" id="cbom-walk-previous">Previous checkpoint</button>
+              <button type="button" id="cbom-walk-next">Next checkpoint</button>
+            </div>
+          </div>
+          <details class="coverage-evidence" id="coverage-cbom-evidence">
+            <summary>Inspect evidence</summary>
+            <p class="notice">The signed records behind this walkthrough, plus the CycloneDX export from a separate fixture rotation.</p>
+            <div class="demo-grid">
+              <section class="incident-detail" aria-labelledby="cyclonedx-fixture-title">
+                <h3 id="cyclonedx-fixture-title" tabindex="-1">Imported checkout trust material</h3>
+                <p>Compare CycloneDX declarations and signed HTTPS fingerprints for a synthetic checkout in Trustspan-owned Kubernetes staging.</p>
+                <p id="cyclonedx-fixture-status" class="notice" role="status"></p>
+                <button id="cyclonedx-fixture-retry" type="button" hidden>Retry loading checkpoints</button>
+                <div id="cyclonedx-fixture-results" hidden>
+                  <div class="trust-field">
+                    <label for="cyclonedx-fixture-checkpoint">Checkout inventory checkpoint</label>
+                    <select id="cyclonedx-fixture-checkpoint">
+                      <option value="earlyProbe">Replacement key observed</option>
+                      <option value="differentLeaf">Previous certificate and key</option>
+                      <option value="unknownPublicKey">Server key Unknown</option>
+                      <option value="recovered">Reissued · same key</option>
+                    </select>
+                  </div>
+                  <dl class="incident-facts" id="cyclonedx-fixture-facts" aria-live="polite"></dl>
+                </div>
+                <p><a href="/evidence/staging-cyclonedx-import.json" download>Download the signed inventory and workflow health</a></p>
+              </section>
+              <section class="incident-detail" aria-labelledby="cbom-fixture-title">
+                <h3 id="cbom-fixture-title">CycloneDX export before and after a key retirement</h3>
+                <p id="cbom-fixture-status" class="notice" role="status"></p>
+                <div id="cbom-fixture-results" hidden>
+                  <div class="trust-field">
+                    <label for="cbom-fixture-checkpoint">Rotation inventory checkpoint</label>
+                    <select id="cbom-fixture-checkpoint">
+                      <option value="before:rotation-east">East · before retirement</option>
+                      <option value="after:rotation-east">East · after retirement</option>
+                      <option value="before:rotation-west">West · before retirement</option>
+                      <option value="after:rotation-west">West · after retirement</option>
+                    </select>
+                  </div>
+                  <dl class="incident-facts" id="cbom-fixture-facts" aria-live="polite"></dl>
+                </div>
+                <p><a href="/evidence/emergency-rotation.json">Open the signed rotation and CycloneDX evidence</a></p>
+              </section>
+            </div>
+          </details>
+        </section>
+        <section class="incident-detail coverage-walkthrough" id="coverage-migration" aria-labelledby="coverage-migration-title">
+          <p class="eyebrow">Walkthrough 2 · signed fixture lookups · synthetic workflows</p>
+          <h2 id="coverage-migration-title" tabindex="-1">How far along is our algorithm migration?</h2>
+          <p>Trustspan asks one question per algorithm: which workflows use it according to current signed evidence, and where is coverage Unknown? Run the recorded lookups to compare TLS, SSH, token, webhook and artifact signing in one place.</p>
           <div class="actions">
-            <button type="button" id="partner-review-load">Load signed fixture</button>
-            <a href="/evidence/partner-order-review.json" download>Download fixture for offline replay</a>
+            <button type="button" id="migration-run">Run 11 recorded lookups</button>
+            <a href="#transition">See negotiated TLS groups</a>
           </div>
-          <p id="partner-review-status" class="notice" role="status"></p>
-          <dl class="incident-facts" id="partner-review-facts" hidden></dl>
-        </section>
-        <section class="incident-detail" aria-labelledby="portfolio-fixture-title">
-          <h2 id="portfolio-fixture-title">Signed workflow portfolio</h2>
-          <p>Compare two synthetic checkout workflows at each reporting cutoff. The review includes incidents already open at the start.</p>
-          <p id="portfolio-fixture-status" class="notice" role="status"></p>
-          <div id="portfolio-fixture-results" hidden>
-            <div class="trust-field">
-              <label for="portfolio-fixture-checkpoint">Portfolio checkpoint</label>
-              <select id="portfolio-fixture-checkpoint">
-                <option value="open">Both incidents open</option>
-                <option value="recovered">One checkout recovered</option>
-              </select>
-            </div>
-            <dl id="portfolio-fixture-facts" class="incident-facts" aria-live="polite"></dl>
+          <p id="migration-status" class="notice" role="status" aria-live="polite"></p>
+          <div class="table-scroll" tabindex="0" role="region" aria-label="Algorithm migration progress" id="migration-table" hidden>
+            <table class="compare-table migration-table">
+              <thead><tr><th scope="col">Purpose</th><th scope="col">Algorithm</th><th scope="col">Checkpoint</th><th scope="col">Workflows using it</th><th scope="col">Unknown coverage</th><th scope="col">Recorded query time</th></tr></thead>
+              <tbody id="migration-rows"></tbody>
+            </table>
           </div>
-          <p><a href="/evidence/workflow-portfolio-review.json" download>Download both signed portfolio reviews</a></p>
+          <p class="notice" id="migration-note" hidden>Earlier and later checkpoints come from the same fixture run, seconds apart. Unknown means an enrolled observer has no current signed evidence for that purpose, so Trustspan counts it as neither migrated nor legacy. <a href="/demo/algorithm-migration-evidence.json" download>Download the signed lookups</a></p>
+          <details class="coverage-evidence" id="coverage-migration-evidence">
+            <summary>Inspect evidence</summary>
+            <p class="notice">Signed records showing what verifiers and consumers load and use while keys and trust material roll over.</p>
+            <div class="demo-grid">
+              <section class="incident-detail" aria-labelledby="cache-fixture-title">
+                <h3 id="cache-fixture-title">Token verifier cache during a signing-key rollover</h3>
+                <p id="cache-fixture-status" class="notice" role="status"></p>
+                <div id="cache-fixture-results" hidden>
+                  <div class="trust-field">
+                    <label for="cache-fixture-checkpoint">Rollover step</label>
+                    <select id="cache-fixture-checkpoint">
+                      <option value="stale">Verifier cache out of date</option>
+                      <option value="awaitingOutcome">Refreshed · checkout pending</option>
+                      <option value="awaitingRetirement">Checkout passed · retirement pending</option>
+                      <option value="recovered">Recovery verified</option>
+                    </select>
+                  </div>
+                  <dl class="incident-facts" id="cache-fixture-facts" aria-live="polite"></dl>
+                </div>
+                <p><a href="/evidence/federated-verifier-refresh.json">Open the signed federation cache fixture</a></p>
+              </section>
+              <section class="incident-detail" aria-labelledby="reload-fixture-title">
+                <h3 id="reload-fixture-title">Did each consumer load and use the replacement?</h3>
+                <p id="reload-fixture-status" class="notice" role="status"></p>
+                <div id="reload-fixture-results" hidden>
+                  <div class="trust-field">
+                    <label for="reload-fixture-checkpoint">Rollover step</label>
+                    <select id="reload-fixture-checkpoint">
+                      <option value="awaitingLoad">Replacement delivered</option>
+                      <option value="awaitingUse">Verifier loaded the replacement</option>
+                      <option value="ready">Replacement used by a checkout request</option>
+                      <option value="lostCollector">Evidence collector went offline</option>
+                    </select>
+                  </div>
+                  <dl class="incident-facts" id="reload-fixture-facts" aria-live="polite"></dl>
+                </div>
+                <p><a href="/evidence/process-reload-drill.json">Open the signed reload fixture</a></p>
+              </section>
+              <section class="incident-detail" aria-labelledby="manual-reload-title">
+                <h3 id="manual-reload-title">Manual certificate pin refresh</h3>
+                <p>In Trustspan-owned Kubernetes staging, a checkout client retains its old pin until an operator reloads it. The application result still needs evidence from the same operation.</p>
+                <p id="manual-reload-status" class="notice" role="status"></p>
+                <div id="manual-reload-results" hidden>
+                  <div class="trust-field">
+                    <label for="manual-reload-checkpoint">Manual refresh checkpoint</label>
+                    <select id="manual-reload-checkpoint">
+                      <option value="waiting">Replacement delivered</option>
+                      <option value="earlyProbe">Check ran before the client reloaded</option>
+                      <option value="differentLeaf">Check still saw the previous certificate</option>
+                      <option value="recovered">Replacement and order verified</option>
+                    </select>
+                  </div>
+                  <dl class="incident-facts" id="manual-reload-facts" aria-live="polite"></dl>
+                </div>
+                <p><a href="/evidence/staging-manual-pin.json" download>Download the signed staging evidence</a></p>
+              </section>
+              <section class="incident-detail" aria-labelledby="graph-fixture-title">
+                <h3 id="graph-fixture-title">Who depends on it, as graph sources expire</h3>
+                <p id="graph-fixture-status" class="notice" role="status"></p>
+                <div id="graph-fixture-results" hidden>
+                  <div class="trust-field">
+                    <label for="graph-fixture-checkpoint">Query and checkpoint</label>
+                    <select id="graph-fixture-checkpoint">
+                      <option value="study">Who depends on it · current source data</option>
+                      <option value="partial">Who depends on it · partial source data</option>
+                      <option value="stale">Who depends on it · expired source data</option>
+                      <option value="restored">Who depends on it · refreshed source data</option>
+                      <option value="forward">What it depends on · current source data</option>
+                    </select>
+                  </div>
+                  <dl class="incident-facts" id="graph-fixture-facts" aria-live="polite"></dl>
+                </div>
+                <p><a href="/evidence/graph-source-refresh.json">Open the signed graph fixture</a></p>
+              </section>
+            </div>
+          </details>
         </section>
-        <div class="demo-grid">
-          <section class="incident-detail" aria-labelledby="graph-fixture-title">
-            <h2 id="graph-fixture-title">Directed dependency graph</h2>
-            <p id="graph-fixture-status" class="notice" role="status"></p>
-            <div id="graph-fixture-results" hidden>
-              <div class="trust-field">
-                <label for="graph-fixture-checkpoint">Query and checkpoint</label>
-                <select id="graph-fixture-checkpoint">
-                  <option value="study">Consumers · current snapshot</option>
-                  <option value="partial">Consumers · partial snapshot</option>
-                  <option value="stale">Consumers · expired snapshot</option>
-                  <option value="restored">Consumers · refreshed snapshot</option>
-                  <option value="forward">Dependencies · current snapshot</option>
-                </select>
+        <section class="incident-detail coverage-walkthrough" id="coverage-portfolio" aria-labelledby="coverage-portfolio-title">
+          <p class="eyebrow">Walkthrough 3 · signed fixture · two synthetic checkouts</p>
+          <h2 id="coverage-portfolio-title" tabindex="-1">What goes in the audit report?</h2>
+          <p>An auditor asks which workflows were monitored, what broke, and what was proven fixed during a reporting window. Trustspan answers from signed workflow health, including incidents already open when the window started.</p>
+          <div class="trust-field">
+            <label for="portfolio-walk-cutoff">Reporting cutoff</label>
+            <select id="portfolio-walk-cutoff">
+              <option value="open">First cutoff · both incidents open</option>
+              <option value="recovered">Second cutoff · one checkout recovered</option>
+            </select>
+          </div>
+          <div class="actions"><button type="button" id="portfolio-walk-run">Generate the report</button></div>
+          <p id="portfolio-walk-status" class="notice" role="status" aria-live="polite"></p>
+          <div id="portfolio-walk-results" hidden>
+            <div class="workspace-metrics portfolio-metrics" id="portfolio-walk-metrics"></div>
+            <ul class="workspace-queue" id="portfolio-walk-workflows" aria-label="Workflows in the report"></ul>
+            <p class="notice" id="portfolio-walk-meta"></p>
+          </div>
+          <details class="coverage-evidence" id="coverage-portfolio-evidence">
+            <summary>Inspect evidence</summary>
+            <p class="notice">The signed portfolio reviews, plus a separately signed partner-order recovery review your browser can check.</p>
+            <div class="demo-grid">
+              <section class="incident-detail" aria-labelledby="portfolio-fixture-title">
+              <h3 id="portfolio-fixture-title">Signed workflow portfolio reviews</h3>
+              <p>Compare two synthetic checkout workflows at each reporting cutoff. The review includes incidents already open at the start.</p>
+              <p id="portfolio-fixture-status" class="notice" role="status"></p>
+              <div id="portfolio-fixture-results" hidden>
+                <div class="trust-field">
+                  <label for="portfolio-fixture-checkpoint">Portfolio checkpoint</label>
+                  <select id="portfolio-fixture-checkpoint">
+                    <option value="open">Both incidents open</option>
+                    <option value="recovered">One checkout recovered</option>
+                  </select>
+                </div>
+                <dl id="portfolio-fixture-facts" class="incident-facts" aria-live="polite"></dl>
               </div>
-              <dl class="incident-facts" id="graph-fixture-facts" aria-live="polite"></dl>
-            </div>
-            <p><a href="/evidence/graph-source-refresh.json">Open the signed graph fixture</a></p>
-          </section>
-          <section class="incident-detail" aria-labelledby="reload-fixture-title">
-            <h2 id="reload-fixture-title">Consumer reload and exercise</h2>
-            <p id="reload-fixture-status" class="notice" role="status"></p>
-            <div id="reload-fixture-results" hidden>
-              <div class="trust-field">
-                <label for="reload-fixture-checkpoint">Consumer checkpoint</label>
-                <select id="reload-fixture-checkpoint">
-                  <option value="awaitingLoad">Replacement delivered</option>
-                  <option value="awaitingUse">Verifier reloaded</option>
-                  <option value="ready">Replacement exercised</option>
-                  <option value="lostCollector">Collector unavailable</option>
-                </select>
+              <p><a href="/evidence/workflow-portfolio-review.json" download>Download both signed portfolio reviews</a></p>
+              </section>
+              <section class="incident-detail" aria-labelledby="partner-review-title">
+              <h3 id="partner-review-title">Signed partner-order recovery review</h3>
+              <p>Fixture data: a coordinator test install verified the route configuration, response handoff, and acknowledgment of the same simulated order. Your browser checks the review signature and file digests.</p>
+              <div class="actions">
+                <button type="button" id="partner-review-load">Load signed fixture</button>
+                <a href="/evidence/partner-order-review.json" download>Download fixture for offline replay</a>
               </div>
-              <dl class="incident-facts" id="reload-fixture-facts" aria-live="polite"></dl>
+              <p id="partner-review-status" class="notice" role="status"></p>
+              <dl class="incident-facts" id="partner-review-facts" hidden></dl>
+              </section>
             </div>
-            <p><a href="/evidence/process-reload-drill.json">Open the signed reload fixture</a></p>
+          </details>
+        </section>
+      </section>
+      <section id="workspace-impact-lookup" aria-labelledby="workspace-title" hidden>
+        <p class="coverage-intro">Before you revoke or rotate key material, ask Trustspan who depends on it. Each lookup below replays a signed, target-wide report recorded by the Trustspan 2.0 RC 26 release tests. The workflows, owners and keys are synthetic fixtures.</p>
+        <form class="incident-detail impact-form" id="impact-form" novalidate>
+          <fieldset>
+            <legend>Choose what you plan to rotate</legend>
+            <div class="impact-choices" id="impact-choices"></div>
+          </fieldset>
+          <div class="trust-field impact-paste">
+            <label for="impact-identifier">Or paste a SHA-256 fingerprint</label>
+            <input id="impact-identifier" type="text" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="impact-identifier-hint impact-identifier-error" placeholder="64 hex characters, colons allowed">
+            <p class="notice" id="impact-identifier-hint">This browser replay can only answer for fingerprints in the recorded fixtures. Any other valid fingerprint replays a recorded lookup with no matches, so you can see how Unknown coverage is still reported.</p>
+            <p class="impact-error" id="impact-identifier-error" hidden></p>
+          </div>
+          <div class="actions">
+            <button type="submit" id="impact-run">Find affected workflows</button>
+            <a href="/demo/impact-lookup-evidence.json" download>Download the signed lookups</a>
+          </div>
+        </form>
+        <section class="incident-detail impact-run" id="impact-run-panel" aria-labelledby="impact-run-title" hidden>
+          <div class="demo-heading">
+            <h2 id="impact-run-title" tabindex="-1"></h2>
+            <strong id="impact-run-state"></strong>
+          </div>
+          <p class="impact-identifier-line"><span id="impact-run-kind"></span> <code id="impact-run-identifier"></code></p>
+          <p id="impact-run-explain"></p>
+          <ol class="impact-stages" id="impact-stages" aria-label="Lookup progress"></ol>
+          <p id="impact-live" class="notice" role="status" aria-live="polite"></p>
+          <section class="impact-next" id="impact-next-section" aria-labelledby="impact-next-title" hidden>
+            <h3 id="impact-next-title">Next safe action</h3>
+            <p id="impact-next"></p>
           </section>
-          <section class="incident-detail" aria-labelledby="manual-reload-title">
-            <h2 id="manual-reload-title">Manual certificate pin refresh</h2>
-            <p>In Trustspan-owned Kubernetes staging, a checkout client retains its old pin until an operator reloads it. The application result still needs evidence from the same operation.</p>
-            <p id="manual-reload-status" class="notice" role="status"></p>
-            <div id="manual-reload-results" hidden>
-              <div class="trust-field">
-                <label for="manual-reload-checkpoint">Manual refresh checkpoint</label>
-                <select id="manual-reload-checkpoint">
-                  <option value="waiting">Replacement delivered</option>
-                  <option value="earlyProbe">Probe ran before the load</option>
-                  <option value="differentLeaf">Probe saw the previous certificate</option>
-                  <option value="recovered">Replacement and order verified</option>
-                </select>
-              </div>
-              <dl class="incident-facts" id="manual-reload-facts" aria-live="polite"></dl>
-            </div>
-            <p><a href="/evidence/staging-manual-pin.json" download>Download the signed staging evidence</a></p>
+          <div class="impact-results">
+            <section aria-labelledby="impact-affected-title">
+              <h3 id="impact-affected-title">Affected workflows</h3>
+              <ul class="impact-list" id="impact-workflows"></ul>
+            </section>
+            <section aria-labelledby="impact-unknown-title">
+              <h3 id="impact-unknown-title">Unknown coverage</h3>
+              <p class="notice">Paths Trustspan cannot vouch for. A zero-match result is only safe once this list is empty.</p>
+              <ul class="impact-list" id="impact-unknown"></ul>
+            </section>
+          </div>
+          <section class="impact-bindings" id="impact-bindings-section" aria-labelledby="impact-bindings-title" hidden>
+            <h3 id="impact-bindings-title">What each verifier reported</h3>
+            <div class="impact-bindings-grid" id="impact-bindings"></div>
           </section>
-          <section class="incident-detail" aria-labelledby="cyclonedx-fixture-title">
-            <h2 id="cyclonedx-fixture-title" tabindex="-1">Imported checkout trust material</h2>
-            <p>Compare CycloneDX declarations and signed HTTPS fingerprints for a synthetic checkout in Trustspan-owned Kubernetes staging.</p>
-            <p id="cyclonedx-fixture-status" class="notice" role="status"></p>
-            <button id="cyclonedx-fixture-retry" type="button" hidden>Retry loading checkpoints</button>
-            <div id="cyclonedx-fixture-results" hidden>
-              <div class="trust-field">
-                <label for="cyclonedx-fixture-checkpoint">Checkout inventory checkpoint</label>
-                <select id="cyclonedx-fixture-checkpoint">
-                  <option value="earlyProbe">Replacement key observed</option>
-                  <option value="differentLeaf">Previous certificate and key</option>
-                  <option value="unknownPublicKey">Server key Unknown</option>
-                  <option value="recovered">Reissued · same key</option>
-                </select>
-              </div>
-              <dl class="incident-facts" id="cyclonedx-fixture-facts" aria-live="polite"></dl>
-            </div>
-            <p><a href="/evidence/staging-cyclonedx-import.json" download>Download the signed inventory and workflow health</a></p>
-          </section>
-          <section class="incident-detail" aria-labelledby="cbom-fixture-title">
-            <h2 id="cbom-fixture-title">Checkout cryptographic inventory</h2>
-            <p id="cbom-fixture-status" class="notice" role="status"></p>
-            <div id="cbom-fixture-results" hidden>
-              <div class="trust-field">
-                <label for="cbom-fixture-checkpoint">Rotation inventory checkpoint</label>
-                <select id="cbom-fixture-checkpoint">
-                  <option value="before:rotation-east">East · before retirement</option>
-                  <option value="after:rotation-east">East · after retirement</option>
-                  <option value="before:rotation-west">West · before retirement</option>
-                  <option value="after:rotation-west">West · after retirement</option>
-                </select>
-              </div>
-              <dl class="incident-facts" id="cbom-fixture-facts" aria-live="polite"></dl>
-            </div>
-            <p><a href="/evidence/emergency-rotation.json">Open the signed rotation and CycloneDX evidence</a></p>
-          </section>
-          <section class="incident-detail" aria-labelledby="cache-fixture-title">
-            <h2 id="cache-fixture-title">Federated signing-key cache</h2>
-            <p id="cache-fixture-status" class="notice" role="status"></p>
-            <div id="cache-fixture-results" hidden>
-              <div class="trust-field">
-                <label for="cache-fixture-checkpoint">Federation checkpoint</label>
-                <select id="cache-fixture-checkpoint">
-                  <option value="stale">Stale cache</option>
-                  <option value="awaitingOutcome">Refreshed · checkout pending</option>
-                  <option value="awaitingRetirement">Checkout passed · retirement pending</option>
-                  <option value="recovered">Recovery verified</option>
-                </select>
-              </div>
-              <dl class="incident-facts" id="cache-fixture-facts" aria-live="polite"></dl>
-            </div>
-            <p><a href="/evidence/federated-verifier-refresh.json">Open the signed federation cache fixture</a></p>
-          </section>
-        </div>
+          <details class="coverage-evidence" id="impact-report">
+            <summary>Inspect the signed report</summary>
+            <dl class="incident-facts" id="impact-report-facts"></dl>
+            <p class="notice">Verify offline from a source checkout: save <code>report</code> and <code>verification</code> from this lookup in the download, then run <code>node src/trust-verify.mjs trust-target-graph-impact report.json verification.json</code>.</p>
+          </details>
+        </section>
       </section>
       <section id="workspace-transition" aria-labelledby="workspace-title" hidden>
         <section class="incident-detail" aria-labelledby="transition-title">
