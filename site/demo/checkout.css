@@ -94,7 +94,7 @@
 @media (max-width: 68rem) { .demo-grid { grid-template-columns: minmax(0, 1fr); } }
 
 /* App shell shared by the demo workspace pages: compact platform-app density. */
-:root { font-size: 15px; }
+:root { font-size: 93.75%; }
 .app-header { position: sticky; top: 0; z-index: 3; min-height: 3.25rem; padding-block: .45rem; }
 .app-header .wordmark img { width: 120px; height: auto; }
 .app-header .wordmark span { font-size: .85rem; }
@@ -121,3 +121,4 @@ button, .demo-link-button { min-height: 2.25rem; padding: .4rem .85rem; border-r
   .console-views.demo-navigation { position: static; min-height: 0; max-height: none; }
   .app-links { width: 100%; }
 }
+.demo-intro a, .notice a, .case-source-list a { display: inline-block; padding-block: .15rem; }

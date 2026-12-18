@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#0a1220">
   <link rel="canonical" href="https://trustspan.app/evidence/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=product-pages">
+  <link rel="stylesheet" href="/style.css?v=critique">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -16,9 +16,11 @@
     <div class="wrap nav">
       <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
       <nav aria-label="Main navigation">
+        <a href="/demo/dashboard/">Demo</a>
         <a href="/platform/">Platform</a>
         <a href="/evidence/" aria-current="page">How we prove it</a>
         <a href="/rsa-readiness/">RSA Readiness</a>
+        <a href="/site-check/">Check your site</a>
       </nav>
       <a class="repo" href="https://github.com/iamfatness/Trustspan">GitHub</a>
     </div>
@@ -55,11 +57,30 @@
 
       <section id="more-verified-results" aria-labelledby="verified-results-title">
         <h2 id="verified-results-title">Signed test reports</h2>
+        <div class="report-table" tabindex="0" role="region" aria-labelledby="load-table-caption">
+          <table>
+            <caption id="load-table-caption">Loopback load rehearsals: signed checks accepted while operators search and triage</caption>
+            <thead><tr><th scope="col">Run</th><th scope="col">Duration</th><th scope="col">Signed checks accepted</th><th scope="col">Combined read p95</th><th scope="col">Read samples</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Mixed inventory, 4 clients and 3 readers</th><td>1 min</td><td>4,056</td><td>358 ms</td><td>Not recorded</td></tr>
+              <tr><th scope="row">RC 2 with Windows lookup</th><td>1 min</td><td>2,832</td><td>635 ms</td><td>353</td></tr>
+              <tr><th scope="row">Triage under load, 12 recoveries</th><td>5 min</td><td>15,906</td><td>596 ms</td><td>1,987</td></tr>
+              <tr><th scope="row">RC 4 with Kubernetes inventory</th><td>5 min</td><td>12,912</td><td>685 ms</td><td>1,613</td></tr>
+              <tr><th scope="row">RC 18 Windows estate restore</th><td>5 min</td><td>14,118</td><td>615 ms</td><td>1,763</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="meta">Controlled staging runs and provider fixtures. Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation.</p>
+        <details class="run-details">
+          <summary>Run details and fixtures</summary>
         <p>These results come from controlled staging runs and provider fixtures. Live Dynatrace and ServiceNow tenants and customer notification destinations still need validation. The Windows tests used simulated configuration and runner writes with real loopback TLS. A signed directory fixture indexes and searches 5,000 server names and 15,000 desktop names across 40 scopes. The mixed inventory fixture covers 320 external domains, 180 matching public certificates, 260 internal certificates, and 12 enrolled Kubernetes applications. It polls asset search, Windows hostname search, and the incident inbox while ingesting signed checks across 24 workflows. Through a loopback coordinator, four observation clients and three readers processed 4,056 signed checks in one minute with a combined HTTP read p95 of 358 ms. The RC 2 run added a Windows lookup through the shared inventory. With four requests per read cycle, it accepted 2,832 signed checks in one minute and measured a combined read p95 of 635 ms over 353 samples. Live Windows domain validation remains open.</p>
         <p>The Kubernetes inventory fixture searches 60 workload rows across 12 enrolled Argo CD applications. It covers Deployments, StatefulSets, DaemonSets, Jobs, and CronJobs. Estate inventory shows the status Argo CD reports, including missing workloads. A staging rehearsal also checks a Deployment through a scoped Kubernetes connection.</p>
         <p>A separate five-minute loopback test accepted 15,906 signed checks while operators could still search and triage the estate. The inbox showed 12 verified recoveries before load stopped and kept the remaining 12 incidents open. The test retained an acknowledgment and mitigation and checked the notification queue for duplicates. The combined read p95 was 596 ms across 1,987 four-request samples. The RC 4 rehearsal repeated this test with Kubernetes workload inventory enabled. It accepted 12,912 signed checks, showed all 12 recoveries while load continued, and measured a combined read p95 of 685 ms across 1,613 samples.</p>
         <p>The RC 5 bulk export rehearsal returned 20,832 authorized inventory rows in 520 ms while four clients sent signed checks and three readers exercised inventory and incident recovery. Exports retain the applied filters and are limited to 25,000 matching rows per file.</p>
         <p id="estate-restore-qualification">A five-minute Windows loopback run from the public RC 18 archive accepted 14,118 signed checks while four clients sent observations and three readers searched and triaged. The four-request read cycle had a 615 ms p95 across 1,763 samples. Readers saw all 12 expected recoveries on the primary. A separate standby restored from an online snapshot taken before those recoveries served 20,832 authorized assets and 24 open incidents while awaiting reconciliation. It retained the acknowledgment and mitigation and kept one opening alert queued per incident. <a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.23/docs/trust-operations.md#search-enterprise-inventory">Run the estate restore rehearsal</a>.</p>
+        </details>
+        <details class="run-details capability-list">
+          <summary>Every tested capability (28), with the fixture or rehearsal to run</summary>
         <dl class="product-results">
           <div id="reviewed-advisories">
             <dt>From a cryptographic advisory to a workflow recommendation</dt>
@@ -218,6 +239,7 @@
             <dd class="report-actions"><a href="/evidence/certificate-transparency.json">Signed certificate transparency report</a></dd>
           </div>
         </dl>
+        </details>
       </section>
 
       <section id="operator-controls" aria-labelledby="operator-controls-title">
@@ -248,6 +270,7 @@
 
       <section id="technical-results" aria-labelledby="technical-title">
         <h2 id="technical-title">Earlier releases and technical tests</h2>
+        <p>Signed evidence from v0.2 to v0.6 and the protocol-level website and upload tests. Each release section links its signed reports and checksums.</p>
         <nav class="report-jump" aria-label="Technical test results">
           <a href="#release-control">v0.6 rollout and rollback</a>
           <a href="#operator-staging">v0.5 operator staging</a>
@@ -255,8 +278,8 @@
           <a href="#cutover">v0.3 cutover</a>
           <a href="#release-check-title">v0.2 release check</a>
         </nav>
-      </section>
-
+        <details class="release-history">
+          <summary>Show v0.2–v0.6 release evidence and protocol tests</summary>
       <section id="release-control" aria-labelledby="release-control-title">
         <h2 id="release-control-title">v0.6 release control plane</h2>
         <p>Trustspan tracks a proposed cryptographic change from signed approval through Argo CD staging, live verification, and rollback. Each decision remains in an offline-verifiable release history.</p>
@@ -424,6 +447,9 @@
           <a href="https://github.com/iamfatness/Trustspan/actions/runs/46210379213/job/141182523113">View the retry workflow run</a>
         </div>
       </section>
+        </details>
+      </section>
+
       <section aria-labelledby="reproduce-title">
         <h2 id="reproduce-title">Reproduce the runs</h2>
         <p>Both commands produce versioned JSON and a readable summary with the TLS and application outcomes.</p>
@@ -449,9 +475,14 @@
     <div class="wrap foot">
       <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
       <nav aria-label="Footer navigation">
-        <a href="/#lab">Interop Lab</a>
-        <a href="/rsa-readiness/">RSA Readiness Kit</a>
-        <a href="https://github.com/iamfatness/Trustspan">Source code</a>
+        <a href="/demo/dashboard/">Demo</a>
+        <a href="/platform/">Platform</a>
+        <a href="/evidence/">How we prove it</a>
+        <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/standards-comparison.md">Standards comparison</a>
+        <a href="https://github.com/iamfatness/Trustspan/blob/main/SECURITY.md">Security</a>
+        <a href="https://github.com/iamfatness/Trustspan/blob/main/LICENSE">License (BSL 1.1)</a>
+        <a href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-evaluation.yml">Contact and feedback</a>
+        <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/brand.md">Brand assets</a>
       </nav>
     </div>
   </footer>

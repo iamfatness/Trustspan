@@ -115,7 +115,8 @@ const files = {
   '/evidence/v0.2-baseline.json': ['evidence/v0.2-baseline.json', 'application/json; charset=utf-8'],
   '/evidence/v0.2-regression.json': ['evidence/v0.2-regression.json', 'application/json; charset=utf-8'],
   '/bridge.webp': ['bridge.webp', 'image/webp', true],
-  '/product-dashboard.png': ['product-dashboard.png', 'image/png', true],
+  '/product-dashboard.webp': ['product-dashboard.webp', 'image/webp', true],
+  '/product-dashboard-720.webp': ['product-dashboard-720.webp', 'image/webp', true],
 };
 
 // Evidence from releases before 2.0 RC 26, kept on the site after those releases were retired.

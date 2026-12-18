@@ -21,3 +21,6 @@
 @media (prefers-reduced-motion: no-preference) {
   .replay-banner button { transition: border-color .15s var(--ease-out); }
 }
+
+/* The replay is pre-authenticated; the role token prompt has no purpose here. */
+.masthead .session { display: none; }

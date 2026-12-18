@@ -13,7 +13,7 @@
   <meta property="og:image" content="https://trustspan.app/bridge.webp">
   <link rel="canonical" href="https://trustspan.app/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=dynatrace">
+  <link rel="stylesheet" href="/style.css?v=critique">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -21,9 +21,11 @@
     <div class="wrap nav">
       <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
       <nav aria-label="Main navigation">
+        <a href="/demo/dashboard/">Demo</a>
         <a href="/platform/">Platform</a>
         <a href="/evidence/">How we prove it</a>
         <a href="/rsa-readiness/">RSA Readiness</a>
+        <a href="/site-check/">Check your site</a>
       </nav>
       <a class="repo" href="https://github.com/iamfatness/Trustspan">GitHub</a>
     </div>
@@ -33,50 +35,39 @@
     <section class="hero hero-home" aria-labelledby="headline">
       <div class="wrap hero-inner">
         <div class="hero-copy">
-          <p class="eyebrow">Trust Observability</p>
           <h1 id="headline">Know when trust breaks. <em>Prove it’s restored.</em></h1>
-          <p class="lead">When AI agents and partner systems act for your customers, a broken trust relationship can stop their work. How quickly your business understands the break, responds, and proves recovery shapes how clients see you.</p>
+          <p class="lead">Trustspan ties every certificate, key and token to the customer workflows that depend on it and the team that owns them. When trust breaks, it shows what failed and who should respond, and it closes the incident only when signed checks from your client locations prove the workflow works again.</p>
           <div class="actions">
             <a class="button primary" href="/demo/dashboard/">Try the demo</a>
-            <a class="button secondary" href="/demo/dashboard/#certificate-lifecycle">Certificate lifecycle demo</a>
-            <a class="button secondary" href="/site-check/">Check your site</a>
+            <a class="button secondary" href="/evidence/#release-candidate">Verify the release</a>
           </div>
-          <p class="hero-note report-actions"><a href="/platform/#start">Test Trustspan 2.0</a><a href="https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.26">Download Trustspan 2.0 RC 26</a><a href="/evidence/#release-candidate">Verify the release</a></p>
+          <p class="status-note"><strong>Status</strong> 2.0 release candidate · connectors tested against simulated provider APIs · not yet in customer production. <a href="https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.26">Download Trustspan 2.0 RC 26</a></p>
         </div>
         <section class="decision incident-example" id="incident" aria-labelledby="decision-title">
           <header class="decision-header">
             <h2 id="decision-title">What Trustspan does</h2>
           </header>
-          <div class="decision-rows">
-            <details name="cutover-decisions" open>
-              <summary><span>Find where trust broke</span></summary>
-              <p>Map the trust relationships behind a workflow. Monitor required client paths so you can see what failed and which customer operations may be affected.</p>
-            </details>
-            <details name="cutover-decisions">
-              <summary><span>Know who to call</span></summary>
-              <p>Use Dynatrace service connections and ServiceNow CMDB ownership to tie the failing path to a team. Send the context through Slack, Microsoft Teams, or a webhook. These connectors are tested against simulated provider APIs; live tenant validation is still open.</p>
-            </details>
-            <details name="cutover-decisions">
-              <summary><span>Decide what to fix</span></summary>
-              <p>Compare what the provider reports, what the service has loaded, and what clients accept. Review advisory recommendations, rehearse a change or rollback, and require independent approval for supported actions.</p>
-            </details>
-            <details name="cutover-decisions">
-              <summary><span>Verify recovery</span></summary>
-              <p>Run fresh trust and workflow checks from the required client locations. Share a signed record showing what passed and what still needs verification.</p>
-            </details>
-          </div>
+          <ol class="decision-steps">
+            <li><h3>Find where trust broke</h3><p>Map the trust relationships behind a workflow and monitor the required client paths, so you see what failed and which customer operations are affected.</p></li>
+            <li><h3>Know who to call</h3><p>Dynatrace service connections and ServiceNow CMDB ownership tie the failing path to a team. Context goes out through Slack, Microsoft Teams, or a webhook.</p></li>
+            <li><h3>Decide what to fix</h3><p>Compare what the provider reports, what the service has loaded, and what clients accept. Rehearse a change or rollback, with independent approval for supported actions.</p></li>
+            <li><h3>Verify recovery</h3><p>Run fresh trust and workflow checks from the required client locations and share a signed record of what passed.</p></li>
+          </ol>
           <a class="decision-link" href="/evidence/#trust-operations">See what Trustspan checks</a>
         </section>
       </div>
     </section>
 
-    <section class="product-shot" aria-labelledby="product-shot-title">
+    <section class="section product-shot" id="why" aria-labelledby="why-title">
       <div class="wrap">
-        <h2 id="product-shot-title" class="visually-hidden">The Trustspan workspace</h2>
+        <header class="section-heading">
+          <h2 id="why-title">See what broke, who to call, and how to fix it.</h2>
+          <p class="section-intro">One workflow map drives incident response and planned certificate, key, or DNS changes. The owners and checks that guide your response also tell you whether a change is safe and whether customers can complete the operation afterward.</p>
+        </header>
         <a class="product-frame" href="/demo/dashboard/">
-          <img src="/product-dashboard.png" width="1440" height="900" alt="Trustspan dashboard showing open incidents, changes in flight, a priority work queue with owners, and signal sources including Dynatrace and ServiceNow." loading="lazy" decoding="async">
+          <img src="/product-dashboard.webp" srcset="/product-dashboard-720.webp 720w, /product-dashboard.webp 1440w" sizes="(max-width: 48rem) 100vw, min(1200px, 100vw)" width="1440" height="900" alt="Trustspan dashboard with the checkout incident verified, remaining incidents and changes in a priority work queue with owners, and signal sources including Dynatrace and ServiceNow." loading="lazy" decoding="async">
         </a>
-        <p class="product-caption">The Trustspan workspace with a synthetic estate. <a href="/demo/dashboard/">Open the interactive demo</a></p>
+        <p class="product-caption">The Trustspan workspace with a synthetic estate. <a href="/demo/dashboard/">Open the interactive demo</a> · <a href="/demo/dashboard/#coverage">Trace checkout’s trust dependencies</a> · <a href="/evidence/#operator-controls">Supported integrations and controls</a></p>
       </div>
     </section>
 
@@ -99,16 +90,6 @@
       </dl>
     </div>
 
-    <section class="section workflow trust-platform" id="why" aria-labelledby="why-title">
-      <div class="wrap">
-        <header class="section-heading">
-          <h2 id="why-title">See what broke, who to call, and how to fix it.</h2>
-          <p class="section-intro">Use the same workflow map to respond to a live incident or plan a certificate, key, or DNS change. The owners and checks that guide your response also tell you whether it’s safe to proceed and whether customers can complete the operation afterward.</p>
-        </header>
-        <div class="report-actions"><a href="/platform/">Explore the platform</a><a href="/evidence/#operator-controls">See supported integrations and controls</a><a href="/demo/dashboard/#coverage">Trace checkout’s trust dependencies</a><a href="/evidence/#trust-operations">See how we prove it</a></div>
-      </div>
-    </section>
-
     <section class="section dynatrace" id="dynatrace" aria-labelledby="dynatrace-title">
       <div class="wrap">
         <header class="section-heading">
@@ -128,25 +109,14 @@
     <section class="section rsa-callout" id="rotate" aria-labelledby="rotate-title">
       <div class="wrap split">
         <div>
-          <p class="eyebrow">Crypto agility</p>
           <h2 id="rotate-title">What breaks if you rotate this key?</h2>
         </div>
         <div class="body-copy">
           <p>Paste a certificate fingerprint, server key, SSH key, token issuer, or signing key. Trustspan shows every workflow that depends on it, who owns each one, and where it has no current evidence, before you change anything.</p>
           <p>Track algorithm migrations across TLS, tokens, webhooks, artifacts, and SSH, and compare the cryptography your teams declare in CycloneDX with what Trustspan observes.</p>
           <p class="report-actions"><a href="/demo/dashboard/#impact-lookup">Try an impact lookup</a><a href="/platform/#crypto-agility">See crypto agility features</a></p>
-        </div>
-      </div>
-    </section>
-
-    <section class="section rsa-callout" aria-labelledby="rsa-title">
-      <div class="wrap split">
-        <div>
-          <p class="eyebrow">RSA Readiness Kit</p>
-          <h2 id="rsa-title">Find where your services still depend on RSA.</h2>
-        </div>
-        <div class="body-copy">
-          <p>Sample TLS 1.3 server certificate paths from your own network. See where RSA and RSA-PSS appear, including the certificate role and key size when available. Use the same checks to rehearse removal in staging CI.</p>
+          <h3 id="rsa-title">Still depend on RSA?</h3>
+          <p>The RSA Readiness Kit samples TLS 1.3 server certificate paths from your own network and shows where RSA and RSA-PSS appear, with the certificate role and key size. Use the same checks to rehearse removal in staging CI.</p>
           <a class="button secondary" href="/rsa-readiness/">Get the RSA Readiness Kit</a>
         </div>
       </div>
@@ -194,7 +164,7 @@
             <a class="button primary" href="/platform/#start">Choose a test</a>
             <a class="button secondary" href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-evaluation.yml">Share test feedback</a>
           </div>
-          <p class="report-actions"><a href="https://github.com/iamfatness/Trustspan/blob/main/docs/coordinator-install.md">Install the coordinator in staging</a><a href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-staging.yml">Report a staging rehearsal</a></p>
+          <p class="report-actions"><a href="/demo/dashboard/#certificate-lifecycle">Try the certificate lifecycle demo</a><a href="https://github.com/iamfatness/Trustspan/blob/main/docs/coordinator-install.md">Install the coordinator in staging</a><a href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-staging.yml">Report a staging rehearsal</a></p>
         </div>
       </div>
     </section>
@@ -204,9 +174,14 @@
     <div class="wrap foot">
       <a class="brand" href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" alt="" width="165" height="44"></a>
       <nav aria-label="Footer navigation">
+        <a href="/demo/dashboard/">Demo</a>
+        <a href="/platform/">Platform</a>
+        <a href="/evidence/">How we prove it</a>
         <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/standards-comparison.md">Standards comparison</a>
-        <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/brand.md">Brand guide</a>
-        <a href="/trustspan-logo-dark.svg" download>Download logo</a>
+        <a href="https://github.com/iamfatness/Trustspan/blob/main/SECURITY.md">Security</a>
+        <a href="https://github.com/iamfatness/Trustspan/blob/main/LICENSE">License (BSL 1.1)</a>
+        <a href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-evaluation.yml">Contact and feedback</a>
+        <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/brand.md">Brand assets</a>
       </nav>
     </div>
   </footer>

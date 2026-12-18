@@ -9,7 +9,7 @@
   <link rel="canonical" href="https://trustspan.app/demo/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/demo/console.css">
-  <link rel="stylesheet" href="/demo/checkout.css?v=app-shell-2">
+  <link rel="stylesheet" href="/demo/checkout.css?v=critique">
   <script type="module" src="/demo/checkout.mjs"></script>
 </head>
 <body>
@@ -21,8 +21,7 @@
     </div>
     <nav class="app-links" aria-label="Site">
       <a class="demo-site-link" href="/demo/console/">Operator console (replay)</a>
-      <a class="demo-site-link" href="/platform/">Platform</a>
-      <a class="demo-site-link" href="/site-check/">Check your site</a>
+      <a class="demo-site-link" href="/">trustspan.app</a>
     </nav>
   </header>
   <div class="console-shell">
@@ -43,7 +42,7 @@
       <header class="demo-intro">
         <h1 id="checkout-title">Checkout can’t authorize payment</h1>
         <p class="notice">Harbor &amp; Pine (fictional retailer) · Simulated checkout · Incident TS-1042 · Synthetic data</p>
-        <p class="case-intro">A shopper reaches the payment screen, but the order never completes. You’re on the Payments support team. Find which dependency failed, work through the approved changes, and prove checkout works from both regions.</p>
+        <p class="case-intro" id="case-intro">A shopper reaches the payment screen, but the order never completes. You’re on the Payments support team. Find which dependency failed, work through the approved changes, and prove checkout works from both regions.</p>
         <a href="#incident-title">Jump to incident response</a>
       </header>
       <section class="case-path" aria-labelledby="path-title">
@@ -108,12 +107,12 @@
             <details open>
               <summary>Dynatrace · Which service is affected?</summary>
               <p>The <code>POST /checkout/authorize</code> trace connects Checkout API to Payment Gateway. Trustspan uses that dependency to associate the gateway rejection with the customer payment workflow.</p>
-              <p><a href="/demo/dashboard/#integrations?record=dynatrace-checkout">Inspect mock Dynatrace trace</a></p>
+              <p><a href="/demo/dashboard/#integrations?record=dynatrace-checkout">Inspect simulated Dynatrace trace</a></p>
             </details>
             <details>
               <summary>ServiceNow CMDB · Who responds?</summary>
               <p>The Checkout API service maps to <code>CI-CKO-017</code> in this example. Its support group owns the incident. DNS operations owns the regional record correction, and Payments support remains accountable for recovery.</p>
-              <p><a href="/demo/dashboard/#integrations?record=servicenow-checkout">Inspect mock ServiceNow record</a></p>
+              <p><a href="/demo/dashboard/#integrations?record=servicenow-checkout">Inspect simulated ServiceNow record</a></p>
             </details>
             <details>
               <summary>Slack or Teams · What reaches the team?</summary>
@@ -122,12 +121,12 @@
                 <p id="notification-copy">East rejected the checkout credential. West still resolves to the retired gateway. Assigned to Payments support.</p>
                 <a href="#incident-title">Open incident response</a>
               </div>
-              <p><a href="/demo/dashboard/#integrations?record=slack-checkout">Inspect mock Slack delivery</a> · <a href="/demo/dashboard/#integrations?record=teams-checkout">Inspect mock Teams delivery</a></p>
+              <p><a href="/demo/dashboard/#integrations?record=slack-checkout">Inspect simulated Slack delivery</a> · <a href="/demo/dashboard/#integrations?record=teams-checkout">Inspect simulated Teams delivery</a></p>
             </details>
             <details>
               <summary>Change review · What can the operator apply?</summary>
               <p><code>CHG004281</code> approves the replacement payment credential. <code>CHG004287</code> approves the West DNS address correction. In this walkthrough you replay those approved actions. The signed checks decide whether either change restored a customer's ability to pay.</p>
-              <p><a href="/demo/dashboard/#integrations?record=windows-dns">Inspect mock Windows DNS record</a></p>
+              <p><a href="/demo/dashboard/#integrations?record=windows-dns">Inspect simulated Windows DNS record</a></p>
             </details>
           </div>
         </section>
