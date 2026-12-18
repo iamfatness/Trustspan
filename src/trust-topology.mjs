@@ -8,6 +8,10 @@ import { pathChecks } from './trust-vantages.mjs';
 const entityId = /^[a-zA-Z0-9:_./-]{1,180}$/;
 const ciId = /^[a-f0-9]{32}$/;
 
+export function reviewedWorkflowPaths(workflow) {
+  return [...new Set(workflow.reviewedPaths ?? workflow.paths.map(path => path.id))].sort();
+}
+
 export class TrustTopology {
   constructor(trust, readInventory) {
     this.trust = trust;
@@ -181,6 +185,7 @@ export class TrustTopology {
       } else certificate.services.push({ id: value.service, source: 'manual', correction: id });
     }
     return { revision: hash({ snapshot, corrections }), services: snapshot?.services ?? [],
+      ...(snapshot?.connectorOriginSha256 && { connectorOriginSha256: snapshot.connectorOriginSha256 }),
       ...(snapshot?.traceCoverage && { traceCoverage: { ...snapshot.traceCoverage, at: snapshot.refreshedAt } }),
       workflows: snapshot?.workflows ?? [], cis: snapshot?.ciOptions ?? [], certificates: [...certificates.values()], corrections,
       targetSha256: this.scope(target), windowsStores };

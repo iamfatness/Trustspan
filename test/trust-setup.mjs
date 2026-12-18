@@ -56,6 +56,22 @@ assert.doesNotMatch(JSON.stringify(stored), /fixture-token|fixture-client|fixtur
 assert.equal(setup.effective(east).env.TRUSTSPAN_UI_DT_TOKEN, 'fixture-token');
 assert.equal(setup.effective(east).serviceNow.oauth.clientIdEnv, 'TRUSTSPAN_UI_SN_CLIENT_ID');
 assert.equal(setup.effective(west), undefined);
+for (const storageKey of [undefined, randomBytes(32).toString('hex')]) {
+  const unavailable = new TrustSetup(db, scopes, new Map(), { storageKey, allowedOrigins: [consoleOrigin, webhookOrigin].join(',') });
+  const safe = unavailable.view(east);
+  assert.equal(safe.credentialsUnavailable, true);
+  assert.equal(safe.revision, configured.revision);
+  assert.deepEqual(safe.credentials, []);
+  const connection = unavailable.effective(east);
+  assert.equal(connection.credentialsUnavailable, true);
+  assert.deepEqual(connection.env, {});
+  assert.equal(connection.notifications, undefined);
+  assert.deepEqual(connection.dynatrace, setup.effective(east).dynatrace);
+  assert.deepEqual(connection.serviceNow, setup.effective(east).serviceNow);
+  assert.throws(() => unavailable.save(east, operator.id, { revision: configured.revision, config, credentials }),
+    /storage key|TRUSTSPAN_INTEGRATIONS_STORAGE_KEY/);
+  assert.deepEqual(unavailable.row(east), stored);
+}
 assert.throws(() => setup.save(east, operator.id, { revision: null, config, credentials }), /Settings changed/);
 assert.throws(() => setup.save(east, operator.id, { revision: configured.revision, credentials: {},
   config: { ...config, dynatrace: { ...config.dynatrace, origin: 'https://other.apps.dynatrace.com' } } }), /credentials/);
@@ -159,5 +175,77 @@ assert.deepEqual(delivered.get('hooks.slack.com').blocks[0].elements[0].elements
   { type: 'link', text: 'Open incident', url: expectedUrl });
 assert.equal(delivered.get('events.fixture.example').incidentUrl, expectedUrl);
 assert.doesNotMatch(JSON.stringify(delivered.get('hooks.slack.com')), /fixture-only|fixture-token|fixture-secret/);
+
+const backup = { id: 'incident-backup', type: 'webhook', group: '', backup: true };
+const backupSettings = { ...savedByOlderConsole.config, notifications: [...savedByOlderConsole.config.notifications, backup] };
+const saveRoutes = notifications => setup.save(east, operator.id, { revision: savedByOlderConsole.revision,
+  credentials: { 'route:incident-backup': webhookOrigin + '/backup' }, config: { ...backupSettings, notifications } });
+assert.throws(() => saveRoutes([...savedByOlderConsole.config.notifications, { ...backup, group }]), /applies to all support groups/);
+assert.throws(() => saveRoutes([...backupSettings.notifications, { ...backup, id: 'second-backup' }]), /one incident backup/);
+assert.equal(saveRoutes(backupSettings.notifications).config.notifications.at(-1).backup, true);
+const outageEvent = { ...linkedEvent, id: hash('primary delivery unavailable') };
+const outageDelivery = hash(outageEvent);
+db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
+  .run(outageDelivery, scopes.get(east).selected.targetSha256, sentAt, JSON.stringify(outageEvent));
+const attempts = [];
+const receiver = async (url, request) => {
+  if (url.pathname !== '/backup' && url.hostname !== 'fixture.logic.azure.com') return new Response(null, { status: 202 });
+  attempts.push([url.pathname, request.headers['idempotency-key']]);
+  const backupSucceeded = url.pathname === '/backup' && attempts.filter(([path]) => path === '/backup').length > 1;
+  return new Response(null, { status: backupSucceeded ? 202 : 503 });
+};
+await trust.deliver(east, setup.effective(east).notifications, receiver, sentAt);
+assert.equal(db.prepare('SELECT reason FROM trust_notification_failures WHERE id=?').get(outageDelivery).reason, 'retrying');
+const restarted = new TrustOperations(db, scopes);
+await restarted.deliver(east, setup.effective(east).notifications, receiver, sentAt + 31_000);
+assert.equal(attempts.length, 4);
+assert.deepEqual(attempts.slice(0, 2), attempts.slice(2));
+assert.ok(db.prepare('SELECT confirmed_at FROM trust_notifications WHERE id=?').get(outageDelivery).confirmed_at);
+const storedBackup = JSON.parse(db.prepare('SELECT document FROM trust_notifications WHERE id=?').get(outageDelivery).document).deliveryBackup;
+assert.equal(storedBackup.reason, 'primary-unavailable');
+assert.equal(storedBackup.deliveryId, attempts[1][1]);
+assert.equal(restarted.notificationStatus.forEvent(outageDelivery).find(route => route.name === 'operations').status, 'destination-rejected');
+
+const backupOnly = { routes: setup.effective(east).notifications.routes.filter(route => route.backup) };
+const unrouted = { ...outageEvent, id: hash('no primary route for this incident') };
+const advisory = { ...outageEvent, id: hash('unrouted advisory'), kind: 'risk-advisory' };
+const queued = db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
+for (const document of [unrouted, advisory]) {
+  queued.run(hash(document), scopes.get(east).selected.targetSha256, sentAt, JSON.stringify(document));
+}
+const backupRequests = [];
+const backupReceiver = async (url, request) => {
+  backupRequests.push([url.pathname, JSON.parse(request.body).id]);
+  return new Response(null, { status: 202 });
+};
+await restarted.deliver(east, backupOnly, backupReceiver, sentAt + 32_000);
+await restarted.deliver(east, backupOnly, backupReceiver, sentAt + 32_000);
+assert.deepEqual(backupRequests, [['/backup', unrouted.id]]);
+assert.equal(db.prepare('SELECT reason FROM trust_notification_failures WHERE id=?').get(hash(advisory)).reason, 'unrouted');
+const savedConnection = setup.view(east);
+const replacement = setup.save(east, operator.id, { revision: savedConnection.revision, config: savedConnection.config,
+  credentials: { dynatraceToken: 'fixture-new-dynatrace-secret' } });
+const history = setup.integrationHistory(east);
+const reviewedHistory = verifyTrustExport(history, 'trust-integration-history', scopes.get(east));
+const latestChange = reviewedHistory.changes.at(-1);
+assert.equal(reviewedHistory.currentRevision, replacement.revision);
+assert.equal(latestChange.priorRevision, savedConnection.revision);
+assert.deepEqual(latestChange.changedConfiguration, []);
+assert.deepEqual(latestChange.changedCredentials, ['dynatraceToken']);
+assert.doesNotMatch(JSON.stringify(reviewedHistory), /fixture-new-dynatrace-secret|fixture-token|fixture-only|https:\/\//);
+assert.throws(() => verifyTrustExport(history, 'trust-integration-history', scopes.get(west)), /another target/);
+const { payload: brokenChain } = openSignedEnvelope(history, 'trust-integration-history', [coordinator.publicKey]);
+brokenChain.changes.splice(brokenChain.changes.length - 2, 1);
+assert.throws(() => verifyTrustExport(seal(brokenChain, coordinator.privateKey), 'trust-integration-history', scopes.get(east)),
+  /missing or reordered change/);
+const legacyRevision = hash('previously installed source');
+db.prepare('INSERT INTO trust_setup VALUES (?,?,?,?)').run(scopes.get(west).selected.targetSha256, legacyRevision,
+  JSON.stringify(config), setup.secretBox(west, credentials));
+assert.deepEqual(verifyTrustExport(setup.integrationHistory(west), 'trust-integration-history', scopes.get(west)).changes, []);
+const afterMigration = setup.save(west, operator.id, { revision: legacyRevision, config, credentials: {} });
+const legacyHistory = verifyTrustExport(setup.integrationHistory(west), 'trust-integration-history', scopes.get(west));
+assert.equal(legacyHistory.olderHistoryUnknown, true);
+assert.equal(legacyHistory.currentRevision, afterMigration.revision);
+assert.equal(legacyHistory.changes[0].priorRevision, legacyRevision);
 db.close();
 console.log('Verified scoped RBAC, encrypted connector settings, signed certificate links, and authenticated incident links in Slack, Teams, and generic webhook payloads.');

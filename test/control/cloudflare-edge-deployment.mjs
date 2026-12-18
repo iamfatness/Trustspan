@@ -67,8 +67,11 @@ try {
     const fail = failOriginal && active.name === 'before';
     res.writeHead(fail ? 503 : 200).end(fail ? 'dependency unavailable' : response);
   });
-  service.listen(443, '0.0.0.0');
+  service.listen(0, '0.0.0.0');
   await once(service, 'listening');
+  // Keep the signed enrollment on 443 and map the fixture's TLS requests to its own socket.
+  const fixturePort = service.address().port;
+  const probe = (target, address, anchor) => probeLinuxListener({ ...target, port: fixturePort }, address, anchor);
   const local = { accountId, zoneId, zoneName, caFile: file('ca.pem'), readTokenEnv: readerEnv, writeTokenEnv: writerEnv,
     stateDirectory: directory, exclusiveWriter: true, mode: 'legacy-custom-priority', versions };
   const enrollment = { schemaVersion: 1, adapter: 'cloudflare-edge', target: 'cloudflare-edge-fixture', revision: 1, hostname,
@@ -116,12 +119,12 @@ try {
       before: baseline, after, predecessor: predecessor && hash(predecessor) }, operator.privateKey);
     return { proposal, approval: approveDeployment(enrollment, proposal, approver.privateKey), predecessor, previousReport };
   };
-  const run = (operation, input) => runCloudflareEdgeDeployment(operation, enrollment, local, input, runner.privateKey, { fetcher });
+  const run = (operation, input) => runCloudflareEdgeDeployment(operation, enrollment, local, input, runner.privateKey, { fetcher, probe });
   const payload = receipt => openDeploymentReceipt(enrollment, receipt);
   const collect = async (input, receipt) => {
     const checks = [];
     for (const [index, actor] of enrollment.observers.entries()) {
-      const result = await probeLinuxListener(enrollment, actor.address, ca);
+      const result = await probe(enrollment, actor.address, ca);
       await delay(2);
       checks.push(sealDeploymentCheck(enrollment, receipt, actor.id, result, observers[index].privateKey));
     }

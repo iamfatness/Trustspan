@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { once } from 'node:events';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:https';
@@ -9,6 +10,7 @@ import { loadConfig } from '../../src/release-config.mjs';
 import { approveRestoration, restorationRequest, resumeRestoration } from '../../src/release-restore.mjs';
 import { approvalRequest, hash } from '../../src/release-state.mjs';
 import { ReleaseStore } from '../../src/release-store.mjs';
+import { estateNoticeAttempt } from './verify-estate-failover.mjs';
 
 export function prepareEstateReconciliation(config, database, observer, approver) {
   const { targets } = loadConfig(config);
@@ -74,7 +76,7 @@ export function prepareEstateReconciliation(config, database, observer, approver
   };
 }
 
-export async function startEstateNotificationReceiver(dir, failureIncident) {
+export async function startEstateNotificationReceiver(dir, failureIncident, sourceRevision) {
   const ca = join(dir, 'estate-receiver.pem');
   const key = join(dir, 'estate-receiver.key');
   const integrations = join(dir, 'estate-receiver.json');
@@ -83,6 +85,10 @@ export async function startEstateNotificationReceiver(dir, failureIncident) {
     '-keyout', key, '-out', ca], { stdio: 'ignore' });
   const receipts = new Map();
   const attempts = [];
+  const signedAttempts = [];
+  const signer = sourceRevision && generateKeyPairSync('ed25519', {
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
   const errors = [];
   const receiver = createServer({ key: readFileSync(key), cert: readFileSync(ca) }, async (req, res) => {
     if (req.url !== '/notifications') {
@@ -94,15 +100,24 @@ export async function startEstateNotificationReceiver(dir, failureIncident) {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = Buffer.concat(chunks).toString('utf8');
-      const { kind, id: incident } = JSON.parse(body);
+      const event = JSON.parse(body);
+      const { kind, id: incident, target, workflow } = event;
       const id = req.headers['idempotency-key'];
       assert.match(id, /^[a-f0-9]{64}$/);
       attempts.push({ id, kind, incident });
       const prior = receipts.get(id);
+      const dropResponse = !prior && incident === failureIncident && kind === 'trust-incident-opened';
+      if (signer) {
+        const notificationSha256 = hash(event);
+        assert.equal(id, hash({ event: notificationSha256, destination: 'webhook:estate-receiver' }));
+        signedAttempts.push(seal({ schemaVersion: 1, kind: estateNoticeAttempt, sourceRevision, target, workflow, incident,
+          notice: kind, notificationSha256, deliveryId: id, at: new Date().toISOString(),
+          result: dropResponse ? 'response-dropped' : 'accepted' }, signer.privateKey));
+      }
       if (prior) assert.equal(prior.body, body, 'A notification ID was reused for a different payload');
       else {
         receipts.set(id, { kind, incident, body });
-        if (incident === failureIncident && kind === 'trust-incident-opened') {
+        if (dropResponse) {
           res.destroy();
           return;
         }
@@ -125,7 +140,7 @@ export async function startEstateNotificationReceiver(dir, failureIncident) {
     receiver.close();
     throw error;
   }
-  return { ca, integrations, receipts, attempts, errors, stop: () => {
+  return { ca, integrations, receipts, attempts, errors, signedAttempts, receiverKey: signer?.publicKey, stop: () => {
     const closed = once(receiver, 'close');
     receiver.close();
     receiver.closeAllConnections();

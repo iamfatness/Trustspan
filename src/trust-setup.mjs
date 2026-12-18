@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { hash, identifier, requireShape } from './release-state.mjs';
-import { normalizeIncidentOrigin } from './trust-notification-status.mjs';
+import { seal } from './operator-evidence.mjs';
+import { discoveryCredentialError } from './trust-discovery-health.mjs';
+import { integrationChangeFields, integrationChangeKind, integrationHistoryKind, integrationHistoryLimit } from './trust-integration-history.mjs';
+import { normalizeIncidentOrigin, validateIncidentBackup, validateReceiverSigner } from './trust-notification-status.mjs';
 
 const permissions = ['integrations', 'topology'];
 const ciId = /^[a-f0-9]{32}$/;
@@ -53,7 +56,9 @@ export class TrustSetup {
       'CREATE TABLE IF NOT EXISTS trust_access (scope TEXT NOT NULL, principal TEXT NOT NULL, capability TEXT NOT NULL, enabled INTEGER NOT NULL,' +
       ' PRIMARY KEY(scope,principal,capability));' +
       'CREATE TABLE IF NOT EXISTS trust_setup_audit (scope TEXT NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,' +
-      ' subject TEXT NOT NULL, at TEXT NOT NULL);'
+      ' subject TEXT NOT NULL, at TEXT NOT NULL);' +
+      'CREATE TABLE IF NOT EXISTS trust_integration_changes (scope TEXT NOT NULL,revision TEXT NOT NULL,prior_revision TEXT,document TEXT NOT NULL,' +
+      ' PRIMARY KEY(scope,revision));'
     );
   }
 
@@ -83,6 +88,14 @@ export class TrustSetup {
     cipher.setAAD(Buffer.from(this.scope(target)));
     cipher.setAuthTag(tag);
     return JSON.parse(Buffer.concat([cipher.update(payload), cipher.update(final), cipher.final()]));
+  }
+
+  #discoveryCredentials(target, value) {
+    try {
+      return this.open(target, value);
+    } catch {
+      return null;
+    }
   }
 
   audit(target, actor, action, subject) {
@@ -129,8 +142,9 @@ export class TrustSetup {
     const row = this.row(target);
     if (row) {
       const config = JSON.parse(row.document);
-      const credentials = Object.keys(this.open(target, row.secrets));
-      return { source: 'console', revision: row.revision, storageReady: Boolean(this.key), config, credentials };
+      const credentials = this.#discoveryCredentials(target, row.secrets);
+      return { source: 'console', revision: row.revision, storageReady: Boolean(this.key), config,
+        credentials: Object.keys(credentials ?? {}), ...(!credentials && { credentialsUnavailable: true }) };
     }
     return { source: this.bootstrap.has(target) ? 'deployment' : 'unconfigured', revision: null,
       storageReady: Boolean(this.key), config: null, credentials: [] };
@@ -174,13 +188,19 @@ export class TrustSetup {
     assert.ok(Array.isArray(notifications) && notifications.length <= 40, 'Configure up to 40 notification destinations');
     const routeIds = new Set();
     const routes = notifications.map(route => {
-      requireShape(route, ['id', 'type', 'group']);
+      const requiresReceipt = Object.hasOwn(route, 'receiptSigner');
+      requireShape(route, ['id', 'type', 'group', ...(Object.hasOwn(route, 'backup') ? ['backup'] : []),
+        ...(requiresReceipt ? ['receiptSigner'] : [])]);
       assert.match(route.id, /^[a-z0-9-]{1,50}$/);
       assert.ok(!routeIds.has(route.id) && ['slack', 'teams', 'webhook'].includes(route.type), 'Use distinct supported notification routes');
       routeIds.add(route.id);
       assert.ok(!route.group || ciId.test(route.group), 'Enter a valid ServiceNow support group sys ID');
-      return { id: route.id, type: route.type, group: route.group || '' };
+      if (requiresReceipt) validateReceiverSigner(route.type, route.receiptSigner, this.scopes.get(target));
+      return { id: route.id, type: route.type, group: route.group || '',
+        ...(Object.hasOwn(route, 'backup') && { backup: route.backup }),
+        ...(requiresReceipt && { receiptSigner: route.receiptSigner }) };
     });
+    validateIncidentBackup(routes);
     const old = row ? JSON.parse(row.document) : null;
     const incidentOrigin = normalizeIncidentOrigin(hasIncidentOrigin ? raw.incidentOrigin : old?.incidentOrigin);
     assert.ok(!incidentOrigin || this.allowed.has(incidentOrigin), 'Incident console origin is outside the configured endpoint allowlist');
@@ -194,7 +214,9 @@ export class TrustSetup {
         ciIds, relationshipDepth: depth, relationshipTypeIds, fields: serviceNow.fields },
       notifications: routes, refreshSeconds: raw.refreshSeconds, ...(incidentOrigin && { incidentOrigin }),
     };
-    const secrets = row ? this.open(target, row.secrets) : {};
+    const originalCredentials = row ? this.#discoveryCredentials(target, row.secrets) : {};
+    assert.ok(originalCredentials, discoveryCredentialError);
+    const secrets = { ...originalCredentials };
     assert.ok(input.credentials && typeof input.credentials === 'object' && !Array.isArray(input.credentials), 'Invalid credential fields');
     for (const provider of ['dynatrace', 'serviceNow']) {
       if (old && (old[provider].origin !== config[provider].origin || old[provider].authMode !== config[provider].authMode)) {
@@ -218,11 +240,18 @@ export class TrustSetup {
     }
     const changes = this.secretBox(target, secrets);
     const revision = hash({ config, changes });
+    const priorRevision = row?.revision ?? null;
+    const targetSha256 = this.scope(target);
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      assert.equal(this.row(target)?.revision ?? null, priorRevision, 'Settings changed. Reload before saving.');
+      const receipt = seal({ schemaVersion: 1, kind: integrationChangeKind, targetSha256, at: new Date().toISOString(),
+        actor, priorRevision, revision, ...integrationChangeFields(old, config, originalCredentials, secrets) }, this.scopes.get(target).privateKey);
       this.db.prepare('INSERT INTO trust_setup VALUES (?,?,?,?) ON CONFLICT(scope) DO UPDATE SET' +
         ' revision=excluded.revision,document=excluded.document,secrets=excluded.secrets')
-        .run(this.scope(target), revision, JSON.stringify(config), changes);
+        .run(targetSha256, revision, JSON.stringify(config), changes);
+      this.db.prepare('INSERT INTO trust_integration_changes VALUES (?,?,?,?)')
+        .run(targetSha256, revision, priorRevision, JSON.stringify(receipt));
       this.audit(target, actor, 'save-integrations', target);
       this.db.exec('COMMIT');
     } catch (error) {
@@ -232,22 +261,36 @@ export class TrustSetup {
     return this.view(target);
   }
 
+  integrationHistory(target, now) {
+    const targetSha256 = this.scope(target);
+    const rows = this.db.prepare('SELECT settings.revision,changes.prior_revision,changes.document FROM trust_setup settings' +
+      ' LEFT JOIN trust_integration_changes changes ON changes.scope=settings.scope WHERE settings.scope=?' +
+      ' ORDER BY changes.rowid DESC LIMIT ?').all(targetSha256, integrationHistoryLimit).reverse();
+    const currentRevision = rows.at(-1)?.revision ?? null;
+    const olderHistoryUnknown = (rows[0]?.document ? rows[0].prior_revision : currentRevision) !== null;
+    const changes = rows.flatMap(row => row.document ? [JSON.parse(row.document)] : []);
+    return seal({ schemaVersion: 1, kind: integrationHistoryKind, targetSha256, at: new Date(now ?? Date.now()).toISOString(),
+      currentRevision, olderHistoryUnknown, changes }, this.scopes.get(target).privateKey);
+  }
+
   effective(target) {
     const row = this.row(target);
     if (!row) return this.bootstrap.get(target);
     const raw = JSON.parse(row.document);
-    const credentials = this.open(target, row.secrets);
+    const credentials = this.#discoveryCredentials(target, row.secrets);
     const env = {};
     function authentication(provider, prefix) {
       if (raw[provider].authMode === 'oauth') {
         const clientIdEnv = prefix + '_CLIENT_ID';
         const clientSecretEnv = prefix + '_CLIENT_SECRET';
-        env[clientIdEnv] = credentials[provider + 'ClientId'];
-        env[clientSecretEnv] = credentials[provider + 'ClientSecret'];
+        if (credentials) {
+          env[clientIdEnv] = credentials[provider + 'ClientId'];
+          env[clientSecretEnv] = credentials[provider + 'ClientSecret'];
+        }
         return { oauth: { clientIdEnv, clientSecretEnv, ...(raw[provider].resource && { resource: raw[provider].resource }) } };
       }
       const tokenEnv = prefix + '_TOKEN';
-      env[tokenEnv] = credentials[provider + 'Token'];
+      if (credentials) env[tokenEnv] = credentials[provider + 'Token'];
       return { tokenEnv };
     }
     return { revision: row.revision, refreshSeconds: raw.refreshSeconds, consoleSetup: true,
@@ -255,9 +298,10 @@ export class TrustSetup {
       bindings: raw.entry.entity ? { [raw.entry.entity]: raw.serviceNow.ciIds[0] } : {},
       dynatrace: { ...raw.dynatrace, ...authentication('dynatrace', 'TRUSTSPAN_UI_DT') },
       serviceNow: { ...raw.serviceNow, table: 'cmdb_ci', ...authentication('serviceNow', 'TRUSTSPAN_UI_SN') },
-      env,
-      notifications: { ...(raw.incidentOrigin && this.allowed.has(raw.incidentOrigin) && { incidentOrigin: raw.incidentOrigin }),
-        routes: raw.notifications.map(route => ({ ...route, url: credentials['route:' + route.id] })) },
+      env, ...(credentials ? {
+        notifications: { ...(raw.incidentOrigin && this.allowed.has(raw.incidentOrigin) && { incidentOrigin: raw.incidentOrigin }),
+          routes: raw.notifications.map(route => ({ ...route, url: credentials['route:' + route.id] })) },
+      } : { credentialsUnavailable: true }),
     };
   }
 }

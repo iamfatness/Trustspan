@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import https from 'node:https';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
 import { GROUP, observedConnection } from './tls-observation.mjs';
 import { authenticationAnchors, serverAuthentication } from './https-authentication.mjs';
@@ -28,9 +29,20 @@ const originName = 'origin.trustspan.test';
 const bodyHash = 'f661585ca8843bd0ed89a3a7aa4d4dd8b20ea88971d647fa59a449710bfee999';
 
 async function adminRead(path) {
-  const res = await fetch(new URL(path, admin), { redirect: 'error', signal: AbortSignal.timeout(2500) });
-  assert.ok(res.ok, 'Envoy admin evidence is unavailable');
-  return res.json();
+  for (let attempt = 0; ; attempt++) {
+    let response;
+    try {
+      response = await fetch(new URL(path, admin), { redirect: 'error', signal: AbortSignal.timeout(2500) });
+    } catch (error) {
+      const transient = error.name === 'TimeoutError' ||
+        ['ECONNREFUSED', 'ECONNRESET', 'UND_ERR_SOCKET'].includes(error.cause?.code);
+      if (!transient || attempt === 2) throw error;
+      await delay(150);
+      continue;
+    }
+    assert.ok(response.ok, 'Envoy admin evidence is unavailable');
+    return response.json();
+  }
 }
 
 async function active() {
@@ -85,13 +97,22 @@ async function correlatedLog() {
   // Envoy's default access-log flush may take up to 10 seconds on a warm process.
   const deadline = Date.now() + 12000;
   while (Date.now() < deadline) {
-    const { stdout } = await run(args['log-program'], args['log-arg'] ?? [], { timeout: 2500, maxBuffer: 512 * 1024 });
-    const rows = stdout.split('\n').flatMap(line => {
+    const logs = await run(args['log-program'], args['log-arg'] ?? [], {
+      timeout: Math.max(1, Math.min(5000, deadline - Date.now())), maxBuffer: 512 * 1024,
+    }).catch(error => {
+      if (error.killed || /TLS handshake timeout|context deadline exceeded|connection reset by peer/i.test(error.stderr ?? '')) return null;
+      throw error;
+    });
+    if (!logs) {
+      await delay(150);
+      continue;
+    }
+    const rows = logs.stdout.split('\n').flatMap(line => {
       try { return [JSON.parse(line)]; } catch { return []; }
     }).filter(row => row?.attempt === challenge);
     if (rows.length > 1) return null;
     if (rows.length === 1) return rows[0];
-    await new Promise(resolve => setTimeout(resolve, 150));
+    await delay(150);
   }
   return null;
 }

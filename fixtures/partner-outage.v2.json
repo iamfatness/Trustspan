@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 2,
+  "scenario": "unexpected-partner-trust-break",
+  "evidenceClass": "fixture",
+  "workflow": "partner-orders",
+  "paths": {
+    "gateway": ["entry:partner-orders", "SERVICE-0123456789ABCDEF"],
+    "partner": ["SERVICE-0123456789ABCDEF", "SERVICE-partner"],
+    "control": ["SERVICE-0123456789ABCDEF", "SERVICE-control-partner"],
+    "internal": ["SERVICE-partner", "SERVICE-order-intake"]
+  },
+  "observerLocations": {
+    "gateway": [null],
+    "partner": [null],
+    "control": [null],
+    "internal": ["internal-order-observer"]
+  },
+  "maxAgeSeconds": 60,
+  "policyId": "partner-order-policy",
+  "supportGroup": "partner on-call",
+  "outcome": {
+    "assertion": "order-acknowledged",
+    "source": "internal-order-intake",
+    "criterion": "Partner order acknowledged by internal order intake"
+  },
+  "evidenceFile": "partner-order-outage.json"
+}

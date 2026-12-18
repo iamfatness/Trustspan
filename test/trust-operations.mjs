@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { discoverWorkflows, fetchDiscovery } from '../src/trust-discovery.mjs';
+import { verifyIncidentMetrics } from '../src/trust-incident-metrics.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
 import { TrustRollouts } from '../src/trust-rollouts.mjs';
 import { transitionReport } from '../src/trust-transitions.mjs';
 import { verifyTrustExport } from '../src/trust-verify.mjs';
 import { verifyWorkflowCoverage } from '../src/trust-workflow-coverage.mjs';
-import { digest, openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
+import { digest, evidenceKeyId, openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
 import { hash } from '../src/release-state.mjs';
 
 const cmdbId = name => hash(name).slice(0, 32);
@@ -52,7 +53,8 @@ const fetcher = async (value, options) => {
   }
   return Response.json({ result: records });
 };
-const graph = discoverWorkflows(config, await fetchDiscovery(config, { fetcher, env }));
+const discoveryData = await fetchDiscovery(config, { fetcher, env });
+const graph = discoverWorkflows(config, discoveryData);
 assert.equal(requests.length, 6);
 assert.equal(graph.workflows.length, 1);
 const draft = graph.workflows[0];
@@ -78,9 +80,10 @@ assert.deepEqual(expanded.cmdb.map(record => record.name), ['payments', 'settlem
 
 const observer = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const coordinator = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const receiver = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
 const target = 'stage-east';
-const scope = { selected: { targetSha256: hash(target), environment: 'stage' }, coordinator: coordinator.publicKey,
-  privateKey: coordinator.privateKey, trust: { evidenceKeys: [observer.publicKey] } };
+const scope = { selected: { targetId: target, targetSha256: hash(target), environment: 'stage' }, coordinator: coordinator.publicKey,
+  privateKey: coordinator.privateKey, trust: { evidenceKeys: [observer.publicKey, receiver.publicKey] } };
 const db = new DatabaseSync(':memory:');
 db.exec('PRAGMA foreign_keys=ON');
 const trust = new TrustOperations(db, new Map([[target, scope]]));
@@ -140,35 +143,89 @@ const { response: recovered } = trust.incidentResponse(target, 'checkout', incid
 assert.deepEqual(recovered.requirements.map(row => [row.path, row.status]), [[payment.id, 'verified']]);
 assert.deepEqual(recovered.otherRequirements.map(row => [row.path, row.status]), otherPaths.map(path => [path, 'healthy']));
 const events = [];
-await trust.deliver(target, { url: 'https://notify.example/trust' }, async () => new Response(null, { status: 503 }), now + 12);
-const accept = async (_, options) => {
-  events.push({ delivery: options.headers['idempotency-key'], ...JSON.parse(options.body) });
+const signedRoute = { routes: [{ id: 'trust', type: 'webhook', url: 'https://notify.example/trust', receiptSigner: evidenceKeyId(receiver.publicKey) }] };
+let initialDeliveryId;
+await trust.deliver(target, signedRoute, async (_, options) => {
+  initialDeliveryId = options.headers['idempotency-key'];
+  assert.equal(options.headers['x-trustspan-incident-sequence'], '1');
   return new Response(null, { status: 204 });
+}, now + 12);
+const withoutReceipt = openSignedEnvelope(trust.exportIncident(target, 'checkout', incident.id, now + 12),
+  'trust-incident', [coordinator.publicKey]).payload.deliveries[0];
+assert.equal(withoutReceipt.confirmedAt, undefined);
+assert.equal(withoutReceipt.routeStates[0].status, 'confirmation-missing');
+const accept = receivedAt => async (_, options) => {
+  const notice = JSON.parse(options.body);
+  assert.equal(options.headers['x-trustspan-incident'], notice.id);
+  assert.equal(options.headers['x-trustspan-incident-sequence'], String(notice.noticeSequence));
+  events.push({ delivery: options.headers['idempotency-key'], ...notice });
+  const context = JSON.parse(Buffer.from(options.headers['x-trustspan-receipt-context'], 'base64url').toString());
+  const receipt = seal({ ...context, receivedAt }, receiver.privateKey);
+  return new Response(null, { status: 204, headers: { 'x-trustspan-receipt': Buffer.from(JSON.stringify(receipt)).toString('base64url') } });
 };
-await trust.deliver(target, { url: 'https://notify.example/trust' }, accept, now + 30013);
-await trust.deliver(target, { url: 'https://notify.example/trust' }, accept, now + 30014);
+await trust.deliver(target, signedRoute, accept(time(12)), now + 30013);
+await trust.deliver(target, signedRoute, accept(time(30014)), now + 30014);
 assert.deepEqual(events.map(item => item.kind), ['trust-incident-opened', 'trust-incident-recovered']);
 assert.equal(events[0].id, events[1].id);
+assert.equal(events[0].delivery, initialDeliveryId);
 assert.notEqual(events[0].delivery, events[1].delivery);
+const signedDelivery = trust.exportIncident(target, 'checkout', incident.id, now + 30014);
+const noticeReview = verifyIncidentMetrics(signedDelivery, scope, now + 30014);
+assert.equal(noticeReview.recoveryNotice, 'confirmed');
+assert.deepEqual(events.map(notice => notice.noticeSequence), [1, 2]);
+assert.deepEqual(noticeReview.noticeSequence, { firstRecorded: 1, lastRecorded: 2, legacyNotices: 0 });
+const { payload: changedOrder } = openSignedEnvelope(signedDelivery, 'trust-incident', [scope.coordinator]);
+changedOrder.deliveries.reverse();
+assert.throws(() => verifyTrustExport(seal(changedOrder, coordinator.privateKey), 'trust-incident', scope, new Map(), now + 30014),
+  /missing or out of sequence/);
+changedOrder.deliveries.reverse();
+delete changedOrder.deliveries[1].noticeSequence;
+assert.throws(() => verifyTrustExport(seal(changedOrder, coordinator.privateKey), 'trust-incident', scope, new Map(), now + 30014),
+  /Sequenced incident history is incomplete/);
 
 const east = '1'.repeat(32);
 const west = '2'.repeat(32);
-const releases = new Map([[east, target], [west, 'stage-west']].map(([id, name]) => [
+const otherTarget = 'stage-west';
+const otherObserver = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const otherScope = { ...scope, selected: { ...scope.selected, targetId: otherTarget, targetSha256: hash(otherTarget) }, trust: { evidenceKeys: [otherObserver.publicKey] } };
+trust.targets.set(otherTarget, otherScope);
+const otherSnapshot = trust.discover(otherTarget, graph, now + 14);
+const otherWorkflow = trust.confirm(otherTarget, 'checkout', 'operator',
+  { ...input, snapshot: hash(otherSnapshot), successCriterion: 'West checkout settles the order' }, now + 14);
+trust.monitor(otherTarget, 'checkout', 'operator', { version: otherWorkflow.version, policy }, now + 14);
+const observeWest = (offset, lane) => {
+  for (const path of requiredPaths) {
+    trust.observe(otherTarget, 'checkout', seal({ schemaVersion: 1, kind: 'workflow-check', targetSha256: otherScope.selected.targetSha256,
+      workflow: 'checkout', version: otherWorkflow.version, path, policy, lane, observedAt: time(offset),
+      identitySha256: hash('west replacement'), trust: 'accepted', operation: 'passed', detail: 'West checkout completed',
+      retirement: { identitySha256: retiredIdentity, outcome: 'rejected' } }, otherObserver.privateKey), now + offset);
+  }
+};
+const releases = new Map([[east, target], [west, otherTarget]].map(([id, name]) => [
   id, { timeline: [{ at: time(0) }], state: { releaseId: id, target: name, status: 'approved',
-    proposalSha256: hash(id), proposal: { candidateGit: 'a'.repeat(40) } } },
+    targetSha256: hash(name), proposalSha256: hash(id), proposal: { candidateGit: 'a'.repeat(40) } } },
 ]));
 const releaseStore = { db, read: id => releases.get(id), export: id => ({ fixture: id }) };
 let rollouts = new TrustRollouts(releaseStore, trust);
 const principal = { id: 'operator', targets: [target, 'stage-west'] };
 const plan = rollouts.create(target, 'checkout', principal,
   { version: workflow.version, policy, since: time(0), waves: [east, west], retiredIdentity }, now + 15);
-rollouts.assertPromotion(releases.get(east).state, now + 16);
-assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 16), /previous rollout wave/);
+assert.throws(() => rollouts.assertPromotion(releases.get(east).state, now + 16), /retired identity in rehearsal/);
+for (const path of requiredPaths) observe(path, 17, { lane: 'rehearsal', retirement: { identitySha256: retiredIdentity, outcome: 'rejected' } });
+rollouts.assertPromotion(releases.get(east).state, now + 18);
+// The mock has no signed releases. The release-store fixture covers dispatch evidence for new plans.
+const scopedPlan = rollouts.read(plan.id, principal);
+delete scopedPlan.dispatchEvidence;
+delete scopedPlan.dispatchApprovalRequired;
+db.prepare('UPDATE trust_rollouts SET document=? WHERE id=?').run(JSON.stringify(scopedPlan), plan.id);
+assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 18), /preceding wave/);
 releases.get(east).state.status = 'verified';
 releases.get(east).timeline.push({ at: time(20) });
 rollouts = new TrustRollouts(releaseStore, trust);
-assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 21), /fresh passing/);
-for (const path of requiredPaths) observe(path, 22);
+assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 21), /needs current live replacement/);
+for (const path of requiredPaths) observe(path, 22, { retirement: { identitySha256: retiredIdentity, outcome: 'rejected' } });
+assert.throws(() => rollouts.assertPromotion(releases.get(west).state, now + 23), /stage-west needs passing shadow/);
+observeWest(22, 'rehearsal');
 rollouts.assertPromotion(releases.get(west).state, now + 23);
 assert.deepEqual(rollouts.list({ targets: [target] }), []);
 releases.get(west).state.status = 'rolled-back';
@@ -178,16 +235,65 @@ const revised = structuredClone(releases.get(west));
 revised.state = { ...revised.state, releaseId: replacement, status: 'approved', proposalSha256: hash(replacement) };
 releases.set(replacement, revised);
 rollouts.replaceWave(plan.id, principal, { previous: west, replacement }, now + 25);
-assert.throws(() => rollouts.assertPromotion(revised.state, now + 25), /fresh passing/);
-for (const path of requiredPaths) observe(path, 26);
+assert.throws(() => rollouts.assertPromotion(revised.state, now + 25), /stage-west needs passing shadow/);
+observeWest(26, 'rehearsal');
 rollouts.assertPromotion(revised.state, now + 27);
 revised.state.status = 'verified';
 revised.timeline.push({ at: time(28) });
 assert.equal(rollouts.view(rollouts.read(plan.id), false, now + 28).status, 'awaiting-final-evidence');
-for (const path of requiredPaths) observe(path, 29, { retirement: { identitySha256: retiredIdentity, outcome: 'rejected' } });
+observeWest(29, 'live');
 assert.equal(rollouts.complete(plan.id, principal, now + 30).status, 'complete');
 const exported = rollouts.export(plan.id, principal, now + 31);
 assert.equal(openSignedEnvelope(exported, 'trust-rollout', [coordinator.publicKey]).payload.status, 'verified');
+
+const ambiguousData = { ...discoveryData, cmdb: [...discoveryData.cmdb,
+  { ...payment.to.ci, id: cmdbId('conflicting payments CI'), name: 'Conflicting payments CI' }] };
+const ambiguous = trust.discover(target, discoverWorkflows(config, ambiguousData), now + 32);
+assert.equal(ambiguous.unmatched.find(item => item.id === payment.to.id).reason, 'ambiguous-ci');
+observe(payment.id, 33, { check: 'broken' });
+observe(payment.id, 34, { check: 'broken' });
+const fallbackIncident = trust.view(target, now + 34).workflows[0].incident;
+assert.equal(fallbackIncident.open, true);
+assert.deepEqual(fallbackIncident.recipients, [draft.entry.ci.support.id]);
+const fallbackDeliveries = [];
+const fixtureRoutes = [
+  { id: 'workflow', type: 'webhook', group: draft.entry.ci.support.id, url: 'https://notify.example/workflow' },
+  { id: 'payments', type: 'webhook', group: payment.to.ci.support.id, url: 'https://notify.example/payments' },
+];
+const deliverFallback = offset => trust.deliver(target, { routes: fixtureRoutes }, async (url, options) => {
+  const { id, kind } = JSON.parse(options.body);
+  assert.equal(id, fallbackIncident.id);
+  fallbackDeliveries.push([url.pathname, kind]);
+  return new Response(null, { status: 204 });
+}, now + offset);
+await deliverFallback(34);
+const reviewIncident = () => verifyIncidentMetrics(trust.exportIncident(target, 'checkout', fallbackIncident.id, now + 38), scope, now + 38);
+const fallback = reviewIncident().openingCoverage.pairs.find(pair => pair.path === payment.id);
+assert.equal(fallback.ownershipIssue, 'ambiguous-ci');
+assert.equal(fallback.ownerSource, 'workflow-fallback');
+assert.equal(fallback.supportGroup.id, draft.entry.ci.support.id);
+const ambiguousHealth = openSignedEnvelope(trust.healthReport(target, 'checkout', now + 34), 'workflow-health', [coordinator.publicKey]).payload;
+ambiguousHealth.paths.find(item => item.path.id === payment.id).ownerSource = 'path';
+assert.throws(() => verifyWorkflowCoverage(seal(ambiguousHealth, coordinator.privateKey), scope, now + 34),
+  /Ambiguous ownership requires workflow fallback/);
+trust.bind(target, 'operator', { snapshot: hash(ambiguous), entity: payment.to.id, ci: payment.to.ci.id }, now + 35);
+trust.discover(target, discoverWorkflows({ ...config, bindings: trust.bindings(target) }, ambiguousData), now + 36);
+observe(payment.id, 37);
+await deliverFallback(38);
+const updatedIncident = reviewIncident();
+assert.equal(updatedIncident.verifiedRecoveryAt, time(37));
+assert.equal(updatedIncident.openingCutoffVerified, true);
+assert.equal(updatedIncident.observedAt, time(34));
+assert.equal(updatedIncident.observedBasis, 'opening-failure-cutoff');
+assert.equal(updatedIncident.openingNotice, 'confirmed');
+assert.equal(updatedIncident.recoveryNotice, 'confirmed');
+assert.deepEqual(fallbackDeliveries, [['/workflow', 'trust-incident-opened'], ['/workflow', 'trust-incident-recovered']]);
+assert.equal(updatedIncident.openingCoverage.pairs.find(pair => pair.path === payment.id).ownershipIssue, 'ambiguous-ci');
+const corrected = updatedIncident.recoveryCoverage.pairs.find(pair => pair.path === payment.id);
+assert.equal(corrected.ownershipIssue, undefined);
+assert.equal(corrected.ownerSource, 'path');
+assert.equal(corrected.supportGroup.id, payment.to.ci.support.id);
+
 trust.tick(target, now + 60040);
 assert.equal(trust.view(target, now + 60040).workflows[0].health.state, 'unverified');
 assert.ok(trust.view(target, now + 60040).workflows[0].incident.open);
@@ -249,28 +355,86 @@ const omitted = openSignedEnvelope(locatedRehearsal, 'workflow-rehearsal', [coor
 omitted.paths.find(item => item.path.id === payment.id).locations.pop();
 assert.throws(() => verifyTrustExport(seal(omitted, coordinator.privateKey), 'workflow-rehearsal', locationScope, new Map(), now + 6),
   /every required observer location/);
-report(payment.id, 8, { ...westCheck, failed: true });
+report(payment.id, 8, { ...westCheck, failed: true, received: 9 });
+assert.equal(healthAt(9).incident, null);
 report(payment.id, 10, { ...westCheck, failed: true });
 assert.deepEqual(healthAt(11).health.paths.find(item => item.path.id === payment.id).locations.map(check => check.status), ['healthy', 'broken']);
 assert.equal(healthAt(11).incident.findings[0].vantage, 'west-client');
 assert.equal(coverageAt(11).coveredPercent, 100, 'Fresh failure evidence still supplies coverage');
 report(payment.id, 12, eastCheck);
 assert.ok(healthAt(13).incident.open);
-report(payment.id, 14, westCheck);
-const firstRecovery = healthAt(15).incident;
+const beforeRecoveryReceipt = located.healthReport(target, 'checkout', now + 15);
+report(payment.id, 14, { ...westCheck, received: 18 });
+assert.deepEqual(located.healthReport(target, 'checkout', now + 15), beforeRecoveryReceipt,
+  'A later recovery event must not appear in the prior signed health checkpoint');
+const firstRecovery = healthAt(19).incident;
 assert.equal(firstRecovery.open, false);
-assert.equal(verifyTrustExport(located.exportIncident(target, 'checkout', firstRecovery.id, now + 15), 'trust-incident',
-  locationScope, new Map(), now + 15).recoveryVerified, true);
+const finalReceipt = located.exportIncident(target, 'checkout', firstRecovery.id, now + 19);
+const verifiedReceipt = verifyTrustExport(finalReceipt, 'trust-incident', locationScope, new Map(), now + 19);
+assert.equal(verifiedReceipt.recoveryVerified, true);
+assert.equal(verifiedReceipt.recoveryProbeTimingVerified, true);
+assert.equal(verifiedReceipt.openingTransportConfirmations.length, 1);
+const [westConfirmation] = verifiedReceipt.openingTransportConfirmations;
+assert.equal(westConfirmation.observer, 'west-client');
+assert.equal(westConfirmation.priorObservedAt, time(8));
+assert.equal(westConfirmation.priorReceivedAt, time(9));
+assert.equal(westConfirmation.confirmedObservedAt, time(10));
+assert.equal(westConfirmation.confirmedReceivedAt, time(10));
+assert.equal(westConfirmation.receiptTimingVerified, true);
+const { payload: unconfirmed } = openSignedEnvelope(finalReceipt, 'trust-incident', [coordinator.publicKey]);
+const openingWest = unconfirmed.checks[0].paths.find(item => item.path.id === payment.id).locations.find(check => check.vantage === 'west-client');
+const verifyOpening = () => verifyTrustExport(seal(unconfirmed, coordinator.privateKey), 'trust-incident', locationScope, new Map(), now + 19);
+const originalProof = openingWest.priorTransportFailure;
+delete openingWest.priorTransportFailure;
+assert.throws(verifyOpening, /lacks its preceding signed failure/);
+openingWest.priorTransportFailure = { ...originalProof, evidence: openingWest.evidence };
+assert.throws(verifyOpening, /requires an earlier failed probe/);
+openingWest.priorTransportFailure = { ...originalProof, receivedAt: time(11) };
+assert.throws(verifyOpening, /Preceding probe receipt is outside the workflow evidence cutoff/);
+openingWest.priorTransportFailure = { ...originalProof, receivedAt: null };
+assert.equal(verifyOpening().openingTransportConfirmations[0].receiptTimingVerified, false);
+const { payload: alteredReceipt } = openSignedEnvelope(finalReceipt, 'trust-incident', [coordinator.publicKey]);
+const closedCheckpoint = alteredReceipt.checks.at(-1);
+const recoveredWest = closedCheckpoint.paths.find(item => item.path.id === payment.id).locations.find(check => check.vantage === 'west-client');
+assert.equal(recoveredWest.observedAt, time(14));
+assert.equal(recoveredWest.probeReceivedAt, time(18));
+recoveredWest.probeReceivedAt = time(19);
+assert.throws(() => verifyTrustExport(seal(alteredReceipt, coordinator.privateKey), 'trust-incident', locationScope, new Map(), now + 19),
+  /Probe receipt is outside the workflow evidence cutoff/);
+const afterRecoveryReceipt = located.healthReport(target, 'checkout', now + 19);
+const atCutoff = verifyWorkflowCoverage(afterRecoveryReceipt, locationScope, now + 19, { windowEnd: time(15) });
+const westAtCutoff = atCutoff.pairs.find(pair => pair.observer === 'west-client');
+assert.equal(westAtCutoff.status, 'unverified');
+assert.equal(westAtCutoff.receipts[0].observedAt, time(14));
+assert.equal(westAtCutoff.receipts[0].receiptTiming, 'after-cutoff');
+assert.equal(westAtCutoff.receipts[0].receivedAt, time(18));
 for (const path of requiredPaths) report(path, 59990, path === payment.id ? { ...eastCheck, group: 'X25519MLKEM768' } : {});
 located.tick(target, now + 60014);
 const stale = healthAt(60014).health.paths.find(item => item.path.id === payment.id).locations[1];
 assert.equal(stale.status, 'unverified');
 assert.equal(stale.expiresAt, time(60014));
+const staleIncident = located.exportIncident(target, 'checkout', healthAt(60014).incident.id, now + 60014);
+assert.deepEqual(verifyIncidentMetrics(staleIncident, locationScope, now + 60014).openingCoverageDeadlines,
+  [{ path: payment.id, observer: 'west-client', deadline: time(60014), sources: [{
+    kind: 'probe', basis: 'signed-probe', at: time(14), receivedAt: time(18), evidenceSha256: hash(stale.evidence),
+  }] }]);
 const staleCoverage = coverageAt(60014);
 assert.equal(staleCoverage.coveredPairs, requiredPairs - 1);
 assert.equal(staleCoverage.unknownPairs, 0);
 assert.equal(staleCoverage.staleEvidencePairs, 1);
-assert.equal(staleCoverage.pairs.find(pair => pair.observer === 'west-client').staleEvidence, true);
+const stalePair = staleCoverage.pairs.find(pair => pair.observer === 'west-client');
+const liveCoverage = healthAt(60014).coverage;
+assert.equal(liveCoverage.at, staleCoverage.at);
+assert.deepEqual(liveCoverage.pairs, staleCoverage.pairs);
+assert.equal(stalePair.staleEvidence, true);
+assert.equal(stalePair.staleAt, stale.expiresAt);
+assert.equal(stalePair.receipts[0].observedAt, stale.observedAt);
+assert.equal(stalePair.receipts[0].expiresAt, stale.expiresAt);
+const expiredHealth = openSignedEnvelope(located.healthReport(target, 'checkout', now + 60014), 'workflow-health', [coordinator.publicKey]).payload;
+const expiredPath = expiredHealth.paths.find(item => item.path.id === payment.id);
+expiredPath.locations.find(item => item.vantage === 'west-client').status = 'healthy';
+expiredPath.status = expiredHealth.state = 'healthy';
+assert.throws(() => verifyWorkflowCoverage(seal(expiredHealth, coordinator.privateKey), locationScope, now + 60014), /Passing evidence had expired/);
 const transitionInput = { workflow: 'checkout', purpose: 'tls-key-establishment', lane: 'live', policy: null, from: time(-100),
   to: null, selections: { legacy: ['X25519'], successor: ['MLKEM768'], hybrid: ['X25519MLKEM768'] } };
 const transition = transitionReport(located, target, transitionInput, now + 60014);
@@ -296,5 +460,33 @@ report(payment.id, 60019, westCheck);
 assert.equal(locatedRollout.view(locatedPlan, false, now + 60020).status, 'awaiting-final-evidence');
 report(payment.id, 60021, { ...westCheck, retirement: retire });
 assert.equal(locatedRollout.view(locatedPlan, false, now + 60022).status, 'verified');
+
+report(payment.id, 60023, { ...westCheck, failed: true });
+report(payment.id, 60024, { ...westCheck, failed: true });
+const preUpgrade = healthAt(60024).incident;
+assert.equal(preUpgrade.noticeSequence, 1);
+const { noticeSequence: _legacySequence, ...legacyOpening } = preUpgrade;
+const scopeDigest = scope.selected.targetSha256;
+const oldNotice = { kind: 'trust-incident-opened', target, ...legacyOpening };
+const currentNotice = { kind: 'trust-incident-opened', target, ...preUpgrade };
+locatedDb.prepare('UPDATE trust_incidents SET document=? WHERE scope=? AND workflow=?').run(JSON.stringify(legacyOpening), scopeDigest, 'checkout');
+locatedDb.prepare("UPDATE trust_incident_events SET document=? WHERE scope=? AND json_extract(document,'$.id')=?")
+  .run(JSON.stringify(legacyOpening), scopeDigest, preUpgrade.id);
+locatedDb.prepare('UPDATE trust_incident_checks SET event=? WHERE scope=? AND event=?').run(hash(legacyOpening), scopeDigest, hash(preUpgrade));
+locatedDb.prepare('UPDATE trust_notifications SET id=?,document=? WHERE id=?')
+  .run(hash(oldNotice), JSON.stringify(oldNotice), hash(currentNotice));
+report(payment.id, 60025, { ...eastCheck, failed: true });
+report(payment.id, 60026, { ...eastCheck, failed: true });
+report(payment.id, 60027, eastCheck);
+report(payment.id, 60028, westCheck);
+const acrossUpgrade = located.exportIncident(target, 'checkout', preUpgrade.id, now + 60029);
+const lateNotices = openSignedEnvelope(acrossUpgrade, 'trust-incident', [coordinator.publicKey]).payload.deliveries;
+assert.deepEqual(lateNotices.map(row => [row.kind, row.noticeSequence]), [
+  ['trust-incident-opened', undefined], ['trust-incident-updated', 2],
+  ['trust-incident-updated', 3], ['trust-incident-recovered', 4],
+]);
+assert.equal(lateNotices[0].id, hash(oldNotice));
+assert.deepEqual(verifyTrustExport(acrossUpgrade, 'trust-incident', locationScope, new Map(), now + 60029).noticeSequence,
+  { firstRecorded: 2, lastRecorded: 4, legacyNotices: 1 });
 locatedDb.close();
-console.log('Verified discovery, single-location compatibility, isolated observer locations, incident scope, rollout gates, and signed evidence.');
+console.log('Verified discovery, ambiguous ownership fallback and correction, isolated observer locations, incident scope, rollout gates, and signed evidence.');

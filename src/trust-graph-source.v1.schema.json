@@ -33,13 +33,13 @@
       "required": ["kind", "ref", "name"],
       "properties": {
         "kind": {
-          "enum": ["service", "gateway", "queue", "workload", "service-account", "verifier", "issuer", "partner",
+          "enum": ["service", "gateway", "queue", "workload", "service-account", "verifier", "issuer", "audience", "partner",
             "trust-store", "certificate", "credential", "bundle", "artifact", "algorithm"]
         },
         "ref": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9:._/+@-]{0,179}$" },
         "name": { "type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f]{1,100}$" }
       },
-      "if": { "properties": { "kind": { "enum": ["certificate", "credential", "bundle", "artifact"] } } },
+      "if": { "properties": { "kind": { "enum": ["certificate", "credential", "bundle", "artifact", "audience"] } } },
       "then": { "properties": { "ref": { "$ref": "#/$defs/digest" } } }
     },
     "edge": {
@@ -51,7 +51,7 @@
         "to": { "$ref": "#/$defs/endpoint" },
         "relation": {
           "enum": ["calls", "publishes-to", "reads-from", "acts-as", "delegates-to", "authenticates-with", "verifies-with",
-            "federates-with", "trusts", "issued-by", "loads-from", "contains", "distributed-to", "runs", "uses-algorithm", "alternative"]
+            "federates-with", "accepts-audience", "trusts", "issued-by", "loads-from", "contains", "distributed-to", "runs", "uses-algorithm", "alternative"]
         }
       }
     }

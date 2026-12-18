@@ -1,5 +1,11 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
+import { transitionReadinessFixture } from './transition-readiness.mjs';
+import { manualReloadRehearsal } from './manual-reload-rehearsal.mjs';
+import { cyclonedxImportRehearsal } from './cyclonedx-import-rehearsal.mjs';
+import { vaultRenewalRehearsal } from './vault-renewal-rehearsal.mjs';
+import { plannedRolloutRehearsal } from './planned-rollout-rehearsal.mjs';
+import { portfolioRehearsal } from './portfolio-rehearsal.mjs';
 
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -12,6 +18,7 @@ const files = {
   '/demo/workspace.mjs': ['demo/workspace.mjs', 'text/javascript; charset=utf-8'],
   '/demo/integration-data.mjs': ['demo/integration-data.mjs', 'text/javascript; charset=utf-8'],
   '/demo/workspace-data.mjs': ['demo/workspace-data.mjs', 'text/javascript; charset=utf-8'],
+  '/demo/partner-review.mjs': ['demo/partner-review.mjs', 'text/javascript; charset=utf-8'],
   '/demo/cirg/': ['demo/cirg/index.html', 'text/html; charset=utf-8'],
   '/demo/cirg.mjs': ['demo/cirg.mjs', 'text/javascript; charset=utf-8'],
   '/demo/cirg-report.json': ['demo/cirg-report.json', 'application/json; charset=utf-8'],
@@ -37,10 +44,14 @@ const files = {
   '/evidence/partner-consumer-impact.json': ['evidence/partner-consumer-impact.json', 'application/json; charset=utf-8'],
   '/evidence/ca-bundle-impact.json': ['evidence/ca-bundle-impact.json', 'application/json; charset=utf-8'],
   '/evidence/partner-order-outage.json': ['evidence/partner-order-outage.json', 'application/json; charset=utf-8'],
+  '/evidence/partner-order-review.json': ['evidence/partner-order-review.json', 'application/json; charset=utf-8'],
   '/evidence/negotiated-transition.json': ['evidence/negotiated-transition.json', 'application/json; charset=utf-8'],
+  '/evidence/tls-transition-order-readiness.json': ['evidence/tls-transition-order-readiness.json', 'application/json; charset=utf-8'],
   '/evidence/monitoring-archive-restore.json': ['evidence/monitoring-archive-restore.json', 'application/json; charset=utf-8'],
   '/evidence/graph-source-refresh.json': ['evidence/graph-source-refresh.json', 'application/json; charset=utf-8'],
   '/evidence/process-reload-drill.json': ['evidence/process-reload-drill.json', 'application/json; charset=utf-8'],
+  '/evidence/staging-manual-pin.json': ['evidence/staging-manual-pin.json', 'application/json; charset=utf-8'],
+  '/evidence/staging-cyclonedx-import.json': ['evidence/staging-cyclonedx-import.json', 'application/json; charset=utf-8'],
   '/evidence/coordinator-upgrade.json': ['evidence/coordinator-upgrade.json', 'application/json; charset=utf-8'],
   '/evidence/federated-verifier-refresh.json': ['evidence/federated-verifier-refresh.json', 'application/json; charset=utf-8'],
   '/evidence/digicert-lifecycle.json': ['evidence/digicert-lifecycle.json', 'application/json; charset=utf-8'],
@@ -52,9 +63,12 @@ const files = {
   '/evidence/azure-apim-deployment.json': ['evidence/azure-apim-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/cloudflare-edge-deployment.json': ['evidence/cloudflare-edge-deployment.json', 'application/json; charset=utf-8'],
   '/evidence/scheduled-renewal.json': ['evidence/scheduled-renewal.json', 'application/json; charset=utf-8'],
+  '/evidence/staging-vault-renewal.json': ['evidence/staging-vault-renewal.json', 'application/json; charset=utf-8'],
   '/evidence/vault-initial-issuance.json': ['evidence/vault-initial-issuance.json', 'application/json; charset=utf-8'],
   '/evidence/delegated-agent-action.json': ['evidence/delegated-agent-action.json', 'application/json; charset=utf-8'],
   '/evidence/emergency-rotation.json': ['evidence/emergency-rotation.json', 'application/json; charset=utf-8'],
+  '/evidence/planned-rollout-review.json': ['evidence/planned-rollout-review.json', 'application/json; charset=utf-8'],
+  '/evidence/workflow-portfolio-review.json': ['evidence/workflow-portfolio-review.json', 'application/json; charset=utf-8'],
   '/evidence/artifact-recovery.json': ['evidence/artifact-recovery.json', 'application/json; charset=utf-8'],
   '/evidence/windows-fleet-checkout.json': ['evidence/windows-fleet-checkout.json', 'application/json; charset=utf-8'],
   '/evidence/windows-dns-checkout.json': ['evidence/windows-dns-checkout.json', 'application/json; charset=utf-8'],
@@ -96,6 +110,20 @@ const assets = Object.fromEntries(Object.entries(files).map(([route, [name, mime
   }
   return [route, { mime, encoding: binary ? 'base64' : 'utf8', content: source.toString(binary ? 'base64' : 'utf8') }];
 }));
+for (const [route, evidenceRoute, replay] of [
+  ['/demo/transition-readiness.json', '/evidence/tls-transition-order-readiness.json', transitionReadinessFixture],
+  ['/demo/manual-reload.json', '/evidence/staging-manual-pin.json', manualReloadRehearsal],
+  ['/demo/cyclonedx-import.json', '/evidence/staging-cyclonedx-import.json', cyclonedxImportRehearsal],
+  ['/demo/vault-renewal.json', '/evidence/staging-vault-renewal.json', vaultRenewalRehearsal],
+  ['/demo/planned-rollout.json', '/evidence/planned-rollout-review.json', plannedRolloutRehearsal],
+  ['/demo/workflow-portfolio.json', '/evidence/workflow-portfolio-review.json', portfolioRehearsal],
+]) {
+  const evidence = readFileSync(new URL(files[evidenceRoute][0], import.meta.url), 'utf8');
+  const summary = replay(JSON.parse(evidence));
+  assets[route] = {
+    mime: 'application/json; charset=utf-8', encoding: 'gzip', content: gzipSync(JSON.stringify(summary)).toString('base64'),
+  };
+}
 const template = readFileSync(new URL('worker.template.js', import.meta.url), 'utf8');
 if (!process.argv[2]) throw new Error('Usage: node site/build-worker.mjs <output.mjs>');
 const siteCheck = readFileSync(new URL('site-check.worker.js', import.meta.url), 'utf8');

@@ -9,12 +9,27 @@ const fieldName = /^[a-z][a-z0-9_]{0,63}$/;
 const services = '/api/now/table/';
 const grail = '/platform/storage/query/v1/query:';
 
+export function validateCurrentOwnership(value) {
+  if (value === null) return;
+  requireShape(value, ['ciId', 'ownerId', 'supportGroupId']);
+  assert.ok(typeof value.ciId === 'string' && value.ciId.length > 0, 'Current discovery ownership requires a CI identifier');
+  for (const id of [value.ownerId, value.supportGroupId]) {
+    assert.ok(id === null || typeof id === 'string' && id.length > 0, 'Invalid current discovery owner or support group');
+  }
+}
+
 const serviceCorrelation = value => typeof value === 'string' && smartscapeService.test(value) ? value.toUpperCase() : value;
 
 class IncompleteGrailResult extends Error {
   constructor(reason) {
     super(reason === 'sampled' ? 'Grail returned sampled data' : 'Grail returned a partial result');
     this.reason = reason;
+  }
+}
+
+class ConnectorTransportError extends Error {
+  constructor(cause) {
+    super('Connector request was unavailable', { cause });
   }
 }
 
@@ -25,10 +40,47 @@ class ConnectorHttpError extends Error {
   }
 }
 
+function discoveryReason(error) {
+  if (error instanceof ConnectorHttpError) {
+    if ([401, 403].includes(error.status)) return 'access-denied';
+    if (error.status === 429) return 'rate-limited';
+    return error.status === 408 || error.status >= 500 ? 'unavailable' : 'request-rejected';
+  }
+  if (error instanceof ConnectorTransportError) return 'unavailable';
+  if (error instanceof IncompleteGrailResult) return 'incomplete-result';
+  if (error?.code === 'ERR_ASSERTION' || error instanceof SyntaxError || error instanceof TypeError) return 'invalid-data';
+  return 'unclassified';
+}
+
+class DiscoveryStepError extends Error {
+  constructor(failures) {
+    super(failures[0].error?.message ?? 'Discovery failed', { cause: failures[0].error });
+    this.issues = failures.map(({ stage, error }) => ({ stage, reason: discoveryReason(error) }));
+  }
+}
+
+export function discoveryFailureIssues(error) {
+  return error instanceof DiscoveryStepError ? error.issues : [{ stage: 'workflow-refresh', reason: discoveryReason(error) }];
+}
+
+async function discoverySteps(steps) {
+  const results = await Promise.allSettled(steps.map(([, run]) => Promise.resolve().then(run)));
+  const failures = results.flatMap((result, index) => result.status === 'rejected'
+    ? [{ stage: steps[index][0], error: result.reason }] : []);
+  if (failures.length) throw new DiscoveryStepError(failures);
+  return results.map(result => result.value);
+}
+
+export function grailCollectionIssue(error) {
+  if (error instanceof IncompleteGrailResult) return error.reason === 'sampled' ? 'grail-sampled' : 'grail-partial';
+  if (error instanceof ConnectorHttpError && [401, 403].includes(error.status)) return 'grail-access-denied';
+  return 'grail-unavailable';
+}
+
 function traceQueryFailure(error) {
   if (error instanceof IncompleteGrailResult) return error.reason;
   if (error instanceof ConnectorHttpError && error.status === 403) return 'access-denied';
-  if (error?.name === 'TimeoutError' || (error instanceof ConnectorHttpError &&
+  if (error instanceof ConnectorTransportError || (error instanceof ConnectorHttpError &&
     (error.status === 408 || error.status === 429 || error.status >= 500))) return 'unavailable';
   throw error;
 }
@@ -40,6 +92,14 @@ function origin(value) {
   return parsed.origin;
 }
 
+function connectorOriginDigests(dynatrace, serviceNow) {
+  if (!dynatrace || !serviceNow) return undefined;
+  return {
+    dynatrace: hash({ provider: 'dynatrace', origin: origin(dynatrace) }),
+    serviceNow: hash({ provider: 'servicenow', origin: origin(serviceNow) }),
+  };
+}
+
 function secret(name, env) {
   assert.match(name, envName, 'Expected a connector credential environment variable');
   const value = env[name];
@@ -48,14 +108,25 @@ function secret(name, env) {
 }
 
 async function request(fetcher, url, options = {}) {
-  const response = await fetcher(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(15000) });
+  let response;
+  try {
+    response = await fetcher(url, { ...options, redirect: 'error', signal: AbortSignal.timeout(15000) });
+  } catch (error) {
+    throw new ConnectorTransportError(error);
+  }
   if (!response.ok) throw new ConnectorHttpError(response.status);
   let size = 0;
   const chunks = [];
-  for await (const chunk of response.body) {
-    size += chunk.length;
-    assert.ok(size <= 8 * 1024 * 1024, 'Connector response exceeded its size limit');
-    chunks.push(chunk);
+  if (!response.body) assert.fail('Connector returned no response body');
+  try {
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      assert.ok(size <= 8 * 1024 * 1024, 'Connector response exceeded its size limit');
+      chunks.push(chunk);
+    }
+  } catch (error) {
+    if (error?.code === 'ERR_ASSERTION') throw error;
+    throw new ConnectorTransportError(error);
   }
   try {
     return { data: JSON.parse(Buffer.concat(chunks)), headers: response.headers };
@@ -76,7 +147,8 @@ export async function queryGrail(config, query, token, fetcher) {
     headers: { ...headers, 'content-type': 'application/json' },
     body: JSON.stringify({ query, requestTimeoutMilliseconds: 5000 }) });
   let requestToken = data.requestToken;
-  for (let attempt = 0; !data.result && ['RUNNING', 'NOT_STARTED', 'SUCCEEDED'].includes(data.state) && attempt < 12; attempt++) {
+  for (let attempt = 0; attempt < 12 && (['RUNNING', 'NOT_STARTED'].includes(data.state) ||
+    (data.state === 'SUCCEEDED' && !data.result)); attempt++) {
     requestToken = data.requestToken ?? requestToken;
     assert.ok(typeof requestToken === 'string' && requestToken, 'Grail did not return a query token');
     await delay(500);
@@ -88,7 +160,7 @@ export async function queryGrail(config, query, token, fetcher) {
   const metadata = data.result.metadata?.grail;
   if (metadata?.sampled) throw new IncompleteGrailResult('sampled');
   const notifications = metadata?.notifications ?? [];
-  if (notifications.some(item => /truncat|limit|partial|sampl/i.test([item.notificationType, item.message].join(' ')))) {
+  if (notifications.some(item => item.severity === 'ERROR' || /truncat|limit|partial|sampl/i.test([item.notificationType, item.message].join(' ')))) {
     throw new IncompleteGrailResult('partial');
   }
   return data.result.records;
@@ -126,16 +198,23 @@ function reference(field) {
   return sysId.test(value(field) ?? '') ? { id: value(field), name: text(label(field)) } : null;
 }
 
-async function connectorToken(config, fetcher, env, dynatrace = false) {
+const discoveryScopes = config => 'storage:smartscape:read storage:spans:read storage:buckets:read' +
+  (config.syntheticQuery ? ' storage:metrics:read storage:events:read' : '');
+
+function validateDynatraceOAuth(oauth) {
+  requireShape(oauth, ['clientIdEnv', 'clientSecretEnv', ...(Object.hasOwn(oauth, 'resource') ? ['resource'] : []),
+    ...(Object.hasOwn(oauth, 'origin') ? ['origin'] : [])]);
+}
+
+async function connectorToken(config, fetcher, env, dynatraceScopes) {
   if (!config.oauth) return secret(config.tokenEnv, env);
   const oauth = config.oauth;
-  const tokenURL = dynatrace ? new URL('/sso/oauth2/token', origin(oauth.origin ?? 'https://sso.dynatrace.com')) :
+  const tokenURL = dynatraceScopes ? new URL('/sso/oauth2/token', origin(oauth.origin ?? 'https://sso.dynatrace.com')) :
     new URL('/oauth_token.do', origin(config.origin));
   const params = new URLSearchParams({ grant_type: 'client_credentials', client_id: secret(oauth.clientIdEnv, env),
     client_secret: secret(oauth.clientSecretEnv, env) });
-  if (dynatrace) {
-    params.set('scope', 'storage:smartscape:read storage:spans:read storage:buckets:read' +
-      (config.syntheticQuery ? ' storage:metrics:read storage:events:read' : ''));
+  if (dynatraceScopes) {
+    params.set('scope', dynatraceScopes);
     if (oauth.resource) params.set('resource', oauth.resource);
   } else if (oauth.scope) params.set('scope', oauth.scope);
   const { data } = await request(fetcher, tokenURL, { method: 'POST',
@@ -144,18 +223,20 @@ async function connectorToken(config, fetcher, env, dynatrace = false) {
   return data.access_token;
 }
 
+export function grailLogCredential(config, fetcher, env) {
+  if (Object.hasOwn(config, 'oauth')) validateDynatraceOAuth(config.oauth);
+  return connectorToken(config, fetcher, env, 'storage:logs:read storage:buckets:read');
+}
+
 export async function preflightDynatrace(config, { fetcher = fetch, env = process.env, now = Date.now } = {}) {
   const usesOAuth = Object.hasOwn(config, 'oauth');
   requireShape(config, ['schemaVersion', 'origin', 'entity', usesOAuth ? 'oauth' : 'tokenEnv']);
   assert.equal(config.schemaVersion, 1, 'Unsupported Dynatrace preflight configuration');
   assert.match(config.entity, smartscapeService, 'Set the Smartscape service ID of the pilot entry');
   const base = origin(config.origin);
-  if (usesOAuth) {
-    const { oauth } = config;
-    requireShape(oauth, ['clientIdEnv', 'clientSecretEnv', ...(Object.hasOwn(oauth, 'resource') ? ['resource'] : []),
-      ...(Object.hasOwn(oauth, 'origin') ? ['origin'] : [])]);
-  }
-  const token = await connectorToken(config, fetcher, env, true);
+  if (usesOAuth) validateDynatraceOAuth(config.oauth);
+  const startedAt = new Date(now()).toISOString();
+  const token = await connectorToken(config, fetcher, env, discoveryScopes(config));
   const entity = serviceCorrelation(config.entity);
   const selector = 'toSmartscapeId(' + JSON.stringify(entity) + ')';
   const services = await queryGrail(config, 'smartscapeNodes SERVICE | filter id == ' + selector + ' | fields service = toString(id) | limit 2',
@@ -167,19 +248,20 @@ export async function preflightDynatrace(config, { fetcher = fetch, env = proces
   const windowStart = new Date(windowEndMs - windowMinutes * 60_000).toISOString();
   const windowEnd = new Date(windowEndMs).toISOString();
   const result = { schemaVersion: 1, origin: base, entity, serviceVisible: true, windowMinutes, windowStart, windowEnd };
+  const finish = data => ({ ...result, ...data, capture: { startedAt, completedAt: new Date(now()).toISOString() } });
   let spans;
   try {
     spans = await queryGrail(config, 'fetch spans, timeframe:' + JSON.stringify(windowStart + '/' + windowEnd) +
       ' | filter dt.smartscape.service == ' + selector +
       ' | summarize count = count()', token, fetcher);
   } catch (error) {
-    return { ...result, spanCount: null, traceCoverage: 'unknown', traceCoverageReason: traceQueryFailure(error) };
+    return finish({ spanCount: null, traceCoverage: 'unknown', traceCoverageReason: traceQueryFailure(error) });
   }
   assert.ok(spans.length === 1 && Number.isSafeInteger(spans[0].count) && spans[0].count >= 0,
     'Dynatrace did not return a span count');
   const spanCount = spans[0].count;
-  return spanCount > 0 ? { ...result, spanCount, traceCoverage: 'observed' } :
-    { ...result, spanCount, traceCoverage: 'unknown', traceCoverageReason: 'empty' };
+  return finish(spanCount > 0 ? { spanCount, traceCoverage: 'observed' } :
+    { spanCount, traceCoverage: 'unknown', traceCoverageReason: 'empty' });
 }
 
 async function fetchCmdb(serviceNow, fetcher, token) {
@@ -228,7 +310,7 @@ async function fetchCmdb(serviceNow, fetcher, token) {
   return { cmdb, relationships: relationships.filter(row => recordIds.has(row.from) && recordIds.has(row.to)) };
 }
 
-export async function preflightServiceNow(config, { fetcher = fetch, env = process.env } = {}) {
+export async function preflightServiceNow(config, { fetcher = fetch, env = process.env, now = Date.now } = {}) {
   const usesOAuth = Object.hasOwn(config, 'oauth');
   const optional = ['table', 'fields', 'entryEntity', 'expectedLinks'];
   requireShape(config, ['schemaVersion', 'origin', 'ciIds', usesOAuth ? 'oauth' : 'tokenEnv',
@@ -256,6 +338,7 @@ export async function preflightServiceNow(config, { fetcher = fetch, env = proce
     assert.ok(from !== to && scoped.has(from) && scoped.has(to), 'Expected relationships must connect two scoped pilot CIs');
     return { from, to, typeId };
   });
+  const startedAt = new Date(now()).toISOString();
   const token = await connectorToken(config, fetcher, env);
   const { cmdb, relationships } = await fetchCmdb({ ...config, ciIds, relationshipDepth: 0 }, fetcher, token);
   const byId = new Map(cmdb.map(ci => [ci.id, ci]));
@@ -269,7 +352,7 @@ export async function preflightServiceNow(config, { fetcher = fetch, env = proce
   }
   const observedLinks = new Set(relationships.map(link => hash([link.from, link.to, link.typeId])));
   return {
-    schemaVersion: 1, origin: base, entryCiId: ciIds[0],
+    schemaVersion: 1, origin: base, entryCiId: ciIds[0], capture: { startedAt, completedAt: new Date(now()).toISOString() },
     ...(entryCorrelation && { entryEntity, entryCorrelation }),
     ownershipReady: ciIds.every(id => byId.get(id)?.owner && byId.get(id)?.support),
     cis: ciIds.map(id => ({ id, visible: byId.has(id), ownerId: byId.get(id)?.owner?.id ?? null,
@@ -279,6 +362,18 @@ export async function preflightServiceNow(config, { fetcher = fetch, env = proce
   };
 }
 
+function isUtcTimestamp(value) {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+}
+
+function preflightCapture(report) {
+  requireShape(report.capture, ['startedAt', 'completedAt']);
+  const { startedAt, completedAt } = report.capture;
+  assert.ok([startedAt, completedAt].every(isUtcTimestamp) &&
+    startedAt <= completedAt, 'Supply a valid UTC interval for the connector preflight capture');
+  return { startedAt, completedAt };
+}
+
 export function reviewPilotConnectors(dynatrace, serviceNow) {
   assert.ok(dynatrace?.schemaVersion === 1 && typeof dynatrace.entity === 'string' && smartscapeService.test(dynatrace.entity) &&
     dynatrace.serviceVisible === true && ['observed', 'unknown'].includes(dynatrace.traceCoverage),
@@ -286,6 +381,13 @@ export function reviewPilotConnectors(dynatrace, serviceNow) {
   assert.ok(serviceNow?.schemaVersion === 1 && typeof serviceNow.entryCiId === 'string' && sysId.test(serviceNow.entryCiId) &&
     typeof serviceNow.ownershipReady === 'boolean' && Array.isArray(serviceNow.links),
   'Supply the ServiceNow CI preflight result');
+  const captures = Object.fromEntries(Object.entries({ dynatrace, serviceNow })
+    .filter(([, report]) => Object.hasOwn(report, 'capture')).map(([provider, report]) => [provider, preflightCapture(report)]));
+  if (captures.dynatrace) {
+    const { startedAt, completedAt } = captures.dynatrace;
+    assert.ok(isUtcTimestamp(dynatrace.windowEnd) && startedAt <= dynatrace.windowEnd && dynatrace.windowEnd <= completedAt,
+      'Dynatrace trace query must end within the connector capture');
+  }
   const entryEntity = serviceCorrelation(serviceNow.entryEntity);
   const ingressEntity = serviceCorrelation(dynatrace.entity);
   let ingressCorrelation = 'unknown';
@@ -294,17 +396,42 @@ export function reviewPilotConnectors(dynatrace, serviceNow) {
       ['matched', 'ambiguous', 'mismatch', 'unknown'].includes(serviceNow.entryCorrelation), 'Invalid ServiceNow ingress correlation');
     ingressCorrelation = entryEntity === ingressEntity ? serviceNow.entryCorrelation : 'mismatch';
   }
-  const linksNeedingReview = serviceNow.links.map(link => {
+  let ciOwnership;
+  if (Object.hasOwn(serviceNow, 'cis')) {
+    assert.ok(Array.isArray(serviceNow.cis) && serviceNow.cis.length > 0 && serviceNow.cis.length <= 200,
+      'Supply one ownership record per scoped ServiceNow CI');
+    ciOwnership = serviceNow.cis.map(row => {
+      requireShape(row, ['id', 'visible', 'ownerId', 'supportGroupId']);
+      assert.match(row.id, sysId);
+      assert.equal(typeof row.visible, 'boolean');
+      for (const id of [row.ownerId, row.supportGroupId]) {
+        if (id !== null) assert.ok(row.visible && typeof id === 'string' && sysId.test(id), 'Invalid ServiceNow CI owner or support reference');
+      }
+      return { id: row.id.toLowerCase(), visible: row.visible, ownerId: row.ownerId?.toLowerCase() ?? null,
+        supportGroupId: row.supportGroupId?.toLowerCase() ?? null };
+    });
+    assert.equal(ciOwnership[0].id, serviceNow.entryCiId.toLowerCase(), 'List the entry CI first in the ServiceNow ownership records');
+    assert.equal(new Set(ciOwnership.map(row => row.id)).size, ciOwnership.length, 'Duplicate ServiceNow CI ownership record');
+    assert.equal(serviceNow.ownershipReady, ciOwnership.every(row => row.visible && row.ownerId && row.supportGroupId),
+      'ServiceNow ownership status differs from the listed CIs');
+  }
+  const relationshipChecks = serviceNow.links.map(link => {
     requireShape(link, ['from', 'to', 'typeId', 'status']);
     assert.ok([link.from, link.to, link.typeId].every(id => typeof id === 'string' && sysId.test(id)) &&
       ['observed', 'missing', 'unknown'].includes(link.status), 'Invalid ServiceNow relationship check');
-    return link;
-  }).filter(link => link.status !== 'observed');
+    return { from: link.from.toLowerCase(), to: link.to.toLowerCase(), typeId: link.typeId.toLowerCase(), status: link.status };
+  });
+  const linksNeedingReview = serviceNow.links.filter(link => link.status !== 'observed');
+  const connectorOriginSha256 = connectorOriginDigests(dynatrace.origin, serviceNow.origin);
   return {
     ingressEntity, entryCiId: serviceNow.entryCiId, ingressCorrelation, ownershipReady: serviceNow.ownershipReady,
+    ...(ciOwnership && { ciOwnership }),
     traceCoverage: dynatrace.traceCoverage,
+    relationshipChecks,
     linksNeedingReview,
     preflightSha256: { dynatrace: hash(dynatrace), serviceNow: hash(serviceNow) },
+    ...(connectorOriginSha256 && { connectorOriginSha256 }),
+    ...(Object.keys(captures).length && { captures }),
   };
 }
 
@@ -321,17 +448,25 @@ export function verifyPilotConnectorEntry(review, ingress, evidenceClass) {
 
 export async function fetchDiscovery(config, { fetcher = fetch, env = process.env } = {}) {
   const { dynatrace, serviceNow } = config;
-  const [dynatraceCredential, serviceNowCredential] = await Promise.all([
-    connectorToken(dynatrace, fetcher, env, true), connectorToken(serviceNow, fetcher, env),
+  const [dynatraceCredential, serviceNowCredential] = await discoverySteps([
+    ['dynatrace-authentication', () => connectorToken(dynatrace, fetcher, env, discoveryScopes(dynatrace))],
+    ['servicenow-authentication', () => connectorToken(serviceNow, fetcher, env)],
   ]);
-  const cmdbResult = fetchCmdb(serviceNow, fetcher, serviceNowCredential);
+  const readCmdb = () => fetchCmdb(serviceNow, fetcher, serviceNowCredential);
+  let scopedCmdb;
   let resolvedEntry;
   let { topologyQuery, traceQuery } = dynatrace;
   if (config.consoleSetup) {
     const [entry] = config.entries;
-    const entity = entry.entity || (await cmdbResult).cmdb.find(ci => ci.id === serviceNow.ciIds[0])?.externalId;
-    assert.ok(/^SERVICE-[A-Za-z0-9-]{1,100}$/.test(entity ?? ''),
-      'Set the Dynatrace service ID because the first ServiceNow CI has no compatible correlation ID');
+    let entity = entry.entity;
+    if (!entity) {
+      [scopedCmdb] = await discoverySteps([['servicenow-cmdb', readCmdb]]);
+      entity = scopedCmdb.cmdb.find(ci => ci.id === serviceNow.ciIds[0])?.externalId;
+    }
+    if (!/^SERVICE-[A-Za-z0-9-]{1,100}$/.test(entity ?? '')) {
+      const error = new assert.AssertionError({ message: 'Set the Dynatrace service ID because the first ServiceNow CI has no compatible correlation ID' });
+      throw new DiscoveryStepError([{ stage: 'workflow-entry', error }]);
+    }
     resolvedEntry = { ...entry, entity };
     topologyQuery ||= 'smartscapeEdges "*" | filter type == "calls" and source_type == "SERVICE" and target_type == "SERVICE"' +
       ' | fields from = toString(source_id), to = toString(target_id)';
@@ -347,17 +482,14 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
       ' | fields id = toString(source_id), entity = toString(target_id), name = getNodeName(source_id),' +
       ' enabled = getNodeField(source_id, "enabled") | dedup id | sort id asc | limit 251'
     : '');
-  const results = await Promise.allSettled([
-    queryGrail(dynatrace, topologyQuery, dynatraceCredential, fetcher),
-    queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher).then(spans => ({
+  const [topology, traces, cmdb, syntheticRows] = await discoverySteps([
+    ['dynatrace-topology', () => queryGrail(dynatrace, topologyQuery, dynatraceCredential, fetcher)],
+    ['dynatrace-traces', () => queryGrail(dynatrace, traceQuery, dynatraceCredential, fetcher).then(spans => ({
       spans, ...(!spans.length && { traceCoverage: { status: 'unknown', reason: 'empty' } }),
-    }), error => ({ spans: [], traceCoverage: { status: 'unknown', reason: traceQueryFailure(error) } })),
-    cmdbResult,
-    syntheticQuery ? queryGrail(dynatrace, syntheticQuery, dynatraceCredential, fetcher) : Promise.resolve([]),
+    }), error => ({ spans: [], traceCoverage: { status: 'unknown', reason: traceQueryFailure(error) } }))],
+    ['servicenow-cmdb', () => scopedCmdb ?? readCmdb()],
+    ['dynatrace-synthetics', () => syntheticQuery ? queryGrail(dynatrace, syntheticQuery, dynatraceCredential, fetcher) : []],
   ]);
-  const problem = results.find(item => item.status === 'rejected');
-  if (problem) throw problem.reason;
-  const [topology, traces, cmdb, syntheticRows] = results.map(item => item.value);
   const automatic = Boolean(syntheticQuery && !dynatrace.syntheticQuery);
   const synthetics = automatic ? syntheticRows.filter(row => row.enabled === true &&
     /^HTTP_MONITOR-[A-Fa-f0-9]{16}$/.test(row.id ?? '') && row.entity === resolvedEntry.entity)
@@ -366,6 +498,7 @@ export async function fetchDiscovery(config, { fetcher = fetch, env = process.en
 }
 
 export function discoverWorkflows(config, { topology, spans, cmdb, relationships, synthetics = [], traceCoverage }, previous) {
+  const connectorOriginSha256 = connectorOriginDigests(config.dynatrace?.origin, config.serviceNow?.origin);
   const traceScope = hash({ origin: config.dynatrace?.origin ?? null, query: config.dynatrace?.traceQuery ?? null,
     entries: config.entries.map(({ id, entity, route, discoverRoutes }) => ({ id, entity, route: route ?? null, discoverRoutes: Boolean(discoverRoutes) })) });
   const history = traceCoverage && previous?.traceScope === traceScope ? previous.workflows : [];
@@ -453,6 +586,7 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
         if (!prior.lastSeen || time > prior.lastSeen) prior.lastSeen = time;
       }
       edges.set(id, prior);
+      return prior;
     }
 
     // A Smartscape monitor-to-service association does not identify the monitor's request spans.
@@ -507,7 +641,12 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
         if (dest.startsWith('cmdb:') && !servicesById.has(dest)) {
           servicesById.set(dest, { id: dest, name: cis.get(row.to).name, ci: cis.get(row.to) });
         }
-        edge(from, dest, 'cmdb');
+        const dependency = edge(from, dest, 'cmdb');
+        if (dependency && row.typeId) {
+          const relationshipSha256 = hash({ from: row.from, to: row.to, typeId: row.typeId });
+          const fingerprints = dependency.cmdbRelationshipSha256 ??= [];
+          if (!fingerprints.includes(relationshipSha256)) fingerprints.push(relationshipSha256);
+        }
         if (reachable.has(dest)) continue;
         reachable.add(dest);
         queue.push(dest);
@@ -531,7 +670,8 @@ export function discoverWorkflows(config, { topology, spans, cmdb, relationships
   }
   const enrolledEntities = new Set(workflows.flatMap(workflow => [workflow.entry.id,
     ...workflow.edges.flatMap(edge => [edge.from.id, edge.to.id])]));
-  return { workflows, traceScope, ...(traceCoverage && { traceCoverage }), unmatched: unmatched.filter(item => enrolledEntities.has(item.id)),
+  return { workflows, traceScope, ...(traceCoverage && { traceCoverage }), ...(connectorOriginSha256 && { connectorOriginSha256 }),
+    unmatched: unmatched.filter(item => enrolledEntities.has(item.id)),
     services: [...servicesById.values()].filter(item => enrolledEntities.has(item.id)), ciRecords: cmdb,
     ciOptions: cmdb.map(ci => ({ id: ci.id, name: ci.name })) };
 }

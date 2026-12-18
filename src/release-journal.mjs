@@ -27,12 +27,13 @@ export function verificationScope(config) {
     ...(artifacts && { artifactPolicy: artifacts }) };
 }
 
-export function replay(events, scope) {
+export function replay(events, scope, { includeArtifactDeployments = false } = {}) {
   assert.ok(Array.isArray(events), 'Expected a signed release history');
   let state = null;
   let previous = null;
   let lastTime = '';
   const timeline = [];
+  const artifactDeployments = [];
   for (const [index, document] of events.entries()) {
     const event = openSignedEnvelope(document, 'release-event', [scope.coordinator]).payload;
     assert.equal(event.sequence, index + 1, 'Missing or reordered release event');
@@ -41,10 +42,23 @@ export function replay(events, scope) {
     state = reduceRelease(state, event, scope);
     timeline.push({ sequence: event.sequence, action: event.action, actor: event.actor, at: event.at,
       status: state.status, finding: state.finding });
+    if (includeArtifactDeployments && state.artifact) {
+      if (event.action === 'receipt' && state.status === 'awaiting-observation') {
+        const direction = state.intent.direction;
+        const artifact = direction === 'rollback' ? state.artifact.recovery : state.artifact.candidate;
+        const publisherSha256 = direction === 'rollback'
+          ? openSignedEnvelope(state.artifactRecoveryAdmission, 'artifact-admission', [scope.artifactPolicy.verifier]).payload.signer
+          : artifact.signer;
+        artifactDeployments.push({ direction, artifactSha256: artifact.sha256, publisherSha256, at: event.at, observations: [] });
+      }
+      if (event.action === 'observe') {
+        artifactDeployments.at(-1).observations.push({ ...state.deployedArtifact, receivedAt: event.at });
+      }
+    }
     previous = hash(document);
     lastTime = event.at;
   }
-  return { state, timeline, head: previous };
+  return { state, timeline, head: previous, ...(includeArtifactDeployments && { artifactDeployments }) };
 }
 
 export function checkpoint(state, count, head, at) {
@@ -52,17 +66,18 @@ export function checkpoint(state, count, head, at) {
     targetSha256: state.targetSha256, count, head, status: state.status, exportedAt: at };
 }
 
-export function verifyReleaseExport(bundle, scope, now = Date.now()) {
+export function verifyReleaseExport(bundle, scope, now = Date.now(), options) {
   requireShape(bundle, ['schemaVersion', 'events', 'checkpoint']);
   assert.equal(bundle.schemaVersion, 1);
-  const history = replay(bundle.events, scope);
+  const history = replay(bundle.events, scope, options);
   assert.ok(history.state, 'Missing release history');
   const signed = openSignedEnvelope(bundle.checkpoint, 'release-checkpoint', [scope.coordinator]).payload;
   assert.deepEqual(signed, checkpoint(history.state, bundle.events.length, history.head, signed.exportedAt), 'Export differs from the signed checkpoint');
   const exportedAt = Date.parse(signed.exportedAt);
   assert.ok(Number.isFinite(exportedAt) && new Date(exportedAt).toISOString() === signed.exportedAt &&
     signed.exportedAt >= history.timeline.at(-1).at && exportedAt <= now + 5000, 'Invalid export time');
-  return { ...summary(history.state), timeline: history.timeline, exportedAt: signed.exportedAt };
+  return { ...summary(history.state), timeline: history.timeline, exportedAt: signed.exportedAt,
+    ...(history.artifactDeployments && { artifactDeployments: history.artifactDeployments }) };
 }
 
 export function summary(state) {

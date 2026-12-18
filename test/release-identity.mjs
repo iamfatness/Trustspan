@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { digest } from '../src/operator-evidence.mjs';
+import { KeyObject } from 'node:crypto';
+import { digest, evidenceKeyId } from '../src/operator-evidence.mjs';
 import { identityVerifier, oidcConfig } from '../src/release-identity.mjs';
 
 const config = oidcConfig({ issuer: 'https://issuer.test', audience: 'trustspan',
@@ -18,6 +19,12 @@ const issue = ({ type = 'at+jwt', issuer = config.issuer, audience = config.audi
 const authentication = async options => verify('Bearer ' + await issue(options));
 assert.equal(await authentication(), principals[0]);
 assert.equal(await authentication({ type: 'application/at+jwt' }), principals[0]);
+const session = await issue();
+const verifiedSession = await verify('Bearer ' + session, true);
+assert.equal(verifiedSession.sessionEvidence.tokenSha256, digest(session));
+assert.equal(verifiedSession.sessionEvidence.signer, evidenceKeyId(KeyObject.from(publicKey)));
+assert.equal(verifiedSession.sessionEvidence.jwksCacheSeconds, 60);
+for (const jwksCacheSeconds of [0, -1, 1.5, 601]) assert.throws(() => oidcConfig({ ...config, jwksCacheSeconds }), /key cache/);
 for (const options of [{ type: 'JWT' }, { issuer: 'https://another.test' }, { subject: 'bob' },
   { audience: ['trustspan', 'another-service'] }, { audience: 'other' }, { age: 200 }, { lifetime: 1800 }]) {
   assert.equal(await authentication(options), null);

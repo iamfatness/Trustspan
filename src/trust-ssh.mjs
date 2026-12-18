@@ -8,6 +8,8 @@ import { requireShape, sha256 } from './release-state.mjs';
 import { windowsHostname } from './trust-windows-store.mjs';
 
 export const sshOperation = 'ssh-user-certificate';
+export const sshKeyExchangePurpose = 'ssh-key-establishment';
+export const sshKeyExchangeName = /^[a-z0-9][a-z0-9.+_@-]{0,127}$/;
 const suffix = '-cert-v01@openssh.com';
 const algorithms = new Map([
   ['ssh-ed25519', 256], ['ssh-rsa', null], ['ecdsa-sha2-nistp256', 256], ['ecdsa-sha2-nistp384', 384], ['ecdsa-sha2-nistp521', 521],
@@ -26,6 +28,12 @@ export function sshEndpoint(url, hostKeySha256, userCaSha256, hostCaSha256) {
   assert.match(hostKeySha256 ?? hostCaSha256, sha256, 'Pin the SSH host trust SHA-256 fingerprint');
   assert.match(userCaSha256, sha256, 'Pin the SSH user CA SHA-256 fingerprint');
   return { hostname, port, operation: sshOperation, ...(hostCaSha256 ? { hostCaSha256 } : { hostKeySha256 }), userCaSha256 };
+}
+
+export function validateSshEndpointPin(endpoint) {
+  const { hostname, port, hostKeySha256, userCaSha256, hostCaSha256 } = endpoint;
+  assert.deepEqual(endpoint, sshEndpoint('ssh://' + hostname + ':' + port, hostKeySha256, userCaSha256, hostCaSha256),
+    'Use the exact enrolled SSH endpoint and fingerprints');
 }
 
 function reader(buffer) {
@@ -134,7 +142,9 @@ function matchesKey(key) {
 export function validateSshObservation(check) {
   const { ssh, endpoint } = check;
   const authority = Boolean(endpoint.hostCaSha256);
-  requireShape(ssh, [authority ? 'hostCertificate' : 'hostKey', 'hostTrust', 'userCertificate', 'userTrust']);
+  const hasKeyExchange = Object.hasOwn(ssh, 'keyExchange');
+  requireShape(ssh, [authority ? 'hostCertificate' : 'hostKey', 'hostTrust', 'userCertificate', 'userTrust',
+    ...(hasKeyExchange ? ['keyExchange'] : [])]);
   if (authority) {
     if (ssh.hostTrust === 'verified') {
       const certificate = ssh.hostCertificate;
@@ -155,6 +165,8 @@ export function validateSshObservation(check) {
   assert.equal(ssh.userCertificate.caFingerprint, endpoint.userCaSha256);
   assert.ok(ssh.userCertificate.expiresAt === null || date(ssh.userCertificate.expiresAt));
   assert.ok(['verified', 'rejected', 'unverified'].includes(ssh.hostTrust));
+  if (hasKeyExchange) assert.ok(ssh.hostTrust === 'verified' && typeof ssh.keyExchange === 'string' && sshKeyExchangeName.test(ssh.keyExchange),
+    'SSH key establishment requires a normalized algorithm and verified host trust');
   assert.ok(['accepted', 'rejected', 'unverified'].includes(ssh.userTrust));
   assert.ok(ssh.hostTrust === 'verified' || ssh.userTrust === 'unverified', 'User evidence requires a verified SSH host');
   assert.equal(check.identitySha256, ssh.hostTrust === 'verified' ?
@@ -192,6 +204,12 @@ export function readSshCaOutcome(log, fingerprint, hostname) {
   return ['verified', 'unverified', certificate];
 }
 
+function initialKeyExchange(log) {
+  const selected = /^debug1: kex: algorithm: ([a-z0-9.+_@-]{1,128})\r?$/m.exec(log);
+  const completed = /^debug1: SSH2_MSG_NEWKEYS received\r?$/m.exec(log);
+  return selected && completed && selected.index < completed.index && sshKeyExchangeName.test(selected[1]) ? selected[1] : null;
+}
+
 async function authenticate(config, endpoint, host, user) {
   const dir = mkdtempSync(join(tmpdir(), 'trustspan-ssh-'));
   try {
@@ -220,7 +238,9 @@ async function authenticate(config, endpoint, host, user) {
           const stat = lstatSync(log);
           if (stat.size > 131072) return child.kill();
           const diagnostic = readFileSync(log, 'utf8');
-          outcome = authority ? readSshCaOutcome(diagnostic, host.key.fingerprint, alias) : readSshOutcome(diagnostic, host.key.fingerprint);
+          const [hostTrust, userTrust, certificate = null] = authority ? readSshCaOutcome(diagnostic, host.key.fingerprint, alias) :
+            readSshOutcome(diagnostic, host.key.fingerprint);
+          outcome = [hostTrust, userTrust, certificate, hostTrust === 'verified' ? initialKeyExchange(diagnostic) : null];
         } catch {
           return child.kill();
         }
@@ -252,7 +272,7 @@ export async function probeSsh(config, endpoint, connection = authenticate) {
   const user = userMaterial(certificatePath);
   assert.equal(host.key.fingerprint, endpoint.hostCaSha256 ?? endpoint.hostKeySha256, 'SSH host trust key differs from the enrolled fingerprint');
   assert.equal(user.certificate.caFingerprint, endpoint.userCaSha256, 'User certificate differs from the enrolled issuing CA');
-  const [hostTrust, userTrust, hostCertificate = null] = await connection(config, endpoint, host, user);
+  const [hostTrust, userTrust, hostCertificate = null, keyExchange] = await connection(config, endpoint, host, user);
   assert.ok(!existsSync(identity + '-cert') && userMaterial(certificatePath).certificate.fingerprint === user.certificate.fingerprint,
     'The SSH user certificate changed during collection');
   return { trust: { verified: 'accepted', rejected: 'rejected', unverified: 'unknown' }[hostTrust],
@@ -261,5 +281,6 @@ export async function probeSsh(config, endpoint, connection = authenticate) {
     detail: userTrust === 'accepted' ? 'Pinned SSH host trust and user certificate authenticated' :
       userTrust === 'rejected' ? 'SSH server rejected user certificate authentication' :
         hostTrust === 'rejected' ? 'SSH host trust verification failed' : 'SSH authentication evidence is incomplete',
-    ssh: { ...(authority ? { hostCertificate } : { hostKey: host.key }), hostTrust, userCertificate: user.certificate, userTrust } };
+    ssh: { ...(authority ? { hostCertificate } : { hostKey: host.key }), hostTrust, userCertificate: user.certificate, userTrust,
+      ...(keyExchange && { keyExchange }) } };
 }

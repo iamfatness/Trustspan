@@ -3,12 +3,18 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { operationBinding } from './trust-outcomes.mjs';
+import { operationBinding, previousOperationCoverage } from './trust-outcomes.mjs';
 
 const date = value => new Date(value).toISOString();
 const profiles = ['delegated-action', 'signed-webhook', 'federated-session', 'artifact-signature'];
+export const unknownArtifactSignerSha256 = hash('unknown-artifact-signer');
 const retireReasons = ['revoked', 'expired', 'retired-credential'];
 const denyReasons = [...retireReasons, 'invalid-signature', 'audience-mismatch', 'scope-denied', 'issuer-denied', 'policy-denied'];
+export const verifierDecisionReasons = {
+  accepted: ['authorized'],
+  denied: denyReasons,
+  unverified: ['no-decision', 'source-unavailable', 'challenge-inconclusive'],
+};
 
 export function validateDecisionRequirements(input, paths, keys, vantages, outcomes) {
   assert.ok(input && typeof input === 'object' && !Array.isArray(input), 'Set verifier decisions by required path');
@@ -19,11 +25,17 @@ export function validateDecisionRequirements(input, paths, keys, vantages, outco
   const sources = new Map();
   return Object.fromEntries(Object.entries(input).map(([path, rule]) => {
     assert.ok(known.has(path), 'Verifier is outside required paths');
-    requireShape(rule, ['profile', 'action', 'source', 'signer', 'issuerSha256', 'audienceSha256', 'retiredCredentialSha256']);
+    const scopedDelegation = rule?.profile === 'delegated-action' && ('actorSha256' in rule || 'principalSha256' in rule);
+    requireShape(rule, ['profile', 'action', 'source', 'signer', 'issuerSha256', 'audienceSha256', 'retiredCredentialSha256',
+      ...(scopedDelegation ? ['actorSha256', 'principalSha256'] : [])]);
     assert.ok(profiles.includes(rule.profile), 'Choose a supported verifier profile');
     for (const field of ['action', 'source']) assert.match(rule[field], identifier);
     for (const field of ['issuerSha256', 'audienceSha256', 'retiredCredentialSha256']) {
       if (rule[field] !== null) assert.match(rule[field], sha256);
+    }
+    if (scopedDelegation) {
+      assert.match(rule.actorSha256, sha256, 'Set the expected acting agent digest');
+      assert.match(rule.principalSha256, sha256, 'Set the expected represented principal digest');
     }
     assert.match(rule.signer, sha256);
     assert.ok(enrolled.has(rule.signer) && !reserved.has(rule.signer), 'Use a distinct enrolled signing key for verifier decisions');
@@ -38,7 +50,10 @@ export function validateDecision(event) {
     'profile', 'action', 'operationSha256', 'eventSha256', 'observedAt', 'purpose', 'result', 'reason', 'credentialSha256',
     'issuerSha256', 'audienceSha256', ...(Object.hasOwn(event, 'vantage') ? ['vantage'] : []),
     ...(event.profile === 'delegated-action' ? ['actorSha256', 'principalSha256'] : []),
-    ...(event.profile === 'artifact-signature' ? ['artifactSha256'] : [])]);
+    ...(event.profile === 'artifact-signature' ? ['artifactSha256',
+      ...(Object.hasOwn(event, 'artifactSignatureAlgorithm') ? ['artifactSignatureAlgorithm'] : [])] : []),
+    ...(event.profile === 'federated-session' && Object.hasOwn(event, 'tokenSignatureAlgorithm') ? ['tokenSignatureAlgorithm'] : []),
+    ...(event.profile === 'signed-webhook' && Object.hasOwn(event, 'webhookSignatureAlgorithm') ? ['webhookSignatureAlgorithm'] : [])]);
   for (const field of ['targetSha256', 'version', 'path', 'policy', 'operationSha256', 'eventSha256', 'credentialSha256']) {
     assert.match(event[field], sha256);
   }
@@ -50,10 +65,24 @@ export function validateDecision(event) {
     assert.match(event.principalSha256, sha256);
   }
   if (event.profile === 'artifact-signature') assert.match(event.artifactSha256, sha256);
+  if (Object.hasOwn(event, 'artifactSignatureAlgorithm')) {
+    assert.equal(event.artifactSignatureAlgorithm, 'Ed25519', 'Unsupported artifact signature algorithm');
+    assert.ok(event.credentialSha256 !== unknownArtifactSignerSha256 &&
+      (event.result === 'accepted' || event.result === 'denied' && event.reason === 'retired-credential'),
+      'An artifact signing algorithm requires a verified manifest for the exact bytes');
+  }
   assert.ok(profiles.includes(event.profile) && ['live', 'rehearsal'].includes(event.lane) &&
     ['operation', 'retirement'].includes(event.purpose), 'Invalid verifier decision profile or lane');
-  const reasons = { accepted: ['authorized'], denied: denyReasons, unverified: ['no-decision', 'source-unavailable', 'challenge-inconclusive'] };
-  assert.ok(Object.hasOwn(reasons, event.result) && reasons[event.result].includes(event.reason), 'Invalid verifier result or reason');
+  assert.ok(Object.hasOwn(verifierDecisionReasons, event.result) && verifierDecisionReasons[event.result].includes(event.reason),
+    'Invalid verifier result or reason');
+  if (Object.hasOwn(event, 'tokenSignatureAlgorithm') && event.tokenSignatureAlgorithm !== null) {
+    assert.ok(['ES256', 'RS256'].includes(event.tokenSignatureAlgorithm) && event.result !== 'unverified' && event.reason !== 'invalid-signature',
+      'A token signing algorithm requires a verified signature');
+  }
+  if (Object.hasOwn(event, 'webhookSignatureAlgorithm')) {
+    assert.ok(event.webhookSignatureAlgorithm === 'Ed25519' && event.purpose === 'operation' && event.result === 'accepted' &&
+      event.issuerSha256 !== null && event.audienceSha256 !== null, 'A webhook signing algorithm requires an accepted, verified delivery');
+  }
   assert.ok(Number.isFinite(Date.parse(event.observedAt)) && event.observedAt === date(Date.parse(event.observedAt)), 'Invalid verifier decision time');
   return event;
 }
@@ -67,15 +96,22 @@ export function matchDecisionRule(event, signer, rule) {
     'The negative control must present the enrolled retired credential');
 }
 
+export function delegatedIdentityMismatch(rule, event) {
+  if (rule.profile !== 'delegated-action' || !rule.actorSha256) return null;
+  if (event.actorSha256 !== rule.actorSha256) return 'Acting agent differs from enrollment';
+  if (event.principalSha256 !== rule.principalSha256) return 'Represented principal differs from enrollment';
+  return null;
+}
+
 export function evaluateDecision(rule, event, now, maxAgeSeconds) {
   if (!event) return 'missing';
   if (Date.parse(event.observedAt) + maxAgeSeconds * 1000 <= now) return 'stale';
+  const scopeMatches = (rule.audienceSha256 === null || event.audienceSha256 === rule.audienceSha256) &&
+    (rule.issuerSha256 === null || event.issuerSha256 === rule.issuerSha256) && !delegatedIdentityMismatch(rule, event);
   if (event.result === 'accepted' && (event.purpose === 'retirement' || event.credentialSha256 === rule.retiredCredentialSha256 ||
-    (rule.audienceSha256 !== null && event.audienceSha256 !== rule.audienceSha256) ||
-    (rule.issuerSha256 !== null && event.issuerSha256 !== rule.issuerSha256))) return 'policy-violation';
+    !scopeMatches)) return 'policy-violation';
   if (event.purpose === 'retirement' && event.result === 'denied') return retireReasons.includes(event.reason) &&
-    (rule.issuerSha256 === null || event.issuerSha256 === rule.issuerSha256) &&
-    (rule.audienceSha256 === null || event.audienceSha256 === rule.audienceSha256) ? 'rejected' : 'unverified';
+    scopeMatches ? 'rejected' : 'unverified';
   return event.result;
 }
 
@@ -110,42 +146,39 @@ export class TrustDecisions {
     assert.equal(result.changes, 1, 'This operation already has a terminal decision for this purpose');
   }
 
-  operationInWindow(check, rule, keys, from, to) {
+  operationInWindow(check, rule, keys, from, to, { includeUnverified = false, receiptFrom = '' } = {}) {
     if (!check.operationSha256) return null;
-    const row = this.db.prepare('SELECT document FROM trust_verifier_events WHERE scope=? AND workflow=? AND version=? AND path=?' +
-      " AND stream=? AND operation=? AND purpose='operation' AND result<>'unverified' AND observed_at>=? AND observed_at<=? AND received_at<=?")
-      .get(...operationBinding(check), from, to, to);
+    const row = this.db.prepare('SELECT document,received_at FROM trust_verifier_events WHERE scope=? AND workflow=? AND version=? AND path=?' +
+      " AND stream=? AND operation=? AND purpose='operation' AND observed_at BETWEEN ? AND ? AND received_at BETWEEN ? AND ?" +
+      (includeUnverified ? " ORDER BY result='unverified',observed_at DESC,event LIMIT 1" : " AND result<>'unverified'"))
+      .get(...operationBinding(check), from, to, receiptFrom, to);
     if (!row) return null;
     const evidence = JSON.parse(row.document);
     const { payload, signer } = openSignedEnvelope(evidence, 'workflow-verifier', keys);
     matchDecisionRule(payload, signer, rule);
-    return { payload, evidence };
+    return { payload, evidence, receivedAt: row.received_at };
   }
 
-  assess(check, rule, keys, now, since, maxAgeSeconds) {
+  assess(check, rule, keys, now, since, maxAgeSeconds, { includeCoverageBasis = false } = {}) {
+    const at = date(now);
     const expires = value => Number.isFinite(Date.parse(value)) ? date(Date.parse(value) + maxAgeSeconds * 1000) : null;
     const binding = check?.operationSha256 ? operationBinding(check) : null;
     const read = purpose => {
       const empty = { purpose, status: 'missing', decision: null, observedAt: null, receivedAt: null, expiresAt: null,
         coverageExpiresAt: expires(since), evidence: null };
-      if (!binding) return empty;
+      if (!binding) return includeCoverageBasis ? { ...empty, coverageBasis: null } : empty;
       const row = this.db.prepare('SELECT document,received_at FROM trust_verifier_events WHERE scope=? AND workflow=? AND version=? AND path=?' +
-        " AND stream=? AND operation=? AND purpose=? AND observed_at>=? AND received_at<=? ORDER BY result='unverified',observed_at DESC,event LIMIT 1")
-        .get(...binding, purpose, since, date(now));
-      const coverage = () => {
-        const last = this.db.prepare('SELECT e.observed_at FROM trust_verifier_events e JOIN trust_operation_checks c' +
-          ' USING(scope,workflow,version,path,stream,operation) WHERE e.scope=? AND e.workflow=? AND e.version=? AND e.path=?' +
-          " AND e.stream=? AND e.purpose=? AND e.result<>'unverified' AND e.observed_at>=? AND e.received_at<=? AND c.observed_at>=?" +
-          ' ORDER BY e.observed_at DESC LIMIT 1').get(...binding.slice(0, -1), purpose, since, date(now), since);
-        return expires(last?.observed_at ?? since);
-      };
-      if (!row) return { ...empty, coverageExpiresAt: coverage() };
+        " AND stream=? AND operation=? AND purpose=? AND observed_at BETWEEN ? AND ? AND received_at<=?" +
+        " ORDER BY result='unverified',observed_at DESC,event LIMIT 1")
+        .get(...binding, purpose, since, at, at);
+      const coverage = () => previousOperationCoverage(this.db, binding, since, at, expires, { purpose, includeEvidence: includeCoverageBasis });
+      if (!row) return { ...empty, ...coverage() };
       const evidence = JSON.parse(row.document);
       const { payload: decision, signer } = openSignedEnvelope(evidence, 'workflow-verifier', keys);
       matchDecisionRule(decision, signer, rule);
       const expiresAt = expires(decision.observedAt);
       return { ...empty, status: evaluateDecision(rule, decision, now, maxAgeSeconds), decision, observedAt: decision.observedAt,
-        receivedAt: row.received_at, expiresAt, coverageExpiresAt: decision.result === 'unverified' ? coverage() : expiresAt, evidence };
+        receivedAt: row.received_at, expiresAt, ...(decision.result === 'unverified' ? coverage() : { coverageExpiresAt: expiresAt }), evidence };
     };
     return [read('operation'), ...(rule.retiredCredentialSha256 ? [read('retirement')] : [])];
   }

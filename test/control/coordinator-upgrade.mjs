@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { measurement, openSignedEnvelope, seal } from '../../src/operator-evidence.mjs';
 import { verificationScope, verifyReleaseExport } from '../../src/release-journal.mjs';
-import { gitCommit, hash } from '../../src/release-state.mjs';
+import { gitCommit, hash, requireShape } from '../../src/release-state.mjs';
 import { verifyTrustExport } from '../../src/trust-verify.mjs';
 
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -42,6 +42,7 @@ async function seed(directory, sourceCommit) {
 }
 
 const workflowRecords = ['before', 'after', 'pending', 'recovered'];
+const rollbackObservationKind = 'staging-coordinator-rollback-observation';
 
 function verifyWorkflow(records, scope) {
   const open = (document, kind) => openSignedEnvelope(document, kind, [scope.coordinator]).payload;
@@ -112,6 +113,44 @@ function verify(verification, evidence, sourceCommit, requireWorkflow = false) {
     claim: payload.claim, historySha256: hash(payload.before.events), verifiedPostUpgradeWrite: true };
 }
 
+function verifyRollback(packet, sourceCommit) {
+  assert.match(sourceCommit, gitCommit);
+  requireShape(packet, ['schemaVersion', 'verification', 'before', 'after', 'workflow', 'observation']);
+  assert.equal(packet.schemaVersion, 1);
+  const scope = verificationScope(packet.verification);
+  const { payload: observed } = openSignedEnvelope(packet.observation, rollbackObservationKind, scope.trust.evidenceKeys);
+  requireShape(observed, ['schemaVersion', 'kind', 'evidenceClass', 'sourceRevision', 'targetSha256', 'at', 'failure',
+    'beforeClaim', 'afterClaim', 'originalPod', 'failedPod', 'restoredPod', 'originalRelease', 'failedRelease', 'restoredRelease']);
+  assert.equal(observed.schemaVersion, 1);
+  assert.equal(observed.evidenceClass, 'owned-staging');
+  assert.equal(observed.sourceRevision, sourceCommit);
+  assert.equal(observed.targetSha256, scope.selected.targetSha256);
+  assert.ok(Number.isFinite(Date.parse(observed.at)) && new Date(observed.at).toISOString() === observed.at &&
+    Date.parse(observed.at) <= Date.now() + 5000, 'The rollback observation time is invalid');
+  assert.equal(observed.failure, 'invalid-oidc-cache');
+  for (const field of ['beforeClaim', 'afterClaim', 'originalPod', 'failedPod', 'restoredPod']) assert.match(observed[field], /^[a-f0-9-]{36}$/);
+  assert.equal(observed.beforeClaim, observed.afterClaim, 'Rollback changed the coordinator storage claim');
+  assert.equal(new Set([observed.originalPod, observed.failedPod, observed.restoredPod]).size, 3);
+  assert.deepEqual([observed.originalRelease, observed.failedRelease, observed.restoredRelease], [
+    { revision: 1, status: 'superseded' }, { revision: 2, status: 'failed' }, { revision: 3, status: 'deployed' },
+  ]);
+  assert.deepEqual(packet.after, packet.before, 'Rollback changed the signed release journal');
+  const release = verifyReleaseExport(packet.before, scope);
+  assert.equal(release.status, 'blocked');
+  const { payload: originalEvent } = openSignedEnvelope(packet.before.events[0], 'release-event', [scope.coordinator]);
+  assert.equal(originalEvent.data.sourceCommit, sourceCommit);
+  const workflow = verifyWorkflow(packet.workflow, scope);
+  for (const name of workflowRecords) {
+    const document = packet.workflow[name];
+    const kind = name === 'pending' ? 'workflow-health' : 'trust-incident';
+    const { payload } = openSignedEnvelope(document, kind, [scope.coordinator]);
+    assert.equal(payload.coordinatorBuild?.sourceRevision, sourceCommit);
+    assert.ok(payload.at <= observed.at, 'The fixture observation must follow the signed checkpoints');
+  }
+  return { evidenceClass: observed.evidenceClass, sourceRevision: sourceCommit, failure: observed.failure,
+    sameClaim: true, preservedReleaseHistory: true, ...workflow, evidenceSha256: hash(packet) };
+}
+
 if (command === 'seed') {
   assert.equal(args.length, 2);
   console.log(JSON.stringify(await seed(...args)));
@@ -126,6 +165,23 @@ if (command === 'seed') {
   readFileSync(join(directory, 'coordinator-signing.key'), 'utf8'));
   verify(verification, evidence, sourceRevision, true);
   console.log(JSON.stringify({ verification, evidence }));
+} else if (command === 'record-rollback') {
+  const [directory, sourceRevision] = args;
+  assert.equal(args.length, 2);
+  const { verification } = read(join(directory, 'config.json')).targets[0];
+  const scope = verificationScope(verification);
+  const before = read(join(directory, 'rollback-release-before.json'));
+  const after = read(join(directory, 'rollback-release-after.json'));
+  const workflow = Object.fromEntries(workflowRecords.map(name => [name, read(join(directory, 'workflow-' + name + '.json'))]));
+  const observation = seal({ ...read(join(directory, 'rollback-observation.json')), schemaVersion: 1,
+    kind: rollbackObservationKind, evidenceClass: 'owned-staging', at: new Date().toISOString(),
+    sourceRevision, targetSha256: scope.selected.targetSha256 }, readFileSync(join(directory, 'observer-signing.key'), 'utf8'));
+  const packet = { schemaVersion: 1, verification, before, after, workflow, observation };
+  verifyRollback(packet, sourceRevision);
+  console.log(JSON.stringify(packet));
+} else if (command === 'verify-rollback') {
+  assert.equal(args.length, 2);
+  console.log(JSON.stringify(verifyRollback(read(args[0] === '-' ? 0 : args[0]), args[1])));
 } else {
   assert.equal(command, 'verify', 'Use seed, record, or verify');
   assert.ok(args.length === 2 || (args.length === 3 && args[2] === '--require-workflow'));

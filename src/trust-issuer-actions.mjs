@@ -892,12 +892,14 @@ export class IssuerActions {
     });
   }
 
-  async propose(target, principal, input, now = Date.now()) {
+  async propose(target, principal, input, now = Date.now(), onPersist) {
     assert.equal(principal.role, 'operator', 'Operator access is required');
     assert.ok(input && typeof input === 'object', 'Enter an issuer action request');
     assert.match(input.provider, identifier);
     assert.ok(typeof input.reason === 'string' && input.reason.trim().length >= 10 && input.reason.length <= 1200, 'Record the certificate change reason');
     const { provider, access } = this.#connection(target, input.provider);
+    if (onPersist) assert.ok(input.action === 'renew' && ['vault-pki', 'digicert'].includes(provider.config.kind),
+      'Scheduled renewal requires an enrolled Vault or CertCentral issuer');
     if (provider.config.kind === 'vault-pki' && input.action === 'issue') return this.#proposeVaultIssuance(target, principal, input, provider, access);
     if (provider.config.kind === 'digicert' && input.action === 'issue') return this.#proposeDigiInitial(target, principal, input, provider, access);
     assert.match(input.fingerprint, sha256);
@@ -968,7 +970,9 @@ export class IssuerActions {
         serial: providerIntent ? old.leaf.serialNumber : record.externalId,
         operator: principal.id, reason: input.reason.trim(), at: date(now), replacement, ttlHours: replacement ? access.ttlHours ?? null : null,
         signingRole: replacement ? access.role ?? null : null, impact, ...providerIntent };
-      return this.#insertAction(target, body, input.csr);
+      const request = this.#insertAction(target, body, input.csr);
+      if (onPersist) onPersist(request);
+      return request;
     });
   }
 
@@ -1969,8 +1973,9 @@ export class IssuerActions {
     const scope = this.trust.scope(target);
     const { proofs: observations, unresolved } = record.status === 'provider-applied' ?
       this.#workflowProof(target, record.proposal, now, record.providerResult.at) : { proofs: [], unresolved: [] };
-    const client = issuerClientState(record, observations, unresolved);
-    const report = { schemaVersion: 1, kind: 'issuer-action-report', at: date(now), ...record, observations, unresolved, client };
+    const report = { schemaVersion: 1, kind: 'issuer-action-report', at: date(now), ...record, observations, unresolved,
+      ...(record.proposal.action === 'renew' && { requireClientReceiptTiming: true }) };
+    report.client = issuerClientState(report, observations, unresolved);
     return { ...report, evidence: seal(report, scope.privateKey) };
   }
 }
@@ -1987,20 +1992,46 @@ export function azureVersionClients(proposal, observations, at, cutoff = '') {
   });
 }
 
+export function issuerImpactCheck(item, observations) {
+  const matching = observations.find(proof => proof.workflow === item.workflow && proof.version === item.version &&
+    (!item.policy || proof.policy === item.policy));
+  const path = matching?.paths.find(row => row.path.id === item.path);
+  return path && pathChecks(path).find(row => (row.vantage ?? null) === item.vantage);
+}
+
+function provedIssuerClientUse(check, issuance) {
+  const { proposal, providerResult } = issuance;
+  return check?.status === 'healthy' && !(check.observedAt <= providerResult.at) && Boolean(check.identitySha256) &&
+    check.identitySha256 !== proposal.fingerprint && !(check.outcome && check.outcome.observedAt <= providerResult.at) &&
+    !check.decisions?.some(decision => decision.observedAt <= providerResult.at);
+}
+
+export function issuerRenewalReceiptBlocker(check, issuance) {
+  if (!issuance.requireClientReceiptTiming) return null;
+  const inWindow = time => Boolean(time && time >= issuance.providerResult.at && time <= issuance.at);
+  if (!check.probeReceivedAt) return 'probe-receipt-time-unknown';
+  if (!inWindow(check.probeReceivedAt)) return 'probe-receipt-outside-issuance-window';
+  if (check.outcome?.evidence && !inWindow(check.outcome.receivedAt)) return 'application-outcome-receipt-outside-issuance-window';
+  if (check.decisions?.some(decision => decision.evidence && !inWindow(decision.receivedAt))) {
+    return 'verifier-decision-receipt-outside-issuance-window';
+  }
+  return null;
+}
+
+export function verifiedIssuerRenewalCheck(check, issuance) {
+  return provedIssuerClientUse(check, issuance) && check.identitySha256 === issuance.providerResult.fingerprint &&
+    !issuerRenewalReceiptBlocker(check, issuance);
+}
+
 export function issuerClientState(record, observations, unresolved) {
   if (record.status !== 'provider-applied' || unresolved.length || !record.proposal.impact.length) return 'unverified';
   if (record.proposal.action === 'disable-version') {
     return azureVersionClients(record.proposal, observations, record.at ?? observations[0]?.at, record.providerResult.at) ? 'verified' : 'unverified';
   }
   return record.proposal.impact.every(item => {
-    const matching = observations.find(proof => proof.workflow === item.workflow && proof.version === item.version &&
-      (!item.policy || proof.policy === item.policy));
-    const path = matching?.paths.find(row => row.path.id === item.path);
-    const check = path && pathChecks(path).find(row => (row.vantage ?? null) === item.vantage);
-    if (check?.status !== 'healthy' || check.observedAt <= record.providerResult.at || !check.identitySha256 ||
-      check.identitySha256 === record.proposal.fingerprint || (check.outcome && check.outcome.observedAt <= record.providerResult.at) ||
-      check.decisions?.some(decision => decision.observedAt <= record.providerResult.at)) return false;
-    if (record.proposal.action === 'renew') return check.identitySha256 === record.providerResult.fingerprint;
+    const check = issuerImpactCheck(item, observations);
+    if (record.proposal.action === 'renew') return verifiedIssuerRenewalCheck(check, record);
+    if (!provedIssuerClientUse(check, record)) return false;
     const retired = check.retirement?.identitySha256 === record.proposal.fingerprint && check.retirement.outcome === 'rejected';
     return retired && (!['aws-pca', ...leafRetirementProviders].includes(record.proposal.providerKind) && !record.proposal.replacementIssuedAt ||
       check.identitySha256 === record.proposal.replacementFingerprint);

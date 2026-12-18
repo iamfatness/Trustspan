@@ -1,14 +1,14 @@
 name: Coordinator install and identity
 on:
   pull_request:
-    paths: ['deploy/**', 'src/release-identity.mjs', 'src/release-config.mjs', 'src/release-server.mjs', 'test/release-identity.mjs', 'test/coordinator-install.sh', '.github/workflows/coordinator-install.yml', 'package-lock.json']
+    paths: ['deploy/**', 'fixtures/staging-incident-routing.v1.json', 'fixtures/sign-graph-source.mjs', 'fixtures/graph-source-adapter.py', 'src/release-identity.mjs', 'src/release-config.mjs', 'src/release-server.mjs', 'src/release-backup.mjs', 'src/release-restore.mjs', 'src/trust-graph*.mjs', 'src/trust-federated-*.mjs', 'src/trust-notification-status.mjs', 'src/trust-risk*.mjs', 'src/trust-operations.mjs', 'src/trust-verify.mjs', 'src/trust-transition-coverage.mjs', 'src/trust-transitions.mjs', 'test/release-identity.mjs', 'test/coordinator-install.sh', 'test/control/coordinator-upgrade.mjs', 'test/control/staging-incident*.mjs', 'test/control/staging-advisory-dispatch.mjs', 'test/control/staging-graph-source.mjs', 'test/control/staging-graph-path-scope.mjs', 'test/control/staging-identity-rotation.mjs', 'test/control/staging-failed-upgrade.sh', 'test/control/staging-monitoring-restore.*', 'test/control/staging-transition-outcome.mjs', 'test/control/staging-federation-refresh.mjs', 'test/control/staging-manual-pin.mjs', 'test/control/staging-ssh-algorithm.mjs', 'test/control/staging-impact-scope.mjs', 'test/control/staging-artifact-*.mjs', 'test/control/staging-artifact-signer.sh', 'test/control/seed-artifact-signer-workflow.mjs', 'test/control/argo-fixture.sh', 'test/control/seed-impact-scope-workflow.mjs', 'src/trust-ssh.mjs', 'src/trust-consumer*.mjs', 'src/trust-reload-review.mjs', 'test/control/seed-federation-workflow.mjs', 'test/control/business-transition.mjs', 'test/control/seed-transition-workflow.mjs', 'test/control/seed-upgrade-workflow.mjs', 'test/control/workflow-upgrade.mjs', '.github/workflows/coordinator-install.yml', 'package-lock.json']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   install:
     runs-on: ubuntu-26.04
-    timeout-minutes: 12
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v6
         with:
@@ -24,8 +24,116 @@ jobs:
         run: |
           npm ci --ignore-scripts
           node test/release-identity.mjs
-      - name: Install from the Helm chart and verify HTTPS identity
+      - name: Verify HTTPS identity, incident routing, and adapter expiry on the Helm install
+        env:
+          TRUSTSPAN_ROUTING_EVIDENCE: ${{ runner.temp }}/staging-incident-routing.json
+          TRUSTSPAN_ADVISORY_EVIDENCE: ${{ runner.temp }}/staging-advisory-dispatch.json
+          TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE: ${{ runner.temp }}/installed-adapter-lifecycle
+          TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE: ${{ runner.temp }}/installed-identity-rotation.json
+          TRUSTSPAN_FAILED_UPGRADE_EVIDENCE: ${{ runner.temp }}/installed-failed-upgrade.json
+          TRUSTSPAN_PVC_RESTORE_EVIDENCE: ${{ runner.temp }}/installed-pvc-restore
+          TRUSTSPAN_ARTIFACT_SIGNER_STAGING: ${{ runner.temp }}/staging-artifact-signer.json
+          TRUSTSPAN_TRANSITION_EVIDENCE: ${{ runner.temp }}/staging-transition-outcome.json
+          TRUSTSPAN_SSH_EVIDENCE: ${{ runner.temp }}/staging-ssh-algorithm.json
+          TRUSTSPAN_IMPACT_SCOPE_EVIDENCE: ${{ runner.temp }}/staging-impact-scope.json
+          TRUSTSPAN_FEDERATION_EVIDENCE: ${{ runner.temp }}/staging-federation-refresh.json
+          TRUSTSPAN_DELEGATED_EVIDENCE: ${{ runner.temp }}/staging-delegated-identity.json
+          TRUSTSPAN_MANUAL_PIN_EVIDENCE: ${{ runner.temp }}/staging-manual-pin.json
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server
           go install sigs.k8s.io/kind@v0.33.0
           export PATH="$(go env GOPATH)/bin:$PATH"
           bash test/coordinator-install.sh "$RUNNER_TEMP/trustspan-install"
+          node test/control/staging-incident-routing.mjs verify "$TRUSTSPAN_ROUTING_EVIDENCE" "$GITHUB_SHA" --require-notification-health
+          node src/trust-graph-source-review.mjs --verify-lifecycle "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/verification.json" \
+            "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/lifecycle.json" --require-incident --require-recovery-receipts \
+            | jq -e --arg revision "$GITHUB_SHA" '.qualification.coordinatorBuild.sourceRevision == $revision'
+          sudo unshare --net -- "$(command -v node)" src/trust-graph-source-review.mjs --verify-adapter-review \
+            "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/verification.json" "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/lifecycle.json" \
+            owned-staging-reviewers "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/graph-source-adapter.py" \
+            "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/findings.txt" "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/adapter-review.json" --require-recovery-receipts \
+            | jq -e '.evidenceClass == "owned-staging" and .recoveryReceiptsVerified'
+          node src/trust-verify.mjs trust-graph-impact "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/after-recovery.json" \
+            "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/verification.json" | jq -e '.workflowDependency.confidence == "confirmed"'
+          sudo unshare --net -- "$(command -v node)" test/control/staging-graph-path-scope.mjs \
+            "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/path-scope.json" "$TRUSTSPAN_ADAPTER_LIFECYCLE_EVIDENCE/verification.json" "$GITHUB_SHA"
+          node test/control/staging-advisory-dispatch.mjs verify "$TRUSTSPAN_ADVISORY_EVIDENCE" "$GITHUB_SHA" --require-probe-receipts
+          node test/control/staging-identity-rotation.mjs verify "$TRUSTSPAN_IDENTITY_ROTATION_EVIDENCE" "$GITHUB_SHA"
+          node test/control/coordinator-upgrade.mjs verify-rollback "$TRUSTSPAN_FAILED_UPGRADE_EVIDENCE" "$GITHUB_SHA"
+          node test/control/staging-monitoring-restore.mjs verify-footprint "$TRUSTSPAN_PVC_RESTORE_EVIDENCE" "$GITHUB_SHA" --require-captures --require-notification-health
+          sudo unshare --net -- "$(command -v node)" test/control/staging-transition-outcome.mjs verify "$TRUSTSPAN_TRANSITION_EVIDENCE" "$GITHUB_SHA" --require-latest-selection --require-algorithm-lookup --require-policy-lookup
+          sudo unshare --net -- "$(command -v node)" test/control/staging-ssh-algorithm.mjs verify "$TRUSTSPAN_SSH_EVIDENCE" "$GITHUB_SHA" --require-authentication-readiness
+          sudo unshare --net -- "$(command -v node)" test/control/staging-impact-scope.mjs verify "$TRUSTSPAN_IMPACT_SCOPE_EVIDENCE" "$GITHUB_SHA"
+          sudo unshare --net -- "$(command -v node)" test/control/staging-artifact-signer.mjs verify "$TRUSTSPAN_ARTIFACT_SIGNER_STAGING" "$GITHUB_SHA" --require-runtime-signature-transition
+          node test/control/staging-federation-refresh.mjs verify "$TRUSTSPAN_FEDERATION_EVIDENCE" "$GITHUB_SHA" --require-federation-lookup --require-token-algorithm-lookup --require-coordinator-cache --require-federated-credential-lookup
+          node test/control/staging-delegated-identity.mjs verify "$TRUSTSPAN_DELEGATED_EVIDENCE" "$GITHUB_SHA"
+          node test/control/staging-manual-pin.mjs verify "$TRUSTSPAN_MANUAL_PIN_EVIDENCE" "$GITHUB_SHA" --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-target-lookups
+          node test/control/staging-manual-pin.mjs verify "${TRUSTSPAN_MANUAL_PIN_EVIDENCE%.json}-public-key.json" "$GITHUB_SHA" --public-key-pin --require-reload-receipts --require-checkpoint-builds --require-current-review --require-first-use --require-key-impact --require-key-inventory --require-cbom-import --require-target-lookups --require-consumer-material-lookup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-manual-pin
+          path: |
+            ${{ runner.temp }}/staging-manual-pin.json
+            ${{ runner.temp }}/staging-manual-pin-public-key.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-artifact-signer
+          path: ${{ runner.temp }}/staging-artifact-signer.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-impact-scope
+          path: ${{ runner.temp }}/staging-impact-scope.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-ssh-algorithm
+          path: ${{ runner.temp }}/staging-ssh-algorithm.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-federation-refresh
+          path: ${{ runner.temp }}/staging-federation-refresh.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-delegated-identity
+          path: ${{ runner.temp }}/staging-delegated-identity.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-advisory-dispatch
+          path: ${{ runner.temp }}/staging-advisory-dispatch.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-transition-outcome
+          path: ${{ runner.temp }}/staging-transition-outcome.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-pvc-restore
+          path: ${{ runner.temp }}/installed-pvc-restore/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-failed-upgrade
+          path: ${{ runner.temp }}/installed-failed-upgrade.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-identity-rotation
+          path: ${{ runner.temp }}/installed-identity-rotation.json
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-installed-adapter-lifecycle
+          path: ${{ runner.temp }}/installed-adapter-lifecycle/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trustspan-staging-incident-routing
+          path: ${{ runner.temp }}/staging-incident-routing.json
+          if-no-files-found: error

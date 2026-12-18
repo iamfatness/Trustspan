@@ -99,10 +99,10 @@ export function openSslVerifier(program, workspace, root, defaultSigner) {
   }
 
   const verifier = {
-    verify(content, signature, signer = defaultSigner) {
+    verify(content, signature, signer = defaultSigner, { at } = {}) {
       const result = openssl(['cms', '-verify', '-binary', '-inform', 'DER', '-in', signature, '-content', content,
         '-CAfile', root, '-no-CApath', '-no-CAstore', '-nointern', '-certfile', signer, '-purpose', 'any',
-        '-out', path('verified-content')], { allowFailure: true });
+        ...(at === undefined ? [] : ['-attime', String(at)]), '-out', path('verified-content')], { allowFailure: true });
       if (result.status === 0) return true;
       // A process failure or a usage error cannot count as a valid rejection.
       if (result.status !== 4) throw new Error(`OpenSSL CMS verification failed unexpectedly: ${result.stderr.trim()}`);

@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { validateCoordinatorBuild } from './coordinator-build.mjs';
 import { evidenceKeyId, openSignedEnvelope, seal } from './operator-evidence.mjs';
 import { hash, identifier, requireShape, sha256 } from './release-state.mjs';
-import { checkStream } from './trust-vantages.mjs';
+import { checkStream, hasHttpsEndpointPin, pathChecks } from './trust-vantages.mjs';
 import { bundleStores, validateBundleMembers } from './trust-bundles.mjs';
 
 const stages = ['issued', 'distributed', 'loaded', 'exercised'];
@@ -53,13 +54,111 @@ export function validateConsumerRules(value, paths, keys, vantages = {}, otherSi
   return [...value].sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function currentConsumerStage(row, stage, context) {
+export function currentConsumerStage(row, stage, context) {
   const event = row.stages[stage].event;
   if (!event || !['loaded', 'exercised'].includes(stage)) return false;
   const at = Date.parse(context.at);
   const age = context.maxAgeSeconds * 1000;
   if (event.observedAt < context.since || Date.parse(event.observedAt) + age <= at) return false;
   return stage === 'loaded' || (event.stateAt >= context.since && Date.parse(event.stateAt) + age > at);
+}
+
+export function consumerOutcome(row, health, context, scope, { requireReceiptTiming = health.consumerReceiptTimingRequired === true } = {}) {
+  const { loaded, exercised } = row.stages;
+  const { path, vantage, issuer, distribution, runtime } = row.rule;
+  const unverified = reason => ({ status: 'unverified', reason });
+  if (!['loaded', 'exercised'].every(stage => currentConsumerStage(row, stage, context))) {
+    return unverified('The replacement load and use evidence is stale at workflow verification');
+  }
+  const { operationSha256 } = exercised.event;
+  if (!operationSha256) return unverified('The replacement use receipt requires a signed operation reference');
+  const required = health.paths.find(item => item.path.id === path);
+  const check = required && pathChecks(required).find(item => (item.vantage ?? null) === vantage);
+  const { outcome } = check ?? {};
+  if (check?.operationSha256 !== operationSha256) return unverified('The signed workflow check refers to a different operation');
+  if (check.observedAt < loaded.event.stateAt) return unverified('The signed workflow check predates the replacement load');
+  if (row.rule.store === 'certificate-pin' && hasHttpsEndpointPin(check.endpoint) && check.identitySha256 !== exercised.event.digest) {
+    return unverified('The signed HTTPS check served a different certificate from the exercised pin');
+  }
+  if (row.rule.store === 'public-key-pin' && hasHttpsEndpointPin(check.endpoint)) {
+    const peerKey = check.transport?.publicKeySha256;
+    if (!peerKey) return unverified('The signed HTTPS check did not record the peer public key');
+    if (peerKey !== exercised.event.digest) return unverified('The signed HTTPS check served a different public key from the exercised pin');
+  }
+  if (!check.evidence || check.trust !== 'accepted' || !(check.expiresAt > context.at) || outcome?.provenance !== 'application' ||
+      !outcome.evidence || !(outcome.expiresAt > context.at) || outcome.observedAt < loaded.event.stateAt ||
+      !['passed', 'failed'].includes(outcome.status) || (outcome.status === 'passed' && check.status !== 'healthy')) {
+    return unverified('The same operation requires a fresh passing signed application outcome under the replacement');
+  }
+  const probeReceivedAt = check.probeReceivedAt ?? null;
+  const applicationReceivedAt = outcome.receivedAt ?? null;
+  if (requireReceiptTiming) {
+    const hold = (code, reason) => ({ ...unverified(reason),
+      receiptHold: { code, operationSha256, probeReceivedAt, applicationReceivedAt } });
+    const cutoff = health.at ?? context.at;
+    const inWindow = time => validTime(time) && time >= loaded.event.stateAt && time >= context.since && time <= cutoff;
+    if (!probeReceivedAt) return hold('probe-receipt-time-unknown', 'The signed workflow probe receipt time is unknown');
+    if (!inWindow(probeReceivedAt)) return hold('probe-receipt-outside-window', 'The workflow probe receipt falls outside the replacement verification window');
+    if (!inWindow(applicationReceivedAt)) return hold('application-receipt-outside-window',
+      'The application outcome receipt falls outside the replacement verification window');
+    if (check.decisions?.some(decision => decision.evidence && !inWindow(decision.receivedAt))) {
+      return hold('verifier-receipt-outside-window', 'A verifier decision receipt falls outside the replacement verification window');
+    }
+  }
+  const { signer: probeSigner } = openSignedEnvelope(check.evidence, 'workflow-check', scope.trust.evidenceKeys);
+  const { signer: outcomeSigner } = openSignedEnvelope(outcome.evidence, 'workflow-outcome', scope.trust.evidenceKeys);
+  const consumerSigners = [issuer, distribution, runtime];
+  if (consumerSigners.includes(probeSigner) || consumerSigners.includes(outcomeSigner)) {
+    return unverified('Application and probe evidence require signers separate from the enrolled consumer evidence keys');
+  }
+  const proof = { operationSha256, assertion: outcome.assertion, observedAt: outcome.observedAt,
+    ...(requireReceiptTiming && { probeReceivedAt, applicationReceivedAt }),
+    probeSha256: hash(check.evidence), outcomeSha256: hash(outcome.evidence), ...(exercised.evidence && { useSha256: hash(exercised.evidence) }) };
+  return { status: outcome.status, proof,
+    ...(outcome.status === 'failed' && { reason: 'The signed application outcome failed under the replacement' }) };
+}
+
+export function consumerStageIntervals({ issuedAt, distributedAt, loadedAt, exercisedAt }) {
+  const elapsed = (start, end) => start && end && start <= end ? Date.parse(end) - Date.parse(start) : null;
+  return {
+    distributionMs: elapsed(issuedAt, distributedAt),
+    reloadMs: elapsed(distributedAt, loadedAt),
+    firstUseMs: elapsed(loadedAt, exercisedAt),
+  };
+}
+
+function firstUseInLoad(row, event, since) {
+  const { loaded, exercised } = row.stages;
+  return loaded.status === 'observed' && exercised.status === 'observed' && event?.digest === loaded.event.digest &&
+    event.stateAt >= loaded.event.stateAt && event.stateAt >= since && event.observedAt <= exercised.event.observedAt;
+}
+
+export function reviewCurrentConsumer(row, health, context, scope) {
+  const observedAt = stage => row.stages[stage].status === 'observed' ? row.stages[stage].event.stateAt : null;
+  const timing = consumerStageIntervals({
+    issuedAt: observedAt('issued'), distributedAt: observedAt('distributed'),
+    loadedAt: observedAt('loaded'),
+    exercisedAt: Object.hasOwn(row, 'firstUse') ? row.firstUse?.event.stateAt : observedAt('exercised'),
+  });
+  if (!health.requiredOutcomes?.[row.rule.path]) return { timing };
+  const applicationOutcome = row.status === 'ready' ?
+    consumerOutcome(row, health, context, scope, { requireReceiptTiming: true }) :
+    { status: 'unverified', reason: 'Awaiting current issuance, distribution, load, and use evidence' };
+  return { timing, applicationOutcome };
+}
+
+export function consumerOutcomeBlocker(proof, scope, { receiptOnly = false, scanAllConsumers = true } = {}) {
+  for (const row of proof.consumerProof ?? []) {
+    if (row.status !== 'ready') continue;
+    const outcome = consumerOutcome(row, proof.evidence, proof, scope);
+    if (outcome.status === 'passed') continue;
+    if (receiptOnly && !outcome.receiptHold) {
+      if (!scanAllConsumers) return null;
+      continue;
+    }
+    return row.rule.id + ' · ' + outcome.reason;
+  }
+  return null;
 }
 
 export function consumerAssociation(row, digest, context, kind = 'consumer-digest') {
@@ -80,6 +179,22 @@ export function consumerAssociation(row, digest, context, kind = 'consumer-diges
   return { id: rule.id, store: rule.store, refresh: rule.refresh, declared, matching, observed,
     load: row.stages.loaded.status, use: row.stages.exercised.status,
     ...(bundles.size && { bundles: [...bundles].sort() }) };
+}
+
+export function hasComparableConsumerRuntime(row, context, kind) {
+  if (kind === 'consumer-digest' && row.rule.store === 'certificate-pin') return true;
+  const direct = kind === 'consumer-digest' || row.rule.store === 'certificate-pin';
+  return ['loaded', 'exercised'].every(stage => {
+    const { event } = row.stages[stage];
+    return currentConsumerStage(row, stage, context) && event.digest &&
+      (direct || event.bundleMembers || event.digest === row.rule.declaredBundle?.digest);
+  });
+}
+
+export function unknownConsumerImpact(row, context, subject) {
+  if (consumerAssociation(row, subject.id, context, subject.kind) || hasComparableConsumerRuntime(row, context, subject.kind)) return null;
+  const { id, path, vantage } = row.rule;
+  return { id, path, observer: vantage, load: row.stages.loaded.status, use: row.stages.exercised.status };
 }
 
 export function consumerBundles(row, context) {
@@ -105,7 +220,8 @@ export function consumerBundles(row, context) {
 export function validateConsumerEvidence(event) {
   requireShape(event, ['schemaVersion', 'kind', 'targetSha256', 'workflow', 'version', 'path', 'policy', 'lane', 'vantage',
     'consumer', 'stage', 'digest', 'stateAt', 'observedAt', 'validUntil',
-    ...(Object.hasOwn(event, 'bundleMembers') ? ['bundleMembers'] : [])]);
+    ...(Object.hasOwn(event, 'bundleMembers') ? ['bundleMembers'] : []),
+    ...(Object.hasOwn(event, 'operationSha256') ? ['operationSha256'] : [])]);
   for (const key of ['targetSha256', 'version', 'path', 'policy']) assert.match(event[key], sha256);
   for (const key of ['workflow', 'consumer']) assert.match(event[key], identifier);
   if (event.vantage !== null) assert.match(event.vantage, identifier);
@@ -113,6 +229,10 @@ export function validateConsumerEvidence(event) {
   if (Object.hasOwn(event, 'bundleMembers')) {
     assert.ok(event.digest, 'Bundle members require an observed digest');
     validateBundleMembers(event.bundleMembers);
+  }
+  if (Object.hasOwn(event, 'operationSha256')) {
+    assert.ok(event.stage === 'exercised' && event.digest, 'An operation reference requires observed use of the trust material');
+    assert.match(event.operationSha256, sha256);
   }
   assert.ok(stages.includes(event.stage) && ['live', 'rehearsal'].includes(event.lane), 'Invalid consumer stage or lane');
   assert.ok(validTime(event.observedAt), 'Invalid consumer observation time');
@@ -173,35 +293,77 @@ export class TrustConsumers {
     this.db = db;
     db.exec('CREATE TABLE IF NOT EXISTS trust_consumer_observations (scope TEXT NOT NULL,workflow TEXT NOT NULL,version TEXT NOT NULL,' +
       ' consumer TEXT NOT NULL,stream TEXT NOT NULL,stage TEXT NOT NULL,observed_at TEXT NOT NULL,received_at TEXT NOT NULL,' +
-      ' document TEXT NOT NULL,PRIMARY KEY(scope,workflow,version,consumer,stream,stage,observed_at))');
+      ' document TEXT NOT NULL,state_at TEXT,PRIMARY KEY(scope,workflow,version,consumer,stream,stage,observed_at))');
+    const hasStateTime = () => db.prepare('PRAGMA table_info(trust_consumer_observations)').all().some(column => column.name === 'state_at');
+    if (!hasStateTime()) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (!hasStateTime()) {
+          // Index a field from the stored envelope. Assessment still checks the signature against enrollment.
+          db.function('consumer_use_time', { deterministic: true }, document => {
+            const payload = JSON.parse(Buffer.from(JSON.parse(document).payload, 'base64url'));
+            return payload.stateAt;
+          });
+          db.exec('ALTER TABLE trust_consumer_observations ADD COLUMN state_at TEXT;' +
+            "UPDATE trust_consumer_observations SET state_at=consumer_use_time(document) WHERE stage='exercised';");
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS trust_consumer_first_use ON trust_consumer_observations' +
+      "(scope,workflow,version,consumer,stream,state_at,observed_at) WHERE stage='exercised'");
   }
 
   record(event, document, now) {
     const fields = [event.targetSha256, event.workflow, event.version, event.consumer, checkStream(event.policy, event.lane),
       event.stage, event.observedAt];
-    const inserted = this.db.prepare('INSERT OR IGNORE INTO trust_consumer_observations VALUES (?,?,?,?,?,?,?,?,?)')
-      .run(...fields, iso(now), JSON.stringify(document));
+    const inserted = this.db.prepare('INSERT OR IGNORE INTO trust_consumer_observations' +
+      ' (scope,workflow,version,consumer,stream,stage,observed_at,received_at,document,state_at) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .run(...fields, iso(now), JSON.stringify(document), event.stage === 'exercised' ? event.stateAt : null);
     if (inserted.changes) return;
     const prior = this.db.prepare('SELECT document FROM trust_consumer_observations WHERE scope=? AND workflow=? AND version=?' +
       ' AND consumer=? AND stream=? AND stage=? AND observed_at=?').get(...fields);
     assert.equal(hash(JSON.parse(prior.document)), hash(document), 'Conflicting consumer observation at the same time');
   }
 
-  assess(workflow, scope, policy, lane, now, since, targets = {}, includeEvidence = false) {
+  assess(workflow, scope, policy, lane, now, since, targets = {}, includeEvidence = false, { includeFirstUse = false } = {}) {
     const at = iso(now);
-    const rows = this.db.prepare('SELECT document FROM trust_consumer_observations WHERE scope=? AND workflow=? AND version=?' +
+    const rows = this.db.prepare('SELECT document,received_at FROM trust_consumer_observations WHERE scope=? AND workflow=? AND version=?' +
       ' AND consumer=? AND stream=? AND stage=? AND observed_at<=? AND received_at<=? ORDER BY observed_at DESC LIMIT 1');
+    const priorUses = includeFirstUse && this.db.prepare('SELECT document,received_at,state_at FROM trust_consumer_observations' +
+      " WHERE scope=? AND workflow=? AND version=? AND consumer=? AND stream=? AND stage='exercised'" +
+      ' AND state_at>=? AND observed_at<=? AND received_at<=? ORDER BY state_at,observed_at');
     return (workflow.consumers ?? []).map(rule => {
-      const records = {};
-      for (const stage of stages) {
-        const row = policy && rows.get(scope.selected.targetSha256, workflow.id, workflow.version, rule.id, checkStream(policy, lane), stage, at, at);
-        if (!row) continue;
+      const binding = [scope.selected.targetSha256, workflow.id, workflow.version, rule.id, checkStream(policy, lane)];
+      const decode = row => {
         const evidence = JSON.parse(row.document);
         const { payload: event, signer } = openSignedEnvelope(evidence, 'workflow-consumer', scope.trust.evidenceKeys);
         matchConsumer(event, signer, rule);
-        records[stage] = { event, ...(includeEvidence && { evidence }) };
+        return { event, ...(includeEvidence && { evidence, receivedAt: row.received_at }) };
+      };
+      const records = {};
+      for (const stage of stages) {
+        const row = policy && rows.get(...binding, stage, at, at);
+        if (row) records[stage] = decode(row);
       }
-      return summarize(rule, records, Object.hasOwn(targets, rule.id) ? targets[rule.id] : null, at, since, workflow.maxAgeSeconds);
+      const summary = summarize(rule, records, Object.hasOwn(targets, rule.id) ? targets[rule.id] : null, at, since, workflow.maxAgeSeconds);
+      if (!priorUses) return summary;
+      summary.firstUse = null;
+      const { loaded, exercised } = summary.stages;
+      if (loaded.status === 'observed' && exercised.status === 'observed') {
+        const from = loaded.event.stateAt > since ? loaded.event.stateAt : since;
+        for (const row of priorUses.iterate(...binding, from, exercised.event.observedAt, at)) {
+          const receipt = decode(row);
+          assert.equal(row.state_at, receipt.event.stateAt, 'Indexed use time disagrees with the signed receipt');
+          if (!firstUseInLoad(summary, receipt.event, since)) continue;
+          summary.firstUse = receipt;
+          break;
+        }
+      }
+      return summary;
     });
   }
 }
@@ -212,21 +374,41 @@ export function verifyConsumerProof(proof, targets, paths, scope, context, { use
     context.requiredLocations, [...Object.values(context.requiredOutcomes ?? {}), ...Object.values(context.requiredDecisions ?? {})].map(rule => rule.signer));
   if (!useLatest) consumerTargets(targets, rules);
   for (const row of proof) {
-    const records = {};
-    for (const stage of stages) {
-      const entry = row.stages[stage];
-      if (!entry.evidence) continue;
+    const verifiedRecord = (entry, stage) => {
       const { payload: event, signer } = openSignedEnvelope(entry.evidence, 'workflow-consumer', scope.trust.evidenceKeys);
       validateConsumerEvidence(event);
       matchConsumer(event, signer, row.rule);
       for (const [key, expected] of Object.entries({ targetSha256: scope.selected.targetSha256, workflow: context.workflow,
         version: context.version, policy: context.policy, lane: context.lane, stage })) assert.equal(event[key], expected);
       assert.ok(event.observedAt <= context.at, 'Consumer evidence postdates the decision');
-      records[stage] = { event, evidence: entry.evidence };
-    }
+      const hasReceiptTime = Object.hasOwn(entry, 'receivedAt');
+      if (hasReceiptTime) {
+        assert.ok(validTime(entry.receivedAt) && event.observedAt <= entry.receivedAt && entry.receivedAt <= context.at,
+          'Consumer receipt is outside the signed evidence window');
+      }
+      return { event, evidence: entry.evidence, ...(hasReceiptTime && { receivedAt: entry.receivedAt }) };
+    };
+    const records = Object.fromEntries(stages.filter(stage => row.stages[stage].evidence)
+      .map(stage => [stage, verifiedRecord(row.stages[stage], stage)]));
     const expected = useLatest ? null : targets[row.rule.id];
-    assert.deepEqual(row, summarize(row.rule, records, expected, context.at, context.since, context.maxAgeSeconds),
-      'Consumer status disagrees with signed stage evidence');
+    const summary = summarize(row.rule, records, expected, context.at, context.since, context.maxAgeSeconds);
+    if (context.firstUseOrder === 'state-time') {
+      assert.ok(Object.hasOwn(row, 'firstUse'), 'Supply the first-use projection for every consumer');
+    }
+    if ((useLatest || context.firstUseOrder === 'state-time') && Object.hasOwn(row, 'firstUse')) {
+      const firstUse = row.firstUse === null ? null : verifiedRecord(row.firstUse, 'exercised');
+      if (firstUse) {
+        assert.ok(firstUse.receivedAt && firstUseInLoad(summary, firstUse.event, context.since),
+          'First-use receipt must cover the material exercised after the current load');
+        if (context.firstUseOrder === 'state-time') {
+          assert.ok(firstUse.event.stateAt <= records.exercised.event.stateAt, 'First use cannot follow the current exercised state');
+        }
+      } else {
+        assert.ok(!firstUseInLoad(summary, records.exercised?.event, context.since), 'Supply the first-use receipt for the current load');
+      }
+      summary.firstUse = firstUse;
+    }
+    assert.deepEqual(row, summary, 'Consumer status disagrees with signed stage evidence');
   }
 }
 
@@ -238,11 +420,14 @@ export function verifyConsumerReport(report, scope) {
   assert.ok(validTime(report.at) && validTime(report.since) && report.since <= report.at);
   assert.ok(Number.isSafeInteger(report.maxAgeSeconds) && report.maxAgeSeconds >= 60 && report.maxAgeSeconds <= 86400);
   assert.equal(report.lane, 'live');
+  if (Object.hasOwn(report, 'firstUseOrder')) assert.equal(report.firstUseOrder, 'state-time', 'Unsupported first-use ordering');
   assert.ok(Array.isArray(report.paths));
   for (const path of report.paths) assert.match(path, sha256);
   verifyConsumerProof(report.consumers, null, report.paths.map(id => ({ path: { id } })), scope, report, { useLatest: true });
+  const coordinatorBuild = Object.hasOwn(report, 'coordinatorBuild') ? validateCoordinatorBuild(report.coordinatorBuild) : undefined;
   return { kind: report.kind, workflow: report.workflow, consumers: report.consumers.length,
-    ready: report.consumers.filter(consumer => consumer.status === 'ready').length, at: report.at };
+    ready: report.consumers.filter(consumer => consumer.status === 'ready').length, at: report.at,
+    ...(coordinatorBuild && { coordinatorBuild }) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

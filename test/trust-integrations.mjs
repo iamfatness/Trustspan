@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { discoveryWorker } from '../src/trust-integrations.mjs';
-import { discoverWorkflows, fetchDiscovery, preflightDynatrace, preflightServiceNow, reviewPilotConnectors,
+import { discoverWorkflows, discoveryFailureIssues, fetchDiscovery, preflightDynatrace, preflightServiceNow, reviewPilotConnectors,
   verifyPilotConnectorEntry } from '../src/trust-discovery.mjs';
 import { TrustOperations } from '../src/trust-operations.mjs';
+import { discoveryStatusSummary } from '../console/trust-settings.js';
+import { openSignedEnvelope, seal } from '../src/operator-evidence.mjs';
+import { hash } from '../src/release-state.mjs';
+import { notificationHealthKind } from '../src/trust-notification-status.mjs';
+import { verifyTrustExport } from '../src/trust-verify.mjs';
 
 const targets = ['north', 'south', 'east', 'west', 'central', 'sandbox'];
 const config = { refreshSeconds: 60, entries: [], notifications: { routes: [] } };
@@ -14,10 +23,17 @@ const discoveries = [];
 const attempts = [];
 const inFlight = new Map();
 let writable = true;
+let blocked;
+const workerDatabase = new DatabaseSync(':memory:');
+const workerTrust = new TrustOperations(workerDatabase, new Map(targets.map(id => [id, { selected: { targetSha256: id } }])));
 const worker = discoveryWorker({
   tick: target => scans.push(target),
   bindings: () => ({}),
-  discover: target => discoveries.push(target),
+  recordDiscoveryAttempt(target, ...attempt) {
+    discoveries.push(target);
+    return workerTrust.recordDiscoveryAttempt(target, ...attempt);
+  },
+  discoveryRecord: target => workerTrust.discoveryRecord(target),
   hasDueNotifications: target => due.has(target),
   async deliver(target) {
     assert.ok(!inFlight.has(target), 'One target cannot run overlapping delivery batches');
@@ -31,7 +47,7 @@ const worker = discoveryWorker({
       inFlight.delete(target);
     }
   },
-}, () => targets, () => config, () => writable,
+}, () => targets, target => target === blocked ? { ...config, credentialsUnavailable: true } : config, () => writable,
 async () => ({ topology: [], spans: [], cmdb: [], relationships: [] }));
 
 await worker.tick();
@@ -57,6 +73,15 @@ due.add('sandbox');
 await assert.rejects(worker.tick(), /notification dispatch deferred/);
 assert.equal(attempts.at(-1), 'sandbox', 'A dispatch error must not starve another target');
 
+blocked = 'south';
+due.add(blocked);
+const beforeLoss = scans.length;
+await worker.tick();
+assert.ok(scans.slice(beforeLoss).includes(blocked), 'Monitoring continues for the target with unavailable credentials');
+assert.equal(attempts.slice(4).includes(blocked), false, 'Notification delivery remains queued without credentials');
+assert.deepEqual(worker.status(blocked).coverage, { status: 'stale', reason: 'credentials-unavailable' });
+await assert.rejects(worker.refresh(blocked), /Restore the integration storage key/);
+
 writable = false;
 for (const gate of inFlight.values()) gate.resolve();
 await setImmediate();
@@ -65,6 +90,139 @@ due.add('north');
 await worker.tick();
 assert.equal(scans.length, beforeHold);
 assert.equal(attempts.length, 6, 'A held coordinator cannot start another batch');
+workerDatabase.close();
+
+const directory = mkdtempSync(join(tmpdir(), 'trustspan-discovery-health-'));
+const databasePath = join(directory, 'discovery.sqlite');
+const workflowTargets = new Map([['north', { selected: { targetSha256: 'north' } }], ['south', { selected: { targetSha256: 'south' } }]]);
+let settings = { ...config };
+let failRefresh = false;
+let partial = false;
+let healthDb = new DatabaseSync(databasePath);
+const workerFor = database => discoveryWorker(new TrustOperations(database, workflowTargets), () => workflowTargets.keys(),
+  () => settings, () => true, async () => {
+    if (failRefresh) throw new Error('Provider returned sensitive response text');
+    return { topology: [], spans: [], cmdb: [], relationships: [],
+      ...(partial && { traceCoverage: { status: 'unknown', reason: 'unavailable' } }) };
+  });
+try {
+  let current = workerFor(healthDb);
+  assert.deepEqual(current.status('north').coverage, { status: 'unknown', reason: 'no-snapshot' });
+  const baseline = await current.refresh('north');
+  assert.equal(current.status('north').success.at, baseline.refreshedAt);
+  assert.equal(current.status('north').coverage.status, 'current');
+  assert.deepEqual(current.status('north', Date.parse(baseline.refreshedAt) + 120_000).coverage,
+    { status: 'stale', reason: 'snapshot-expired' });
+  failRefresh = true;
+  await assert.rejects(current.refresh('north'), /^Error: Discovery failed/);
+  const failed = current.status('north');
+  assert.equal(failed.snapshotAt, baseline.refreshedAt);
+  assert.deepEqual(failed.coverage, { status: 'stale', reason: 'refresh-failed' });
+  assert.deepEqual(failed.failure.issues, [{ stage: 'workflow-refresh', reason: 'unclassified' }]);
+  assert.match(discoveryStatusSummary(failed), /Workflow refresh did not complete/);
+  assert.doesNotMatch(JSON.stringify(failed), /sensitive response text/);
+  healthDb.close();
+  healthDb = new DatabaseSync(databasePath);
+  current = workerFor(healthDb);
+  assert.deepEqual(current.status('north'), failed, 'A fresh coordinator reads the same durable failed refresh');
+  assert.equal(current.status('south').failure, null, 'Failure is scoped to the affected target');
+  settings = { ...config, revision: 'another enrollment' };
+  const changed = current.status('north');
+  assert.equal(changed.lastAttempt, null);
+  assert.deepEqual(changed.coverage, { status: 'stale', reason: 'configuration-changed' });
+  failRefresh = false;
+  partial = true;
+  await current.refresh('north');
+  assert.deepEqual(current.status('north').coverage, { status: 'partial', reason: 'unavailable' });
+  partial = false;
+  await current.refresh('north');
+  assert.equal(current.status('north').coverage.status, 'current');
+  assert.equal(current.status('north').failure.at, failed.failure.at, 'Recovery preserves the most recent failure time');
+  const collection = Promise.withResolvers();
+  const calls = [];
+  current = discoveryWorker(new TrustOperations(healthDb, workflowTargets), () => workflowTargets.keys(),
+    () => settings, () => true, async enrollment => {
+      calls.push(enrollment);
+      if (calls.length === 1) await collection.promise;
+      return { topology: [], spans: [], cmdb: [], relationships: [] };
+    });
+  const initial = settings;
+  const first = current.refresh('north');
+  await setImmediate();
+  current.reconfigure('north');
+  settings = { ...initial, revision: 'updated credentials' };
+  current.reconfigure('north');
+  assert.deepEqual(calls, [initial], 'Explicit requests cannot start a second collection while the first is in flight');
+  collection.resolve();
+  assert.equal(await first, null, 'Superseded discovery results cannot replace the snapshot');
+  await setImmediate();
+  assert.deepEqual(calls, [initial, settings], 'Overlapping refresh requests coalesce into one collection using the latest settings');
+  assert.equal(current.status('north').coverage.status, 'current');
+  assert.equal(current.status('north').refreshing, false);
+} finally {
+  healthDb.close();
+  rmSync(directory, { recursive: true, force: true });
+}
+
+const queueDirectory = mkdtempSync(join(tmpdir(), 'trustspan-notification-health-'));
+const queuePath = join(queueDirectory, 'notifications.sqlite');
+const keys = generateKeyPairSync('ed25519', { privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
+const queueScopes = new Map(['north', 'south'].map(id => [id, {
+  selected: { targetSha256: hash(id) }, coordinator: keys.publicKey, privateKey: keys.privateKey,
+}]));
+let queueDb = new DatabaseSync(queuePath);
+try {
+  const trust = new TrustOperations(queueDb, queueScopes);
+  const now = Date.now();
+  const at = offset => new Date(now + offset).toISOString();
+  const scope = queueScopes.get('north');
+  const put = queueDb.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)');
+  const notice = (id, offset, next, extra = {}, target = 'north') => put.run(id, queueScopes.get(target).selected.targetSha256, next,
+    JSON.stringify({ workflow: id, kind: 'fixture-notice', name: id, recipients: [], findings: [], at: at(offset), ...extra }));
+  let allowDispatch = true;
+  let routing = { notifications: { url: 'https://receiver.example/notice' } };
+  const notificationWorker = operations => discoveryWorker(operations, () => queueScopes.keys(), () => routing, () => allowDispatch);
+  const worker = notificationWorker(trust);
+  const empty = { pending: 0, queued: 0, retrying: 0, unrouted: 0, held: 0, oldestPendingAt: null };
+  assert.deepEqual(worker.notificationHealth('north', now), { at: at(0), routing: 'configured', backlog: empty });
+  notice('retry', -3000, now);
+  await trust.deliver('north', routing.notifications, async () => new Response(null, { status: 503 }), now);
+  notice('unrouted', -2000, now);
+  await trust.deliver('north', { routes: [] }, async () => assert.fail('An unrouted notice has no receiver'), now);
+  notice('delivered', -5000, now);
+  await trust.deliver('north', routing.notifications, async () => new Response(null, { status: 204 }), now);
+  notice('queued', -1000, now + 50_000);
+  notice('held', -500, Number.MAX_SAFE_INTEGER, { deliveryHold: { reason: 'fresh-match-required', at: at(-500) } });
+  notice('superseded', -6000, now, { supersededBy: hash('next notice') });
+  notice('south-queued', -9999, now, {}, 'south');
+
+  const expected = { pending: 4, queued: 1, retrying: 1, unrouted: 1, held: 1, oldestPendingAt: at(-3000) };
+  const document = worker.notificationReport('north', now);
+  const verified = verifyTrustExport(document, notificationHealthKind, scope);
+  assert.deepEqual(verified.backlog, expected);
+  assert.doesNotMatch(JSON.stringify(verified), /receiver\.example|fixture-notice|fresh-match-required/);
+  assert.equal(worker.notificationHealth('south', now).backlog.pending, 1);
+  assert.throws(() => verifyTrustExport(document, notificationHealthKind, queueScopes.get('south')), /another target/);
+  const { payload } = openSignedEnvelope(document, notificationHealthKind, [scope.coordinator]);
+  payload.backlog.retrying++;
+  assert.throws(() => verifyTrustExport(seal(payload, scope.privateKey), notificationHealthKind, scope), /counts do not add up/);
+  routing = { credentialsUnavailable: true };
+  assert.equal(worker.notificationHealth('north', now).routing, 'credentials-unavailable');
+  allowDispatch = false;
+  assert.deepEqual(worker.notificationHealth('north', now), { at: at(0), routing: 'reconcile-only', backlog: expected });
+  queueDb.close();
+  queueDb = new DatabaseSync(queuePath);
+  const restarted = new TrustOperations(queueDb, queueScopes);
+  assert.deepEqual(notificationWorker(restarted).notificationHealth('north', now).backlog, expected);
+  queueDb.prepare("UPDATE trust_notifications SET document=json_remove(document,'$.at') WHERE id='queued'").run();
+  assert.deepEqual(restarted.notificationBacklog('north', now), { ...expected, oldestPendingAt: null });
+  await restarted.deliver('north', { url: 'https://receiver.example/notice' }, async () => new Response(null, { status: 204 }), now + 60_000);
+  assert.deepEqual(restarted.notificationBacklog('north', now + 60_000),
+    { pending: 1, queued: 0, retrying: 0, unrouted: 0, held: 1, oldestPendingAt: at(-500) });
+} finally {
+  queueDb.close();
+  rmSync(queueDirectory, { recursive: true, force: true });
+}
 
 const db = new DatabaseSync(':memory:');
 try {
@@ -165,7 +323,7 @@ const queryFixture = ({ visible = true, count = 0, sampled = false, traceMetadat
 const preflightResult = await preflightDynatrace(preflight, { ...preflightOptions, fetcher: queryFixture() });
 assert.deepEqual(preflightResult, {
   schemaVersion: 1, origin: dynatraceOrigin, entity, serviceVisible: true, traceCoverage: 'unknown', traceCoverageReason: 'empty', windowMinutes: 30,
-  windowStart, windowEnd, spanCount: 0,
+  windowStart, windowEnd, spanCount: 0, capture: { startedAt: windowEnd, completedAt: windowEnd },
 });
 assert.equal(preflightCalls.length, 2);
 const { tokenEnv, ...connection } = preflight;
@@ -234,6 +392,20 @@ const timedOut = await fetchDiscovery(discoveryConfig, { env: preflightEnv, fetc
   return discoveryFixture()(url, options);
 } });
 assert.deepEqual(timedOut.traceCoverage, { status: 'unknown', reason: 'unavailable' });
+const droppedTrace = await fetchDiscovery(discoveryConfig, { env: preflightEnv, fetcher: async (url, options) => {
+  if (url.startsWith(dynatraceOrigin) && JSON.parse(options.body).query === 'traces') throw new TypeError('Fixture connection reset');
+  return discoveryFixture()(url, options);
+} });
+assert.deepEqual(droppedTrace.traceCoverage, { status: 'unknown', reason: 'unavailable' });
+await assert.rejects(fetchDiscovery(discoveryConfig, { env: preflightEnv, fetcher: async (url, options) => {
+  if (url.startsWith(discoveryConfig.serviceNow.origin)) return new Response('Mock provider details', { status: 429 });
+  return discoveryFixture({ affected: 'topology', status: 401 })(url, options);
+} }), error => {
+  assert.deepEqual(discoveryFailureIssues(error), [
+    { stage: 'dynatrace-topology', reason: 'access-denied' }, { stage: 'servicenow-cmdb', reason: 'rate-limited' },
+  ]);
+  return true;
+});
 for (const status of [400, 401]) {
   await assert.rejects(fetchDiscovery(discoveryConfig, {
     env: preflightEnv, fetcher: discoveryFixture({ status }),
@@ -293,7 +465,8 @@ const cmdbFixture = ({ full = false, entryEntity = entity, partnerEntity = '', s
     ...(full ? [ci(order)] : []),
   ] });
 };
-const limitedCmdb = await preflightServiceNow(cmdbPreflight, { env: preflightEnv, fetcher: cmdbFixture() });
+const limitedCmdb = await preflightServiceNow(cmdbPreflight, { ...preflightOptions, fetcher: cmdbFixture() });
+assert.deepEqual(limitedCmdb.capture, { startedAt: windowEnd, completedAt: windowEnd });
 assert.equal(limitedCmdb.ownershipReady, false);
 assert.equal(limitedCmdb.entryEntity, entity);
 assert.equal(limitedCmdb.entryCorrelation, 'matched');
@@ -304,9 +477,19 @@ assert.deepEqual(limitedCmdb.links.map(link => link.status), ['observed', 'unkno
 assert.equal(cmdbCalls.length, 2);
 const connectorReview = reviewPilotConnectors(preflightResult, limitedCmdb);
 assert.equal(connectorReview.ingressCorrelation, 'matched');
+assert.deepEqual(connectorReview.captures, { dynatrace: preflightResult.capture, serviceNow: limitedCmdb.capture });
+assert.throws(() => reviewPilotConnectors({ ...preflightResult, windowEnd: '2026-11-30T10:46:00.000Z' }, limitedCmdb),
+  /trace query must end within the connector capture/);
+assert.throws(() => reviewPilotConnectors(preflightResult, { ...limitedCmdb, capture: { ...limitedCmdb.capture, completedAt: windowStart } }),
+  /valid UTC interval for the connector preflight capture/);
 assert.equal(connectorReview.traceCoverage, 'unknown');
 assert.equal(connectorReview.ownershipReady, false);
+assert.deepEqual(connectorReview.ciOwnership, limitedCmdb.cis);
 assert.deepEqual(connectorReview.linksNeedingReview, [limitedCmdb.links[1]]);
+assert.throws(() => reviewPilotConnectors(preflightResult, { ...limitedCmdb, ownershipReady: true }),
+  /ownership status differs from the listed CIs/);
+assert.throws(() => reviewPilotConnectors(preflightResult, { ...limitedCmdb, cis: [...limitedCmdb.cis, limitedCmdb.cis[0]] }),
+  /Duplicate ServiceNow CI ownership record/);
 assert.equal(reviewPilotConnectors(preflightResult, { ...limitedCmdb, entryEntity: undefined }).ingressCorrelation, 'unknown');
 const differentEntity = 'SERVICE-0000000000000000';
 const differentIngress = await preflightServiceNow({ ...cmdbPreflight, entryEntity: differentEntity },
@@ -344,6 +527,7 @@ const mixedPreflight = await preflightServiceNow(cmdbPreflight, { env: preflight
 assert.equal(mixedPreflight.entryCorrelation, 'matched');
 const mixedData = await fetchDiscovery(pilotDiscovery, { env: preflightEnv, fetcher: mixedCase });
 const mixedGraph = discoverWorkflows(pilotDiscovery, mixedData);
+assert.deepEqual(mixedGraph.connectorOriginSha256, reviewPilotConnectors(preflightResult, mixedPreflight).connectorOriginSha256);
 assert.equal(mixedGraph.workflows[0].entry.id, entity, 'The workflow keeps its original Dynatrace service identifier');
 assert.equal(mixedGraph.workflows[0].entry.ci.id, mixedPreflight.entryCiId);
 assert.equal(mixedGraph.workflows[0].entry.ci.support.id, groupId);

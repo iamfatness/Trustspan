@@ -98,7 +98,17 @@ function tlsOptions(enrollment, address, ca) {
     minVersion: 'TLSv1.2' };
 }
 
-function servingLeaf(options) {
+// A single TLS read can miss on a busy host (connect timeout, listener mid-reload). Retry a
+// no-answer a few times before callers treat it as binding drift; a served leaf returns at once.
+async function servingLeaf(options, attempts = 3) {
+  for (let attempt = 1; ; attempt++) {
+    const leaf = await servingLeafOnce(options);
+    if (leaf !== null || attempt >= attempts) return leaf;
+    await delay(250 * attempt);
+  }
+}
+
+function servingLeafOnce(options) {
   return new Promise(resolve => {
     const socket = connect(options, () => {
       const leaf = leafDigest(socket.getPeerX509Certificate());

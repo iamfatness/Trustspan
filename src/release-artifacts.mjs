@@ -63,14 +63,18 @@ function assessManifest(manifest, actual, commit, policy) {
   return { status: reason === 'accepted' ? 'accepted' : 'denied', reason, signer, publisher: payload.publisher };
 }
 
+export async function inspectArtifact(filename, manifest, commit, policy) {
+  assert.ok(policy, 'Target has no artifact policy');
+  assert.match(commit, git, 'Use the expected artifact Git revision');
+  const artifactSha256 = await digestArtifact(filename);
+  return { artifactSha256, ...assessManifest(manifest, artifactSha256, commit, policy) };
+}
+
 export async function observeAdmission(filename, manifest, commit, scope, key, now = Date.now()) {
   const policy = scope.artifactPolicy;
-  assert.ok(policy, 'Target has no artifact policy');
-  assert.match(commit, git, 'Use the proposed deployment Git revision');
-  const artifactSha256 = await digestArtifact(filename);
+  const verdict = await inspectArtifact(filename, manifest, commit, policy);
   return seal({ schemaVersion: 1, kind: 'artifact-admission', targetSha256: scope.selected.targetSha256,
-    artifactPolicySha256: policy.digest, git: commit, artifactSha256, observedAt: new Date(now).toISOString(), manifest,
-    ...assessManifest(manifest, artifactSha256, commit, policy) }, key);
+    artifactPolicySha256: policy.digest, git: commit, observedAt: new Date(now).toISOString(), manifest, ...verdict }, key);
 }
 
 export function verifyAdmission(document, scope, commit, now) {

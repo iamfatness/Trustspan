@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { TrustOperations } from '../../src/trust-operations.mjs';
 import { hash } from '../../src/release-state.mjs';
@@ -105,6 +106,33 @@ try {
   assert.equal(calls.length, 2);
   assert.equal(calls[0], calls[1]);
   assert.ok(db.prepare('SELECT sent_at FROM trust_notifications WHERE id=?').get(queuedId).sent_at);
+
+  const newTeam = { id: 'checkout-operations', name: 'Checkout operations' };
+  const subject = putIncident('external', 'handoff', 'broken', '2026-11-30T14:30:00.000Z');
+  const handoffWorkflow = { id: 'handoff', entry: { ci: { support } }, paths: [{ to: { ci: { support: newTeam } } }] };
+  db.prepare('UPDATE trust_workflows SET document=? WHERE scope=? AND id=?').run(JSON.stringify(handoffWorkflow), subject.scope, 'handoff');
+  const open = JSON.parse(db.prepare('SELECT document FROM trust_incidents WHERE scope=? AND workflow=?').get(subject.scope, 'handoff').document);
+  db.prepare('INSERT INTO trust_incident_events VALUES (?,?,?)').run(subject.scope, 'handoff', JSON.stringify(open));
+  const oldNotice = { ...open, target: 'external', kind: 'trust-incident-opened' };
+  db.prepare('INSERT INTO trust_notifications (id,scope,next_attempt,document) VALUES (?,?,?,?)')
+    .run(hash(oldNotice), subject.scope, queuedAt, JSON.stringify(oldNotice));
+  const handoff = { incident: subject.id, request: randomUUID(), type: 'reassigned', note: 'Checkout operations is investigating.',
+    group: newTeam.id, previousAssignment: null };
+  trust.respond('external', 'handoff', 'operator', handoff, queuedAt + 1);
+  const accepted = [];
+  await trust.deliver('external', { routes: [{ id: 'new-team', group: newTeam.id, type: 'webhook', url: 'https://notifications.example/new' }] },
+    async (url, options) => {
+      accepted.push(JSON.parse(options.body));
+      return new Response(null, { status: 204 });
+    }, queuedAt + 1);
+  assert.equal(accepted.length, 1);
+  assert.equal(accepted[0].kind, 'trust-incident-reassigned');
+  assert.deepEqual(accepted[0].recipients, [newTeam.id]);
+  const records = trust.incident('external', 'handoff', subject.id);
+  assert.equal(records.deliveries[0].supersededBy, records.deliveries[1].id);
+  assert.equal(records.deliveries[0].attempts, 0);
+  assert.equal(records.deliveries[0].deliveredAt, null);
+  assert.ok(records.deliveries[1].confirmedAt);
   console.log('Incident inbox verified target access, filtering, and bounded pages across 20,000 synthetic workflows in ' +
     Math.round(performance.now() - started) + ' ms (in-process SQLite query checks).');
 } finally {

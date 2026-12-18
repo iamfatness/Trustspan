@@ -37,3 +37,15 @@ The evaluation path on the platform page links the browser simulations, RC 25 de
 A fresh browser previously entered the featured certificate walkthrough at deployment approval. The separate Vault walkthrough used a different workflow and ended at a report. The new path starts at a discovery finding and follows orders.example.test from the expiring ORDER-41 leaf through issuance and NGINX activation of ORDER-42. A successful TLS handshake and a failed West order lookup hold the rollout. The final step verifies both client locations after the independently approved rollback. The expiry finding remains open on ORDER-41.
 
 A scripted Chrome check started on the public homepage and followed all eight actions at 320, 390, 768 and 1,440 pixels. It checked stage changes, keyboard operation, hold and restore states, progress after reload, the simulation download, both signed component fixture links, and reset. The walkthrough preserves one synthetic narrative. The signed Vault and NGINX fixtures cover their respective components separately. First-time investor comprehension remains unmeasured.
+
+### Replay the CycloneDX staging walkthrough
+
+The evidence index links to **Imported checkout trust material** in the Trust Coverage view. It shows one required checkout path and observer at four checkpoints from a synthetic workflow in Trustspan-owned Kubernetes staging. Each checkpoint shows the selected declared assets alongside signed HTTPS observations. The server key stays Unknown when the probe omits its fingerprint, and the same replacement key appears under two different certificates.
+
+The Worker build verifies both signed documents at each checkpoint using the pinned staging coordinator key. It also checks that the original CycloneDX selection matches what signed workflow health records. To replay the download offline from this checkout, run this from the repository root after installing the locked dependencies.
+
+```sh
+node --input-type=module -e "import { readFileSync } from 'node:fs'; import { cyclonedxImportRehearsal as replay } from './site/cyclonedx-import-rehearsal.mjs'; console.log(JSON.stringify(replay(JSON.parse(readFileSync('site/evidence/staging-cyclonedx-import.json'))), null, 2));"
+```
+
+Chrome exercised all four checkpoints, keyboard navigation, the signed download, and retry after an injected HTTP 503 in the local build. The layout was checked at widths of 320, 390, 768, and 1,440 pixels. This walkthrough uses owned staging evidence for a synthetic checkout. [Trust Observability acceptance and replay](../docs/agenda.md#acceptance-and-replay)
