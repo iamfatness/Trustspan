@@ -1,6 +1,7 @@
 __TRUSTSPAN_SITE_CHECK__
 const assets = __TRUSTSPAN_ASSETS__;
 const githubAssets = 'https://github.com https://release-assets.githubusercontent.com https://objects.githubusercontent.com';
+const cloudflareInsights = 'https://static.cloudflareinsights.com';
 
 export default {
   fetch(request, env) {
@@ -49,8 +50,11 @@ export default {
       const mediaPolicy = pathname === '/evidence/'
         ? `img-src 'self' ${githubAssets}; media-src 'self' ${githubAssets}`
         : "img-src 'self'";
-      const isDemo = pathname === '/demo/' || pathname === '/demo/cirg/' || pathname === '/demo/dashboard/' || pathname === '/demo/console/';
-      const scriptPolicy = isDemo ? "script-src 'self'; connect-src 'self'" : "script-src 'none'";
+      // Cloudflare injects Web Analytics (beacon from static.cloudflareinsights.com, reporting to /cdn-cgi/rum)
+      // and a bot-detection inline script that loads /cdn-cgi/challenge-platform/. Cloudflare copies this
+      // per-response nonce onto the inline script it injects, so no 'unsafe-inline' is needed.
+      const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+      const scriptPolicy = `script-src 'self' 'nonce-${nonce}' ${cloudflareInsights}; connect-src 'self'`;
       headers['Content-Security-Policy'] =
         `default-src 'none'; ${scriptPolicy}; style-src 'self'; font-src 'self'; ${mediaPolicy}; base-uri 'none'; form-action ${isSiteCheck ? "'self'" : "'none'"}; frame-ancestors 'none'`;
       headers['X-Frame-Options'] = 'DENY';

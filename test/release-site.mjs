@@ -23,6 +23,10 @@ import { algorithmMigrationReplay, impactLookupReplay } from '../site/demo/impac
 
 const { default: site } = await import(pathToFileURL(process.argv[2]).href);
 const get = path => site.fetch(new Request('https://trustspan.app' + path));
+// Every HTML page allows its own scripts, Cloudflare Web Analytics, and Cloudflare's injected inline script via a fresh nonce.
+const scriptPolicy = /script-src 'self' 'nonce-[A-Za-z0-9+/]{22}==' https:\/\/static\.cloudflareinsights\.com; connect-src 'self'/;
+const withoutNonce = policy => policy.replace(/'nonce-[^']+'/, "'nonce'");
+const withoutAnalytics = policy => policy.replace(' https://static.cloudflareinsights.com', '');
 const checker = get('/site-check/');
 assert.equal(checker.status, 200);
 assert.match(await checker.text(), /<form action="\/site-check\/#results-title" method="get"/);
@@ -346,7 +350,7 @@ assert.match(home, /href="\/demo\/dashboard\/#delegated-agent"/);
 const dashboard = get('/demo/dashboard/');
 assert.equal(dashboard.status, 200);
 assert.equal(get('/demo/dashboard').headers.get('location'), 'https://trustspan.app/demo/dashboard/');
-assert.match(dashboard.headers.get('Content-Security-Policy'), /script-src 'self'; connect-src 'self'/);
+assert.match(dashboard.headers.get('Content-Security-Policy'), scriptPolicy);
 const dashboardHtml = await dashboard.text();
 assert.match(dashboardHtml, /id="workspace-title" tabindex="-1">Trust dashboard/);
 assert.match(dashboardHtml, /href="\/demo\/" id="checkout-feature-action">Work the checkout incident/);
@@ -620,7 +624,7 @@ for (const record of notificationRecords) {
 assert.equal(get('/demo').headers.get('location'), 'https://trustspan.app/demo/');
 const demo = get('/demo/');
 assert.equal(demo.status, 200);
-assert.match(demo.headers.get('Content-Security-Policy'), /script-src 'self'; connect-src 'self'/);
+assert.match(demo.headers.get('Content-Security-Policy'), scriptPolicy);
 const checkoutHtml = await demo.text();
 assert.match(checkoutHtml, /<script type="module" src="\/demo\/checkout\.mjs"><\/script>/);
 for (const detail of ['Customer payment path', 'Dynatrace · Which service is affected?', 'ServiceNow CMDB · Who responds?',
@@ -654,7 +658,7 @@ console.log('The public checkout demo and its pinned signed evidence are served 
 const advisoryPage = get('/demo/cirg/');
 assert.equal(advisoryPage.status, 200);
 assert.equal(get('/demo/cirg').headers.get('location'), 'https://trustspan.app/demo/cirg/');
-assert.match(advisoryPage.headers.get('Content-Security-Policy'), /script-src 'self'; connect-src 'self'/);
+assert.match(advisoryPage.headers.get('Content-Security-Policy'), scriptPolicy);
 assert.match(await advisoryPage.text(), /id="run-advisory" type="button" disabled>Review affected workflows/);
 assert.match(get('/demo/cirg.mjs').headers.get('Content-Type'), /^text\/javascript/);
 assert.deepEqual(Buffer.from(await get('/demo/console.css').arrayBuffer()), readFileSync(new URL('../console/style.css', import.meta.url)));
@@ -1227,7 +1231,10 @@ console.log('Canonical URLs and HTTP and legacy redirects preserve the approved 
 for (const pathname of ['/', '/evidence/', '/rsa-readiness/']) {
   const response = get(pathname);
   const policy = response.headers.get('Content-Security-Policy');
-  assert.match(policy, /default-src 'none'; script-src 'none'; style-src 'self'; font-src 'self'/);
+  assert.match(policy, scriptPolicy);
+  assert.match(policy, /^default-src 'none'; script-src [^;]+; connect-src 'self'; style-src 'self'; font-src 'self'/);
+  assert.doesNotMatch(policy, /unsafe-/);
+  assert.notEqual(get(pathname).headers.get('Content-Security-Policy'), policy, 'Each response carries a fresh nonce');
   assert.match(policy, /frame-ancestors 'none'/);
   assert.equal(response.headers.get('X-Frame-Options'), 'DENY');
   assert.equal(response.headers.get('Strict-Transport-Security'), 'max-age=31536000');
@@ -1236,11 +1243,11 @@ for (const pathname of ['/', '/evidence/', '/rsa-readiness/']) {
   if (pathname === '/evidence/') {
     assert.match(policy, /media-src 'self' https:\/\/github\.com https:\/\/release-assets\.githubusercontent\.com/);
   } else {
-    assert.doesNotMatch(policy, /https:\/\//);
+    assert.doesNotMatch(withoutAnalytics(policy), /https:\/\//);
   }
   assert.doesNotMatch(await response.text(), /<script\b/i);
   const head = site.fetch(new Request('https://trustspan.app' + pathname, { method: 'HEAD' }));
-  assert.equal(head.headers.get('Content-Security-Policy'), policy);
+  assert.equal(withoutNonce(head.headers.get('Content-Security-Policy')), withoutNonce(policy));
   assert.equal(await head.text(), '');
 }
 
@@ -1261,9 +1268,10 @@ console.log('Document policies cover GET and HEAD, release media remains allowed
   const page = get('/demo/console/');
   assert.equal(page.status, 200);
   const policy = page.headers.get('Content-Security-Policy');
-  assert.match(policy, /default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'/);
+  assert.match(policy, scriptPolicy);
+  assert.match(policy, /connect-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'/);
   assert.match(policy, /frame-ancestors 'none'/);
-  assert.doesNotMatch(policy, /unsafe-|https:\/\//);
+  assert.doesNotMatch(withoutAnalytics(policy), /unsafe-|https:\/\//);
   const html = await page.text();
   const product = readFileSync(new URL('../console/index.html', import.meta.url), 'utf8');
   assert.ok(html.includes('Replay of a simulated environment. Data is recorded from a local test coordinator.'));
