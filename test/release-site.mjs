@@ -1315,7 +1315,7 @@ console.log('Document policies cover GET and HEAD, release media remains allowed
     assert.equal(Buffer.from(response.signature, 'base64url').length, 64);
   }
   const demoIndex = await get('/demo/').text();
-  assert.match(demoIndex, /<a [^>]*href="\/demo\/console\/"[^>]*>Open the operator console \(replay\)<\/a>/);
+  assert.match(demoIndex, /<a [^>]*href="\/demo\/console\/"[^>]*>Operator console \(replay\)<\/a>/);
   console.log('The operator console replay serves the product console, a fetch replay module, and ' + recording.exchanges.length +
     ' recorded coordinator exchanges.');
 }

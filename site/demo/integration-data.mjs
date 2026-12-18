@@ -1,5 +1,5 @@
 export const demoConnectors = {
-  Dynatrace: { purpose: 'Map workflow dependencies from service traces.', direction: 'Read traces', scope: 'Checkout and partner orders' },
+  Dynatrace: { purpose: 'Map each customer workflow to the services it calls, using Smartscape topology, Grail spans and synthetic monitors.', direction: 'Read topology, spans and logs from Grail', scope: 'Checkout and partner orders' },
   'ServiceNow CMDB': { purpose: 'Resolve service ownership and link change records.', direction: 'Read configuration items and changes', scope: 'Commerce service portfolio' },
   Slack: { purpose: 'Notify the team that owns a trust incident.', direction: 'Send incident and recovery notices', scope: '#payments-on-call' },
   'Microsoft Teams': { purpose: 'Share incident status with commerce operations.', direction: 'Send incident and recovery notices', scope: 'Commerce Operations / Trust alerts' },

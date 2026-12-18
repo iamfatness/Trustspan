@@ -9,18 +9,22 @@
   <link rel="canonical" href="https://trustspan.app/demo/dashboard/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/demo/console.css">
-  <link rel="stylesheet" href="/demo/checkout.css?v=console">
-  <link rel="stylesheet" href="/demo/workspace.css?v=impact-lookup">
-  <script type="module" src="/demo/workspace.mjs?v=impact-lookup"></script>
+  <link rel="stylesheet" href="/demo/checkout.css?v=app-shell-2">
+  <link rel="stylesheet" href="/demo/workspace.css?v=enterprise-3">
+  <script type="module" src="/demo/workspace.mjs?v=enterprise"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
-  <header class="masthead">
+  <header class="masthead app-header">
     <div class="wordmark">
-      <a href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" width="165" height="44" alt=""></a>
+      <a href="/" aria-label="Trustspan home"><img src="/trustspan-logo-dark.svg" width="120" height="32" alt=""></a>
       <span>Trust Observability</span>
     </div>
-    <a class="demo-site-link" href="/site-check/">Check your site</a>
+    <nav class="app-links" aria-label="Site">
+      <a class="demo-site-link" href="/demo/console/">Operator console (replay)</a>
+      <a class="demo-site-link" href="/platform/">Platform</a>
+      <a class="demo-site-link" href="/site-check/">Check your site</a>
+    </nav>
   </header>
   <div class="console-shell">
     <nav class="console-views demo-navigation" aria-label="Demo workspace">
@@ -44,19 +48,21 @@
       <p class="notice">Synthetic estate / All actions stay in this browser. <a href="/platform/#test-feedback">Share test feedback</a></p>
       <p class="notice" id="workspace-status" role="status" hidden></p>
       <section id="workspace-dashboard" aria-labelledby="workspace-title">
-        <section class="workspace-feature" aria-label="Featured walkthroughs">
+        <div class="workspace-metrics" id="metrics" aria-label="Trust summary"></div>
+        <section class="workspace-feature" aria-labelledby="guided-title">
+          <h2 id="guided-title" class="panel-title">Guided walkthroughs</h2>
           <div>
-            <h2 id="checkout-feature">A shopper can’t pay. Find out why.</h2>
+            <h3 id="checkout-feature">A shopper can’t pay. Find out why.</h3>
             <p id="checkout-feature-summary">At fictional retailer Harbor &amp; Pine, checkout is blocked. Follow Dynatrace and ServiceNow records to the workflow owner, then verify payment with signed client checks.</p>
             <a class="demo-link-button" href="/demo/" id="checkout-feature-action">Work the checkout incident</a>
           </div>
           <div>
-            <h2>Follow the certificate lifecycle</h2>
+            <h3>Follow the certificate lifecycle</h3>
             <p>Find an expiring certificate, issue and deploy its replacement, then verify recovery after a failed order lookup.</p>
             <a class="demo-link-button" href="#certificate-lifecycle">Start the certificate lifecycle</a>
           </div>
           <div>
-            <h2>What breaks if I rotate this?</h2>
+            <h3>What breaks if I rotate this?</h3>
             <p>Paste a certificate, server key, CA bundle, SSH, token, webhook or artifact signing key. See every affected workflow, its owner, and the paths Trustspan cannot vouch for.</p>
             <a class="demo-link-button" href="#impact-lookup">Look up rotation impact</a>
           </div>
@@ -95,17 +101,27 @@
             </div>
           </div>
         </details>
-        <div class="workspace-metrics" id="metrics" aria-label="Trust summary"></div>
         <div class="workspace-home">
-          <section class="incident-detail" aria-labelledby="queue-title">
-            <div class="demo-heading"><h2 id="queue-title">Work queue</h2><a href="#incidents">View all work</a></div>
-            <ul class="workspace-queue" id="dashboard-queue"></ul>
+          <section class="incident-detail dash-panel" aria-labelledby="queue-title">
+            <div class="demo-heading"><h2 id="queue-title">Priority work</h2><a href="#incidents">View all work</a></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="queue-title">
+              <table class="work-table">
+                <thead><tr><th scope="col">Status</th><th scope="col">Case</th><th scope="col">Owner</th><th scope="col">Signals</th></tr></thead>
+                <tbody id="dashboard-queue"></tbody>
+              </table>
+            </div>
           </section>
-          <section class="incident-detail" aria-labelledby="estate-title">
-            <div class="demo-heading"><h2 id="estate-title">Estate coverage</h2><a href="#inventory">Browse inventory</a></div>
-            <p class="notice">Assets in the synthetic estate by type.</p>
-            <ul class="workspace-breakdown" id="estate-breakdown"></ul>
-          </section>
+          <div class="dash-side">
+            <section class="incident-detail dash-panel" aria-labelledby="sources-title">
+              <div class="demo-heading"><h2 id="sources-title">Signal sources</h2><a href="#integrations">Integrations</a></div>
+              <ul class="source-list" id="signal-sources"></ul>
+              <p class="notice panel-note">Provider responses are simulated. Trust verdicts come from signed client checks.</p>
+            </section>
+            <section class="incident-detail dash-panel" aria-labelledby="estate-title">
+              <div class="demo-heading"><h2 id="estate-title">Estate coverage</h2><a href="#inventory">Inventory</a></div>
+              <ul class="workspace-breakdown" id="estate-breakdown"></ul>
+            </section>
+          </div>
         </div>
       </section>
       <section id="workspace-incidents" aria-labelledby="workspace-title" hidden>
@@ -114,7 +130,12 @@
           <button type="button" class="plain" data-filter="open" aria-pressed="false">Needs attention</button>
           <button type="button" class="plain" data-filter="verified" aria-pressed="false">Verified</button>
         </div>
-        <ul class="workspace-queue incident-detail" id="full-queue"></ul>
+        <div class="incident-detail dash-panel table-scroll" tabindex="0" role="region" aria-label="All work">
+          <table class="work-table">
+            <thead><tr><th scope="col">Status</th><th scope="col">Case</th><th scope="col">Owner</th><th scope="col">Signals</th></tr></thead>
+            <tbody id="full-queue"></tbody>
+          </table>
+        </div>
       </section>
       <section id="workspace-inventory" aria-labelledby="workspace-title" hidden>
         <div class="incident-filters" id="inventory-filters">
@@ -451,33 +472,85 @@
         </section>
       </section>
       <section id="workspace-integrations" aria-labelledby="workspace-title" hidden>
-        <p>Harbor &amp; Pine’s simulated integration setup. Open a connector to see its scope and the data Trustspan uses.</p>
+        <p id="integration-intro">Harbor &amp; Pine’s simulated integration setup. Open a connector to see its scope and the data Trustspan uses.</p>
         <div class="integration-filters">
           <div class="trust-field"><label for="integration-workflow">Workflow</label><select id="integration-workflow"><option value="">All workflows</option></select></div>
         </div>
         <p id="integration-count" class="notice" role="status"></p>
         <ul class="connector-directory" id="connector-directory" aria-label="Demo connectors"></ul>
         <section id="connector-selected" aria-labelledby="connector-title" hidden>
-          <a id="connectors-back" href="#integrations">Back to connectors</a>
+          <nav class="breadcrumb" aria-label="Breadcrumb"><a id="connectors-back" href="#integrations">Integrations</a><span aria-hidden="true">/</span><span id="connector-crumb" aria-current="page"></span></nav>
           <header class="connector-profile">
             <h2 id="connector-title" tabindex="-1"></h2>
             <p id="connector-purpose"></p>
             <dl class="incident-facts" id="connector-facts"></dl>
           </header>
-          <h3>Mock records</h3>
-          <div class="incident-workbench">
-            <ul class="incident-list integration-list" id="integration-list" aria-label="Integration records"></ul>
-            <section class="incident-detail integration-detail" id="integration-detail" aria-labelledby="integration-title" hidden>
-              <p class="notice" id="integration-meta"></p>
-              <h2 id="integration-title" tabindex="-1"></h2>
-              <dl class="incident-facts" id="integration-facts"></dl>
-              <h3>How Trustspan uses it</h3>
-              <p id="integration-contribution"></p>
+          <div id="dynatrace-profile" class="dt-profile" hidden>
+            <dl class="dt-connection" aria-label="Connection">
+              <div><dt>Status</dt><dd><strong data-tone="pending">Simulated environment</strong></dd></div>
+              <div><dt>Authentication</dt><dd>OAuth client credentials · sso.dynatrace.com</dd></div>
+              <div><dt>Write access</dt><dd>None. Trustspan only reads from Grail.</dd></div>
+              <div class="dt-scopes"><dt>Scopes</dt><dd><ul id="dt-scopes"></ul></dd></div>
+            </dl>
+
+            <section class="incident-detail dash-panel" aria-labelledby="dt-trace-title">
+              <div class="demo-heading">
+                <h3 id="dt-trace-title" tabindex="-1">Trace evidence</h3>
+                <nav class="segmented" id="dt-records" aria-label="Traces"></nav>
+              </div>
+              <p class="notice">Dynatrace shows which services a request reached. Trustspan adds the owner from ServiceNow and a trust verdict from its own signed client checks.</p>
+              <div class="table-scroll" tabindex="0" role="region" aria-labelledby="dt-trace-title"><div id="dt-trace"></div></div>
               <div class="actions">
-                <a id="integration-case" href="#inventory">Open related workflow</a>
-                <button id="integration-download" class="plain" type="button">Download mock JSON</button>
+                <a id="dt-case" class="demo-link-button" href="/demo/">Open the incident</a>
+                <button id="dt-download" class="plain" type="button">Download trace JSON</button>
               </div>
             </section>
+
+            <section class="incident-detail dash-panel" aria-labelledby="dt-run-title">
+              <div class="demo-heading">
+                <h3 id="dt-run-title">Discovery queries</h3>
+                <button id="dt-run" type="button">Run discovery</button>
+              </div>
+              <p class="notice">The DQL the coordinator sends to the Grail query API. You can replace each query per deployment.</p>
+              <div class="segmented" role="tablist" aria-label="DQL queries" id="dt-query-tabs"></div>
+              <pre class="dql" id="dt-query" tabindex="0" role="tabpanel"><code></code></pre>
+              <ol class="impact-stages dt-stages" id="dt-stages" aria-label="Discovery progress"></ol>
+              <p id="dt-summary" role="status"></p>
+              <p class="notice panel-note">Replays simulated Grail and ServiceNow responses. Durations are illustrative.</p>
+            </section>
+
+            <div class="dt-reference">
+              <section class="incident-detail dash-panel" aria-labelledby="dt-signals-title">
+                <h3 id="dt-signals-title">What Trustspan reads</h3>
+                <div class="table-scroll" tabindex="0" role="region" aria-labelledby="dt-signals-title">
+                  <table class="compare-table" id="dt-signals">
+                    <thead><tr><th scope="col">Signal</th><th scope="col">Grail source</th><th scope="col">Used for</th><th scope="col">Scope</th></tr></thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+              </section>
+              <section class="incident-detail dash-panel" aria-labelledby="dt-guards-title">
+                <h3 id="dt-guards-title">When Grail data is incomplete</h3>
+                <ul class="dt-guards" id="dt-guards"></ul>
+              </section>
+            </div>
+          </div>
+          <div id="generic-records">
+            <h3>Records</h3>
+            <div class="incident-workbench">
+              <ul class="incident-list integration-list" id="integration-list" aria-label="Integration records"></ul>
+              <section class="incident-detail integration-detail" id="integration-detail" aria-labelledby="integration-title" hidden>
+                <p class="notice" id="integration-meta"></p>
+                <h2 id="integration-title" tabindex="-1"></h2>
+                <dl class="incident-facts" id="integration-facts"></dl>
+                <h3>How Trustspan uses it</h3>
+                <p id="integration-contribution"></p>
+                <div class="actions">
+                  <a id="integration-case" href="#inventory">Open related workflow</a>
+                  <button id="integration-download" class="plain" type="button">Download record JSON</button>
+                </div>
+              </section>
+            </div>
           </div>
         </section>
       </section>

@@ -2,6 +2,8 @@ import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgre
 
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=cloudflare-custom-edge';
 import { verifyPartnerFixture } from './partner-review.mjs';
+import { dynatraceQueries, dynatraceTraces, renderDynatraceSafeguards, renderDynatraceSignals, renderScopes, renderTrace,
+  runDiscoveryReplay } from './dynatrace-connector.mjs?v=enterprise';
 import { showCoverageWalkthroughs, showImpactLookup, stopImpactLookup } from './rotation-walkthroughs.mjs?v=impact-lookup';
 
 const byId = id => document.getElementById(id);
@@ -44,19 +46,40 @@ function factList(container, pairs) {
   }
 }
 
-function queue(container, items, state) {
+const toneRank = { blocked: 0, pending: 1, verified: 2 };
+const typeRank = { Incident: 0, Change: 1, Advisory: 2 };
+const toneLabel = { blocked: 'Blocked', pending: 'Open', verified: 'Verified' };
+const workflowSources = new Map();
+for (const record of integrationRecords) {
+  const sources = workflowSources.get(record.workflow) ?? [];
+  if (!sources.includes(record.source)) sources.push(record.source);
+  workflowSources.set(record.workflow, sources);
+}
+
+function prioritized(items, state) {
+  return items.map(item => ({ item, ...scenarioStatus(item, state) }))
+    .sort((a, b) => (toneRank[a.tone] ?? 1) - (toneRank[b.tone] ?? 1) || (typeRank[a.item.type] ?? 1) - (typeRank[b.item.type] ?? 1));
+}
+
+function queue(container, items, state, limit = Infinity) {
   container.replaceChildren();
-  if (!items.length) add(container, 'li', 'No work in this view.', 'notice');
-  for (const item of items) {
-    const { status, tone } = scenarioStatus(item, state);
-    const row = add(container, 'li');
-    const content = add(row, 'div');
-    const link = add(content, 'a', item.title);
+  if (!items.length) add(add(container, 'tr'), 'td', 'No work in this view.', 'notice').colSpan = 4;
+  for (const { item, status, tone } of prioritized(items, state).slice(0, limit)) {
+    const row = add(container, 'tr');
+    const statusCell = add(row, 'td', undefined, 'work-status');
+    add(statusCell, 'span', toneLabel[tone] ?? 'Open', 'status-pill').dataset.tone = tone;
+    add(statusCell, 'span', item.type ?? 'Change', 'work-type');
+    const cell = add(row, 'td', undefined, 'work-case');
+    const link = add(cell, 'a', item.title);
     link.href = item.href;
-    add(content, 'p', item.workflow + ' / ' + item.owner, 'notice');
-    add(content, 'p', item.impact);
-    const badge = add(row, 'strong', status);
-    badge.dataset.tone = tone;
+    add(cell, 'span', status, 'work-state').dataset.tone = tone;
+    add(cell, 'span', item.impact, 'work-impact');
+    const owner = add(row, 'td', undefined, 'work-owner');
+    add(owner, 'strong', item.owner);
+    add(owner, 'span', item.workflow);
+    const sources = workflowSources.get(item.id) ?? [];
+    add(row, 'td', sources.length ? sources.slice(0, 2).join(', ') + (sources.length > 2 ? ' +' + (sources.length - 2) : '') :
+      'Signed checks', 'work-sources');
   }
 }
 
@@ -75,19 +98,35 @@ function dashboard() {
   const open = scenarios.filter(item => item.type !== 'Advisory' && !verified.includes(item));
   const metrics = byId('metrics');
   metrics.replaceChildren();
-  for (const [label, count, detail, href] of [
-    ['Needs attention', open.length, 'Incidents and planned changes', '#incidents?view=open'],
-    ['Verified outcomes', verified.length, 'Recoveries and completed changes', '#incidents?view=verified'],
+  const incidentsOpen = open.filter(item => item.type === 'Incident').length;
+  const held = open.filter(item => scenarioStatus(item, state).tone === 'blocked' && item.type !== 'Incident').length;
+  for (const [label, count, detail, href, tone] of [
+    ['Open incidents', incidentsOpen, 'Customer workflows impaired', '#incidents?view=open', incidentsOpen ? 'blocked' : 'verified'],
+    ['Changes in flight', open.length - incidentsOpen, held + ' held for review', '#incidents?view=open', 'pending'],
+    ['Verified outcomes', verified.length, 'Proven by signed client checks', '#incidents?view=verified', 'verified'],
     ['Monitored assets', assets.length, 'Production and staging', '#inventory'],
-    ['Reviewed advisory', 1, 'CIRG lattice cryptography assessment', '/demo/cirg/'],
   ]) {
     const card = add(metrics, 'a', undefined, 'workspace-metric');
     card.href = href;
-    add(card, 'span', label);
-    add(card, 'strong', String(count));
+    add(card, 'span', label, 'metric-label');
+    const value = add(card, 'strong', String(count));
+    if (tone) value.dataset.tone = tone;
     add(card, 'span', detail, 'notice');
   }
-  queue(byId('dashboard-queue'), [...open, scenarios.find(item => item.id === 'cirg')], state);
+  queue(byId('dashboard-queue'), [...open, scenarios.find(item => item.id === 'cirg')], state, 8);
+  const sourceList = byId('signal-sources');
+  sourceList.replaceChildren();
+  const rank = source => ['Dynatrace', 'ServiceNow CMDB'].includes(source) ? ['Dynatrace', 'ServiceNow CMDB'].indexOf(source) : 2;
+  for (const source of Object.keys(demoConnectors).sort((a, b) => rank(a) - rank(b))) {
+    const records = integrationRecords.filter(record => record.source === source);
+    const latest = records.map(record => record.observedAt).sort().at(-1);
+    const row = add(sourceList, 'li');
+    const name = add(row, 'span', undefined, 'source-name');
+    const link = add(name, 'a', source);
+    link.href = '#integrations?source=' + encodeURIComponent(source);
+    add(name, 'span', records.length + (records.length === 1 ? ' record' : ' records') + ' · last ' + latest.slice(11, 16) + ' UTC', 'notice');
+    add(row, 'span', 'Simulated', 'status-pill').dataset.tone = 'neutral';
+  }
   const breakdown = byId('estate-breakdown');
   breakdown.replaceChildren();
   const counts = kinds.map(type => [type, assets.filter(asset => asset.kind === type).length]);
@@ -500,6 +539,8 @@ function showIntegrations(params) {
   const profile = byId('connector-selected');
   const summary = byId('integration-count');
   directory.hidden = Boolean(selectedConnector);
+  for (const id of ['integration-intro', 'integration-count']) byId(id).hidden = Boolean(selectedConnector);
+  document.querySelector('.integration-filters').hidden = Boolean(selectedConnector);
   profile.hidden = !selectedConnector;
   directory.replaceChildren();
   if (!selectedConnector) {
@@ -512,7 +553,7 @@ function showIntegrations(params) {
       add(link, 'strong', source);
       add(link, 'span', demoConnectors[source].purpose, 'notice');
       const count = scopedRecords.filter(record => record.source === source).length;
-      add(link, 'span', count === 1 ? '1 mock record' : count + ' mock records', 'connector-record-count');
+      add(link, 'span', count === 1 ? '1 simulated record' : count + ' simulated records', 'connector-record-count');
     }
     return;
   }
@@ -520,13 +561,19 @@ function showIntegrations(params) {
   const connector = demoConnectors[selectedConnector];
   byId('connectors-back').href = integrationLink();
   byId('connector-title').textContent = selectedConnector;
+  byId('connector-crumb').textContent = selectedConnector;
   byId('connector-purpose').textContent = connector.purpose;
   factList(byId('connector-facts'), [
     ['Connection', 'Simulated'], ['Access', connector.direction], ['Scope', connector.scope],
   ]);
   const records = scopedRecords.filter(record => record.source === selectedConnector);
   selectedIntegration = records.find(record => record.id === params.get('record')) ?? records[0];
-  summary.textContent = records.length === 1 ? '1 mock record' : records.length + ' mock records';
+  summary.textContent = records.length === 1 ? '1 simulated record' : records.length + ' simulated records';
+  const isDynatrace = selectedConnector === 'Dynatrace';
+  byId('dynatrace-profile').hidden = !isDynatrace;
+  byId('generic-records').hidden = isDynatrace;
+  byId('connector-facts').hidden = isDynatrace;
+  if (isDynatrace) showDynatrace(records);
   const list = byId('integration-list');
   list.replaceChildren();
   for (const record of records) {
@@ -542,7 +589,7 @@ function showIntegrations(params) {
   if (!selectedIntegration) return;
   const record = selectedIntegration;
   const workflow = integrationWorkflows.get(record.workflow);
-  byId('integration-meta').textContent = record.source + ' · ' + record.kind + ' · Mock record';
+  byId('integration-meta').textContent = record.source + ' · ' + record.kind + ' · Simulated record';
   byId('integration-title').textContent = record.title;
   factList(byId('integration-facts'), [
     ['Workflow', workflow.name], ['Record time (UTC)', record.observedAt],
@@ -553,6 +600,86 @@ function showIntegrations(params) {
   link.textContent = 'Open ' + workflow.title;
   link.href = workflow.href;
 }
+
+let dynatraceQuery = 'traces';
+let dynatraceRun;
+function showDynatraceQuery(focus = false) {
+  const tabs = byId('dt-query-tabs');
+  tabs.replaceChildren();
+  for (const query of dynatraceQueries) {
+    const tab = add(tabs, 'button', query.label, 'plain');
+    tab.type = 'button';
+    tab.id = 'dt-tab-' + query.id;
+    tab.dataset.query = query.id;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', 'dt-query');
+    tab.setAttribute('aria-selected', String(query.id === dynatraceQuery));
+    tab.tabIndex = query.id === dynatraceQuery ? 0 : -1;
+  }
+  const panel = byId('dt-query');
+  panel.setAttribute('aria-labelledby', 'dt-tab-' + dynatraceQuery);
+  panel.firstElementChild.textContent = dynatraceQueries.find(query => query.id === dynatraceQuery).dql;
+  if (focus) byId('dt-tab-' + dynatraceQuery).focus();
+}
+byId('dt-query-tabs').addEventListener('click', event => {
+  const tab = event.target.closest('[data-query]');
+  if (!tab) return;
+  dynatraceQuery = tab.dataset.query;
+  showDynatraceQuery(true);
+});
+byId('dt-query-tabs').addEventListener('keydown', event => {
+  if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+  event.preventDefault();
+  const index = dynatraceQueries.findIndex(query => query.id === dynatraceQuery);
+  dynatraceQuery = dynatraceQueries[(index + (event.key === 'ArrowRight' ? 1 : -1) + dynatraceQueries.length) % dynatraceQueries.length].id;
+  showDynatraceQuery(true);
+});
+
+function showDynatrace(records) {
+  renderScopes(byId('dt-scopes'));
+  renderDynatraceSignals(byId('dt-signals'));
+  renderDynatraceSafeguards(byId('dt-guards'));
+  const nav = byId('dt-records');
+  nav.replaceChildren();
+  for (const record of records) {
+    const link = add(nav, 'a', record.title);
+    link.href = integrationLink('Dynatrace', record);
+    if (record === selectedIntegration) link.setAttribute('aria-current', 'true');
+  }
+  const record = selectedIntegration;
+  const workflow = record && integrationWorkflows.get(record.workflow);
+  const scenario = record && scenarios.find(item => item.id === record.workflow);
+  const recovered = Boolean(scenario) && scenarioStatus(scenario, demoState()).tone === 'verified';
+  renderTrace(byId('dt-trace'), record?.id, recovered);
+  byId('dt-case').hidden = !workflow;
+  if (workflow) {
+    byId('dt-case').textContent = 'Open ' + workflow.title;
+    byId('dt-case').href = workflow.href;
+  }
+  showDynatraceQuery();
+}
+byId('dt-run').addEventListener('click', async () => {
+  if (dynatraceRun) return;
+  const button = byId('dt-run');
+  button.disabled = true;
+  button.textContent = 'Running…';
+  dynatraceRun = runDiscoveryReplay(byId('dt-stages'), byId('dt-summary'), selectedIntegration?.id);
+  try {
+    await dynatraceRun;
+  } finally {
+    dynatraceRun = undefined;
+    button.disabled = false;
+    button.textContent = 'Run again';
+  }
+});
+byId('dt-download').addEventListener('click', () => {
+  const trace = dynatraceTraces[selectedIntegration?.id];
+  if (!trace) return;
+  download('trustspan-demo-' + selectedIntegration.id + '-trace.json', {
+    data: 'synthetic', source: 'Dynatrace Grail (simulated)', trace: trace.trace, workflow: trace.workflow,
+    spans: trace.spans.map(({ span, parent, entity, name, route }) => ({ trace: trace.trace, span, parent: parent ?? null, entity, name, route })),
+  });
+});
 
 const vaultRenewal = byId('vault-renewal-rehearsal');
 vaultRenewal.addEventListener('toggle', () => {
@@ -791,7 +918,7 @@ function route() {
   if (coverageFocus) {
     // The walkthrough or evidence panel named in the link already has focus.
   } else if (view === 'integrations' && params.has('record') && selectedIntegration) {
-    byId('integration-title').focus();
+    byId(selectedConnector === 'Dynatrace' ? 'dt-trace-title' : 'integration-title').focus();
   } else if (!firstView && view === 'integrations' && document.activeElement !== integrationWorkflow) {
     (selectedConnector ? byId('connector-title') : title).focus();
   } else if (!firstView && (activeView !== view || view !== 'integrations')) {
