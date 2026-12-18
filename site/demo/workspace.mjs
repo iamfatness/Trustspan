@@ -4,7 +4,7 @@ import { demoConnectors, integrationRecords, integrationFields } from './integra
 import { verifyPartnerFixture } from './partner-review.mjs';
 import { dynatraceQueries, dynatraceTraces, renderDynatraceSafeguards, renderDynatraceSignals, renderScopes, renderTrace, traceLabel,
   runDiscoveryReplay } from './dynatrace-connector.mjs?v=critique';
-import { showCoverageWalkthroughs, showImpactLookup, stopImpactLookup } from './rotation-walkthroughs.mjs?v=impact-lookup';
+import { offerRetry, showCoverageWalkthroughs, showImpactLookup, stopImpactLookup } from './rotation-walkthroughs.mjs?v=polish';
 
 const byId = id => document.getElementById(id);
 const views = ['dashboard', 'incidents', 'inventory', 'impact-lookup', 'coverage', 'transition', 'integrations', 'scenario'];
@@ -151,6 +151,7 @@ function dashboard() {
 }
 
 let queueType = '';
+let focusSearchAfterRoute = false;
 function incidents() {
   const state = demoState();
   const search = byId('queue-search').value.trim().toLowerCase();
@@ -403,7 +404,7 @@ function showManualReload() {
     status.textContent = '';
   }).catch(() => {
     manualReloadRequest = undefined;
-    status.textContent = 'The staging checkpoints could not load. Reopen this view to retry.';
+    offerRetry(status, 'The staging checkpoints could not load.', showManualReload);
   });
 }
 
@@ -459,7 +460,7 @@ function showCoverage() {
         retry.hidden = false;
         status.textContent = 'The recorded checkpoints could not load.';
       } else {
-        status.textContent = 'The fixture could not load. Reopen this view to retry.';
+        offerRetry(status, 'The fixture could not load.', showCoverage);
       }
     }));
   }
@@ -509,7 +510,7 @@ function showTransitionReadiness() {
     status.textContent = '';
   }).catch(() => {
     readinessRequest = undefined;
-    status.textContent = 'The readiness fixture could not load. Reopen this view to retry.';
+    offerRetry(status, 'The readiness fixture could not load.', showTransitionReadiness);
   });
 }
 
@@ -532,7 +533,7 @@ function showTransition() {
     status.textContent = '';
   }).catch(() => {
     transitionRequest = undefined;
-    status.textContent = 'The TLS fixture could not load. Reopen this view to retry.';
+    offerRetry(status, 'The TLS fixture could not load.', showTransition);
   });
 }
 
@@ -955,6 +956,8 @@ function route() {
   } else if (!firstView && (activeView !== view || view !== 'integrations')) {
     title.focus();
   }
+  if (focusSearchAfterRoute && view === 'incidents') byId('queue-search').focus();
+  focusSearchAfterRoute = false;
   activeView = view;
   firstView = false;
 }
@@ -1026,13 +1029,31 @@ byId('case-export').addEventListener('click', event => {
   });
 });
 byId('reset-workspace').addEventListener('click', () => {
+  // Reset is reversible: keep the previous progress so the visitor can undo it.
+  const previous = demoState();
   resetWorkspace();
   search.value = environment.value = '';
   selectedAsset = undefined;
   route();
   const status = byId('workspace-status');
-  status.textContent = 'Workspace reset. All scenarios are ready to replay.';
   status.hidden = false;
+  if (!Object.keys(previous).length) {
+    status.textContent = 'Workspace reset. All scenarios are ready to replay.';
+  } else {
+    status.textContent = 'Workspace reset. All scenarios are ready to replay. ';
+    const undo = document.createElement('button');
+    undo.type = 'button';
+    undo.className = 'plain';
+    undo.textContent = 'Undo reset';
+    undo.addEventListener('click', () => {
+      for (const [id, step] of Object.entries(previous)) setProgress(id, step);
+      route();
+      status.textContent = 'Progress restored.';
+      status.hidden = false;
+      byId('reset-workspace').focus();
+    }, { once: true });
+    status.append(undo);
+  }
   byId('reset-workspace').focus();
 });
 document.querySelector('.skip-link').addEventListener('click', event => {
@@ -1040,6 +1061,32 @@ document.querySelector('.skip-link').addEventListener('click', event => {
   byId('main').focus();
 });
 byId('reset-workspace').disabled = false;
+// Keyboard shortcuts: "/" search, j/k move through work, Esc back to the list.
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.target.closest('input, textarea, select, [contenteditable="true"]')) {
+    if (event.key === 'Escape' && event.target.matches('input[type="search"]')) event.target.blur();
+    return;
+  }
+  const visible = element => element && element.offsetParent !== null;
+  if (event.key === '/') {
+    const field = [byId('queue-search'), byId('asset-search'), byId('impact-identifier')].find(visible);
+    event.preventDefault();
+    if (field) field.focus();
+    else { focusSearchAfterRoute = true; location.hash = '#incidents'; }
+  } else if (event.key === 'j' || event.key === 'k') {
+    const links = [...document.querySelectorAll('#dashboard-queue .work-case a, #full-queue .work-case a')].filter(visible);
+    if (!links.length) return;
+    event.preventDefault();
+    const index = links.indexOf(document.activeElement);
+    const next = index < 0 ? 0 : Math.min(links.length - 1, Math.max(0, index + (event.key === 'j' ? 1 : -1)));
+    links[next].focus();
+  } else if (event.key === 'Escape') {
+    const [name, query] = location.hash.slice(1).split('?');
+    if (name === 'integrations' && query) location.hash = '#integrations';
+    else if (currentCase) location.hash = '#incidents';
+  }
+});
 window.addEventListener('hashchange', route);
 window.addEventListener('pageshow', event => { if (event.persisted) route(); });
 route();

@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#0a1220">
   <link rel="canonical" href="https://trustspan.app/site-check/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=critique">
+  <link rel="stylesheet" href="/style.css?v=polish">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -33,9 +33,10 @@
         <form action="/site-check/#results-title" method="get" class="site-check-form">
           <label for="site-host">Website address</label>
           <div>
-            <input id="site-host" name="host" type="text" inputmode="url" autocomplete="url" spellcheck="false" required maxlength="500" placeholder="example.com" value="__SITE_CHECK_HOST__">
+            <input id="site-host" name="host" type="text" inputmode="url" autocomplete="url" spellcheck="false" required maxlength="500" placeholder="example.com" value="__SITE_CHECK_HOST__" __SITE_CHECK_INVALID__>
             <button type="submit" class="button primary">Check site</button>
           </div>
+          __SITE_CHECK_ERROR__
         </form>
         <p class="hero-note report-actions">
           <a href="/site-check/?host=example.com#results-title">Check example.com</a>

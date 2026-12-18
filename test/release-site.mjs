@@ -66,8 +66,15 @@ try {
   for (const rejected of ['127.0.0.1', 'example.com:8443', 'https://user@example.com', 'device.internal', '<script>bad</script>']) {
     const response = await get('/site-check/?host=' + encodeURIComponent(rejected));
     assert.equal(response.status, 400);
-    assert.match(await response.text(), /Enter a public website address/);
+    const page = await response.text();
+    assert.match(page, /Enter a public website address/);
+    // The field keeps what was typed (escaped), is marked invalid, and names the problem.
+    assert.match(page, /aria-invalid="true" aria-describedby="site-host-error"/);
+    assert.match(page, /<p class="field-error" id="site-host-error">[^<]+<\/p>/);
+    assert.doesNotMatch(page, /<script>bad/);
   }
+  assert.match(await (await get('/site-check/?host=' + encodeURIComponent('example.com:8443'))).text(), /value="example\.com:8443"[^>]*>[\s\S]*Remove the port number \(:8443\)/);
+  assert.doesNotMatch(await get('/site-check/').text(), /__SITE_CHECK_/);
   assert.equal(calls.length, 0);
   const result = await get('/site-check/?host=' + encodeURIComponent('https://Example.com/path'));
   assert.equal(result.status, 200);

@@ -17,6 +17,22 @@ function checkHostname(value) {
   }
 }
 
+// Name the problem with a rejected address so the visitor can correct it.
+function hostnameProblem(value) {
+  const input = value.trim();
+  if (!input) return 'Enter a hostname, such as example.com.';
+  if (input.length > 500) return 'That address is too long. Enter just the hostname, such as example.com.';
+  if (/@/.test(input)) return 'Remove the user name before “@”. Enter just the hostname, such as example.com.';
+  let url;
+  try { url = new URL(/^https?:\/\//i.test(input) ? input : 'https://' + input); } catch { url = null; }
+  if (url?.port) return 'Remove the port number (:' + url.port + '). Site check uses the standard HTTPS port.';
+  const host = url?.hostname.replace(/\.$/, '') ?? '';
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.startsWith('[')) return 'Enter a hostname, not an IP address.';
+  const reserved = host.match(/\.(arpa|example|home|internal|invalid|lan|local|localhost|onion|test)$/i)?.[1];
+  if (reserved) return '“.' + reserved.toLowerCase() + '” is reserved for private or test networks. Enter a public hostname.';
+  return 'That is not a public hostname. Use letters, digits, hyphens and dots, such as shop.example.com.';
+}
+
 async function lookupPublicJson(url, timeout = 5500, authorization) {
   const response = await fetch(url.href, {
     redirect: 'manual', signal: AbortSignal.timeout(timeout),
@@ -120,7 +136,7 @@ function postQuantumFinding(host, native) {
 async function siteCheckReport(raw, env) {
   const host = checkHostname(raw);
   if (!host) return {
-    host: '', code: 400,
+    host: raw.trim().slice(0, 500), code: 400, problem: hostnameProblem(raw),
     body: '<section class="site-check-results"><h2 id="results-title">Enter a public website address</h2><p>Use a hostname such as example.com or paste an HTTP or HTTPS link. Enter a domain name without a custom port.</p></section>',
   };
   const [ipv4, ipv6, certificates, native] = await Promise.allSettled([
@@ -129,25 +145,35 @@ async function siteCheckReport(raw, env) {
   let certificateList = '<p>The transparency lookup is unavailable right now. Try again or open the source below.</p>';
   if (certificates.status === 'fulfilled') {
     certificateList = certificates.value.length ? '<ul>' + certificates.value.map(({ issuer, expires, id }) =>
-      '<li><a href="https://crt.sh/?id=' + id + '">' + escapeHtml(issuer.slice(0, 240)) +
-      '</a> · Valid through ' + new Date(expires).toISOString().slice(0, 10) + ' UTC</li>').join('') + '</ul>' :
+      // crt.sh reports a placeholder when the log entry has no issuer name; it is not an issuer.
+      (/^issuer not found$/i.test(issuer.trim()) ?
+        '<li><span class="muted">Issuer not recorded in the log</span> · <a href="https://crt.sh/?id=' + id + '">View log entry</a>' :
+        '<li><a href="https://crt.sh/?id=' + id + '">' + escapeHtml(issuer.slice(0, 240)) + '</a>') +
+      ' · Valid through ' + new Date(expires).toISOString().slice(0, 10) + ' UTC</li>').join('') + '</ul>' :
       '<p>No unexpired exact-host matches were returned. Coverage can vary for wildcard and recently logged certificates.</p>';
   }
   return {
     host, code: 200,
     body: '<section class="site-check-results" aria-labelledby="results-title"><h2 id="results-title">Results for ' +
       escapeHtml(host) + '</h2><p class="hero-note">Checked ' + new Date().toISOString().slice(0, 16).replace('T', ' ') +
-      ' UTC</p>' + postQuantumFinding(host, native) +
+      ' UTC</p>' +
       '<h3>Public DNS</h3><dl>' + dnsFinding(ipv4, 'IPv4') + dnsFinding(ipv6, 'IPv6') +
       '</dl><p>Source: <a href="https://developers.google.com/speed/public-dns">Google Public DNS</a></p>' +
       '<h3>Certificates reported in public logs</h3>' + certificateList + '<p>Source: <a href="https://crt.sh/?q=' +
-      escapeHtml(encodeURIComponent(host)) + '">crt.sh</a>. Up to five unexpired exact-host matches.</p></section>',
+      escapeHtml(encodeURIComponent(host)) + '">crt.sh</a>. Up to five unexpired exact-host matches.</p>' +
+      postQuantumFinding(host, native) +
+      '<h3>Which workflows depend on these certificates?</h3><p>Public logs show what was issued, not who relies on it. ' +
+      'Trustspan maps each certificate and key to the customer workflows and owners that depend on it.</p>' +
+      '<p class="report-actions"><a href="/demo/dashboard/#impact-lookup">Try a rotation impact lookup</a></p></section>',
   };
 }
 
 function siteCheckResponse(content, raw, headers, env) {
-  return siteCheckReport(raw, env).then(({ host, code, body }) => new Response(
-    content.replace('__SITE_CHECK_HOST__', () => escapeHtml(host)).replace('__SITE_CHECK_RESULTS__', () => body),
+  return siteCheckReport(raw, env).then(({ host, code, body, problem }) => new Response(
+    content.replace('__SITE_CHECK_HOST__', () => escapeHtml(host))
+      .replace('__SITE_CHECK_INVALID__', () => problem ? 'aria-invalid="true" aria-describedby="site-host-error"' : '')
+      .replace('__SITE_CHECK_ERROR__', () => problem ? '<p class="field-error" id="site-host-error">' + escapeHtml(problem) + '</p>' : '')
+      .replace('__SITE_CHECK_RESULTS__', () => body),
     { status: code, headers },
   ));
 }
