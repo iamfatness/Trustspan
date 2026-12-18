@@ -157,7 +157,7 @@ for (const [route, evidenceRoute, replay] of [
 let consolePage = readFileSync(new URL('../console/index.html', import.meta.url), 'utf8');
 for (const [from, to] of [
   ['<link rel="stylesheet" href="/console.css">',
-    '<link rel="stylesheet" href="/demo/console.css">\n  <link rel="stylesheet" href="/demo/console/replay.css">'],
+    '<link rel="stylesheet" href="/demo/console.css?v=platform-shell">\n  <link rel="stylesheet" href="/demo/console/replay.css?v=platform-shell">'],
   ['<script type="module" src="/console.js"></script>', '<script type="module" src="/demo/console/replay.mjs"></script>'],
   ['<title>Trust Observability · Trustspan</title>', '<title>Trust Observability · Trustspan (replay)</title>'],
   ['</body>', readFileSync(new URL('demo/console-replay/banner.html', import.meta.url), 'utf8') + '</body>'],

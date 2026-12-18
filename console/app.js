@@ -77,6 +77,11 @@ function label(value) {
   return value ? value.replaceAll('-', ' ') : '—';
 }
 
+// One time format across the console and the demo: UTC, 24-hour.
+const validDate = value => { const date = new Date(value); return Number.isNaN(date.getTime()) ? null : date; };
+const utcTime = value => validDate(value)?.toISOString().slice(0, 16).replace('T', ' ').concat(' UTC') ?? 'Unknown time';
+const utcDate = value => validDate(value)?.toISOString().slice(0, 10) ?? 'Unknown date';
+
 function put(parent, tag, text, className) {
   const node = document.createElement(tag);
   node.textContent = text;
@@ -111,7 +116,7 @@ function inventoryDetails(card, rows) {
 function certificateText(value) {
   const algorithm = value.keyType ?? 'Unknown algorithm';
   return algorithm + (value.rsaBits ? ' ' + value.rsaBits + ' bits' : '') +
-    (value.expiresAt ? ' · expires ' + new Date(value.expiresAt).toLocaleDateString() : '') +
+    (value.expiresAt ? ' · expires ' + utcDate(value.expiresAt) : '') +
     ' · ' + value.sha256;
 }
 
@@ -122,7 +127,7 @@ function paintInventory(targets) {
     const card = put(list, 'article', '', 'details');
     put(card, 'h3', row.target);
     const info = [['Environment', row.environment], ['Coverage', label(row.coverage)],
-      ['Observed', row.observedAt ? new Date(row.observedAt).toLocaleString() : '—']];
+      ['Observed', row.observedAt ? utcTime(row.observedAt) : '—']];
     const report = row.report;
     if (report) {
       info.push(['Owner', report.owner], ['Issuance', label(report.issued?.status)], ['Issuance change', label(report.issuanceChange)]);
@@ -318,7 +323,7 @@ function paintRetirement(data) {
       const identity = put(article, 'div', '', 'retirement-identity');
       put(identity, 'h4', row.target);
       if (row.owner) put(identity, 'p', row.owner);
-      if (row.observedAt) put(identity, 'p', 'Observed ' + new Date(row.observedAt).toLocaleString());
+      if (row.observedAt) put(identity, 'p', 'Observed ' + utcTime(row.observedAt));
       const evidence = put(article, 'div', '', 'retirement-evidence');
       if (row.coverage !== 'current') {
         put(evidence, 'p', { stale: 'Signed evidence is stale', unverified: 'Signature or enrollment could not be verified',
@@ -397,7 +402,7 @@ async function show(id) {
   for (const event of review.timeline) {
     const row = document.createElement('li');
     put(row, 'strong', label(event.action) + ' · ' + label(event.status));
-    put(row, 'span', event.actor + ' · ' + new Date(event.at).toLocaleString(), 'meta');
+    put(row, 'span', event.actor + ' · ' + utcTime(event.at), 'meta');
     if (event.finding) put(row, 'span', label(event.finding));
     timeline.append(row);
   }
@@ -645,7 +650,7 @@ const incidentRestoreNotice = 'Coordinator restore in progress. Contact the resp
 function showAssignedTeamDelivery(parent, response) {
   const delivery = response.assignmentDelivery;
   if (!delivery) return;
-  const message = delivery.acceptedAt ? 'Assigned team delivery confirmed · ' + new Date(delivery.acceptedAt).toLocaleString() :
+  const message = delivery.acceptedAt ? 'Assigned team delivery confirmed · ' + utcTime(delivery.acceptedAt) :
     delivery.sharedOrBackupAccepted ? 'Assigned team delivery Unknown · Shared or backup destination accepted' : 'Assigned team delivery Unknown';
   put(parent, 'p', message, 'meta');
 }
@@ -659,7 +664,7 @@ function paintIncident(parent, target, workflow, expanded = false, onReport, ini
   const base = '/' + target + '/' + workflow.id + '/incident';
   const query = '?id=' + incident.id;
   const credential = token;
-  const time = item => new Date(item.at).toLocaleString();
+  const time = item => utcTime(item.at);
   async function load() {
     content.replaceChildren();
     const message = put(content, 'p', 'Loading incident…', 'meta');
@@ -699,7 +704,7 @@ function paintIncident(parent, target, workflow, expanded = false, onReport, ini
     }
     if (report.deploymentContext?.truncated) put(content, 'p', 'Deployment history is incomplete for this incident.', 'meta');
     const delivery = report.deliveries.at(-1);
-    if (delivery && !expanded) put(content, 'p', delivery.deliveredAt ? 'Latest notification delivered ' + new Date(delivery.deliveredAt).toLocaleString() :
+    if (delivery && !expanded) put(content, 'p', delivery.deliveredAt ? 'Latest notification delivered ' + utcTime(delivery.deliveredAt) :
       'Latest notification pending · ' + delivery.attempts + ' attempts', 'meta');
     if (!expanded) showAssignedTeamDelivery(content, report.response);
     if (role === 'operator' && !report.response.reconcileOnly) {
@@ -923,7 +928,7 @@ function paintInboxDetail(incident, initialReport) {
     const delivery = response.notification;
     notification.textContent = {
       'not-recorded': 'No delivery recorded',
-      delivered: delivery.deliveredAt && 'Delivered ' + new Date(delivery.deliveredAt).toLocaleString(),
+      delivered: delivery.deliveredAt && 'Delivered ' + utcTime(delivery.deliveredAt),
       queued: delivery.waitingForEarlierAlert ? 'Waiting for an earlier alert' : 'Waiting for delivery',
       retrying: 'Retry pending · ' + delivery.attempts + (delivery.attempts === 1 ? ' attempt' : ' attempts'),
       unrouted: 'No notification route for this team',
@@ -946,7 +951,7 @@ function paintInboxDetail(incident, initialReport) {
             'destination-rejected': 'Rejected by destination',
             'route-removed': 'Removed from routing' }[route.status] ?? 'Delivery status unavailable';
           put(routes, 'li', [route.name ? destination + ' · ' + route.name : destination, state,
-            route.deliveredAt && new Date(route.deliveredAt).toLocaleString(),
+            route.deliveredAt && utcTime(route.deliveredAt),
             route.attempts ? route.attempts + (route.attempts === 1 ? ' attempt' : ' attempts') : ''].filter(Boolean).join(' · '));
         }
       }
@@ -1298,7 +1303,7 @@ async function refreshIncidents(offset = 0) {
       put(choose, 'span', incident.target + ' · ' + incidentKind(incident), 'incident-kind');
       const group = incident.assignee?.name ?? incident.findings[0]?.supportGroup?.name ?? incident.recipients[0];
       if (group) put(choose, 'span', group + (incident.acknowledged ? ' · Acknowledged' : ''));
-      put(choose, 'time', 'Updated ' + new Date(incident.at).toLocaleString()).dateTime = incident.at;
+      put(choose, 'time', 'Updated ' + utcTime(incident.at)).dateTime = incident.at;
       choose.addEventListener('click', () => {
         void openInboxIncident(incident, incident);
       });
@@ -1494,9 +1499,9 @@ function paintConsumer(parent, row) {
     put(line, 'strong', label(stage) + ' · ' + label(record.status));
     if (!record.event) continue;
     if (record.event.digest) put(line, 'code', record.event.digest, 'trust-fingerprint');
-    put(line, 'p', ['Observed ' + new Date(record.event.observedAt).toLocaleString(),
-      record.event.stateAt && record.event.stateAt !== record.event.observedAt && 'Stage time ' + new Date(record.event.stateAt).toLocaleString(),
-      record.event.validUntil && 'Valid until ' + new Date(record.event.validUntil).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+    put(line, 'p', ['Observed ' + utcTime(record.event.observedAt),
+      record.event.stateAt && record.event.stateAt !== record.event.observedAt && 'Stage time ' + utcTime(record.event.stateAt),
+      record.event.validUntil && 'Valid until ' + utcTime(record.event.validUntil)].filter(Boolean).join(' · '), 'meta');
   }
 }
 
@@ -1604,7 +1609,7 @@ function paintDraft(parent, row, draft) {
       ({ trace: 'Trace observed', 'trace-history': 'Trace coverage unknown', topology: 'Topology candidate', cmdb: 'CMDB declared',
         'configured-entry': 'Configured entry', synthetic: 'Dynatrace synthetic monitor', manual: 'Manual dependency' })[source]);
     put(item, 'p', sources.join(' · ') + ' · ' + (edge.to.ci?.support?.name || 'Support group unresolved') +
-      (edge.lastSeen ? ' · ' + new Date(edge.lastSeen).toLocaleString() : ''), 'meta');
+      (edge.lastSeen ? ' · ' + utcTime(edge.lastSeen) : ''), 'meta');
   }
   const graphReview = confirmed?.graphPathReview;
   const optionalPaths = [];
@@ -1895,7 +1900,7 @@ function paintWavePlanner(parent, candidates, initial, workflowId, emergency = f
 
 function paintRolloutHold(parent, hold, targets, workflowId) {
   const details = put(parent, 'details', '', 'trust-draft');
-  put(details, 'summary', label(hold.gate) + ' · ' + hold.destination + ' · ' + new Date(hold.at).toLocaleString());
+  put(details, 'summary', label(hold.gate) + ' · ' + hold.destination + ' · ' + utcTime(hold.at));
   put(details, 'p', 'Evidence target · ' + hold.target + ' · ' + label(hold.lane) + ' · ' + label(hold.criterion), 'meta');
   put(details, 'p', hold.reason);
   if (hold.actor) put(details, 'p', (hold.gate === 'promotion' ? 'Promotion' : 'Completion') + ' requested by · ' + hold.actor, 'meta');
@@ -1907,7 +1912,7 @@ function paintRolloutHold(parent, hold, targets, workflowId) {
     put(item, 'strong', (paths.get(pair.path) ?? pair.path) + ' · ' + (pair.observer ?? 'Default observer'), 'trust-fingerprint');
     put(item, 'p', 'Support group · ' + (pair.supportGroup?.name ?? pair.supportGroup?.id ?? 'Unknown') + ' · ' + label(pair.status), 'meta');
     if (Object.hasOwn(pair, 'probeReceivedAt')) put(item, 'p', 'Probe receipt · ' +
-      (pair.probeReceivedAt ? new Date(pair.probeReceivedAt).toLocaleString() : 'Unknown'), 'meta');
+      (pair.probeReceivedAt ? utcTime(pair.probeReceivedAt) : 'Unknown'), 'meta');
   }
   for (const consumer of hold.unresolvedConsumers ?? []) {
     const item = put(list, 'li', '', 'trust-path');
@@ -1918,7 +1923,7 @@ function paintRolloutHold(parent, hold, targets, workflowId) {
     if (consumer.reason) put(item, 'p', consumer.reason, 'meta');
     if (consumer.receiptHold) {
       const receipt = consumer.receiptHold;
-      put(item, 'p', 'Probe receipt · ' + (receipt.probeReceivedAt ? new Date(receipt.probeReceivedAt).toLocaleString() : 'Unknown'), 'meta');
+      put(item, 'p', 'Probe receipt · ' + (receipt.probeReceivedAt ? utcTime(receipt.probeReceivedAt) : 'Unknown'), 'meta');
       if (receipt.operationSha256) put(put(item, 'p', 'Operation ', 'meta'), 'code', receipt.operationSha256, 'trust-fingerprint');
     }
   }
@@ -1927,7 +1932,7 @@ function paintRolloutHold(parent, hold, targets, workflowId) {
 
 function paintRolloutEvidence(output, review, targets, consumerTiming = []) {
   output.replaceChildren();
-  put(output, 'p', 'Signed checkpoint · ' + label(review.status) + ' · ' + new Date(review.at).toLocaleString(), 'meta');
+  put(output, 'p', 'Signed checkpoint · ' + label(review.status) + ' · ' + utcTime(review.at), 'meta');
   if (review.hold) paintRolloutHold(output, review.hold, targets, review.workflow).open = true;
   else if (review.blockedReason) put(output, 'p', review.blockedReason);
   if (consumerTiming.length) put(output, 'h4', 'Live consumer timing');
@@ -1943,7 +1948,7 @@ function paintRolloutEvidence(output, review, targets, consumerTiming = []) {
         (consumer.status === 'ready' ? 'Replacement evidence ready' : label(consumer.status)), 'meta');
       paintConsumerTiming(item, consumer.timing, consumer.applicationOutcome);
       const receipt = consumer.firstUse?.receivedAt;
-      put(item, 'p', 'First-use receipt · ' + (receipt ? new Date(receipt).toLocaleString() : 'Unknown'), 'meta');
+      put(item, 'p', 'First-use receipt · ' + (receipt ? utcTime(receipt) : 'Unknown'), 'meta');
     }
   }
   if (review.completionHoldHistory?.length) {
@@ -1973,7 +1978,7 @@ function paintEmergencyReview(parent, rollout) {
   for (const exception of rollout.usedExceptions ?? []) {
     const details = put(parent, 'details', '', 'trust-draft');
     put(details, 'summary', 'Exception used in ' + exception.target);
-    put(details, 'p', exception.actor + ' · Expires ' + new Date(exception.expiresAt).toLocaleString(), 'meta');
+    put(details, 'p', exception.actor + ' · Expires ' + utcTime(exception.expiresAt), 'meta');
     put(details, 'p', exception.reason);
     const list = put(details, 'ul', '', 'trust-paths');
     for (const exposure of exception.exposures) put(list, 'li', exposure.consumer + ' · ' + label(exposure.status), 'trust-path');
@@ -2023,7 +2028,7 @@ function paintRuntime(parent, target, workflow) {
     const row = put(sources, 'section', '', 'trust-path');
     put(row, 'strong', [item.rule.source, item.rule.vantage, label(item.status)].filter(Boolean).join(' · '));
     put(row, 'p', [item.path.from.name + ' → ' + item.path.to.name, item.rule.profile.toUpperCase(),
-      item.lastHeartbeat ? 'Heartbeat ' + new Date(item.lastHeartbeat).toLocaleString() : 'Awaiting heartbeat'].join(' · '), 'meta');
+      item.lastHeartbeat ? 'Heartbeat ' + utcTime(item.lastHeartbeat) : 'Awaiting heartbeat'].join(' · '), 'meta');
     put(row, 'p', item.counts.passed + ' passed · ' + item.counts.failed + ' failed · ' + item.counts.unknown + ' unknown', 'meta');
     if (item.compromiseCount) put(row, 'p', item.compromiseCount + ' compromise reports from this source', 'meta');
     if (item.findings.length) put(row, 'p', item.findings.map(finding => label(finding.reason) + ' (' + finding.count + ')').join(' · '), 'meta');
@@ -2047,11 +2052,11 @@ function paintRuntime(parent, target, workflow) {
     for (const cohort of report.sources) {
       put(output, 'h4', cohort.rule.source);
       for (const issue of cohort.collectionIssues ?? []) {
-        put(output, 'p', [collectionLabels[issue.reason], new Date(issue.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+        put(output, 'p', [collectionLabels[issue.reason], utcTime(issue.at)].filter(Boolean).join(' · '), 'meta');
       }
       const gap = cohort.coverageEvidence?.gap;
-      if (gap) put(output, 'p', 'Missed heartbeat between ' + new Date(gap.previousAt).toLocaleString() +
-        ' and ' + new Date(gap.nextAt).toLocaleString() + '.', 'meta');
+      if (gap) put(output, 'p', 'Missed heartbeat between ' + utcTime(gap.previousAt) +
+        ' and ' + utcTime(gap.nextAt) + '.', 'meta');
       if (!cohort.recent.length) put(output, 'p', 'No telemetry results in the decision window.', 'meta');
       const list = put(output, 'ul', '', 'trust-paths');
       for (const item of cohort.recent) {
@@ -2074,7 +2079,7 @@ function paintRuntime(parent, target, workflow) {
         const reports = put(output, 'ul', '', 'trust-paths');
         for (const { event } of cohort.compromises.reports) {
           const { assessment, subjectKind, subjectSha256 } = event.compromise;
-          const row = put(reports, 'li', [new Date(event.at).toLocaleString(), label(assessment), label(subjectKind)].join(' · '), 'trust-path');
+          const row = put(reports, 'li', [utcTime(event.at), label(assessment), label(subjectKind)].join(' · '), 'trust-path');
           put(row, 'code', subjectSha256, 'trust-fingerprint');
         }
         if (cohort.compromises.truncated) put(output, 'p', 'Showing the 20 most recent source reports.', 'meta');
@@ -2103,8 +2108,8 @@ function paintFederatedCache(parent, target, workflow) {
       put(row, 'strong', [item.source, item.observer, path?.to.name].filter(Boolean).join(' · '));
       put(row, 'p', [item.status === 'observed' ? item.credentials.length + (item.credentials.length === 1 ? ' cached key observed' : ' cached keys observed') :
         item.status === 'stale' ? 'Cache evidence expired' : 'Cache evidence Unknown', item.supportGroup?.name,
-      item.observedAt && 'Observed ' + new Date(item.observedAt).toLocaleString(),
-      item.receivedAt && 'Received ' + new Date(item.receivedAt).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+      item.observedAt && 'Observed ' + utcTime(item.observedAt),
+      item.receivedAt && 'Received ' + utcTime(item.receivedAt)].filter(Boolean).join(' · '), 'meta');
       if (item.retiredCredential) put(row, 'p', 'Retired key in cache · ' + label(item.retiredCredential.cache) +
         ' · ' + item.retiredCredential.digest.slice(0, 12), 'meta');
       put(row, 'p', ['Path ' + label(item.workflowCheck), item.verifierDecision && 'Verifier ' + label(item.verifierDecision),
@@ -2151,18 +2156,18 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
       const name = receipt.kind === 'probe' ? 'Probe' : receipt.kind === 'application-outcome' ? 'Application outcome' :
         receipt.purpose === 'retirement' ? 'Retirement decision' : 'Verifier decision';
       const line = put(parent, 'p', name + ' expired · ', 'meta');
-      put(line, 'time', new Date(receipt.expiresAt).toLocaleString()).dateTime = receipt.expiresAt;
+      put(line, 'time', utcTime(receipt.expiresAt)).dateTime = receipt.expiresAt;
     }
   };
   const paintReceiptTiming = (parent, source, observedAt, receivedAt) => {
     if (observedAt && receivedAt !== undefined && receivedAt !== observedAt) put(parent, 'p',
-      receivedAt ? source + ' received · ' + new Date(receivedAt).toLocaleString() : source + ' receipt time · Unknown', 'meta');
+      receivedAt ? source + ' received · ' + utcTime(receivedAt) : source + ' receipt time · Unknown', 'meta');
   };
   const paintOverdueCoverage = (parent, source, record) => {
     const deadline = record.coverageExpiresAt;
     if (['missing', 'unverified'].includes(record.status) && deadline && deadline <= workflow.coverage?.at) {
       const line = put(parent, 'p', source + ' coverage overdue · ', 'meta');
-      put(line, 'time', new Date(deadline).toLocaleString()).dateTime = deadline;
+      put(line, 'time', utcTime(deadline)).dateTime = deadline;
     }
   };
   for (const { path, status, observedAt, probeReceivedAt, owner, ownerSource, detail, detailSource, dns, locations, outcome, decisions } of workflow.health.paths) {
@@ -2172,7 +2177,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     const statusNode = put(line, 'span', healthLabels[status], 'trust-status');
     statusNode.dataset.health = status;
     put(item, 'p', owner.name + (ownerSource === 'workflow-fallback' ? ' (workflow support)' : '') +
-      (observedAt ? ' · ' + new Date(observedAt).toLocaleString() : ' · No current check'), 'meta');
+      (observedAt ? ' · ' + utcTime(observedAt) : ' · No current check'), 'meta');
     if (!locations) paintReceiptTiming(item, 'Probe', observedAt, probeReceivedAt);
     if (!locations) paintExpiredReceipts(item, expiredReceipts(path.id));
     if (detail && !['application', 'verifier'].includes(detailSource)) put(item, 'p', detail, 'meta');
@@ -2180,7 +2185,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     const paintOutcome = (parent, outcome) => {
       if (!outcome) return;
       put(parent, 'p', [outcome.provenance === 'synthetic' ? 'Synthetic outcome' : 'Application outcome', label(outcome.status),
-        outcome.assertion, outcome.source, outcome.observedAt && new Date(outcome.observedAt).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+        outcome.assertion, outcome.source, outcome.observedAt && utcTime(outcome.observedAt)].filter(Boolean).join(' · '), 'meta');
       paintReceiptTiming(parent, 'Application outcome', outcome.observedAt, outcome.receivedAt);
       paintOverdueCoverage(parent, 'Application', outcome);
     };
@@ -2204,7 +2209,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
           put(details, 'p', 'Awaiting a signed decision for this operation.', 'meta');
           continue;
         }
-        put(details, 'p', [label(decision.profile), decision.action, label(decision.reason), new Date(record.observedAt).toLocaleString()].join(' · '), 'meta');
+        put(details, 'p', [label(decision.profile), decision.action, label(decision.reason), utcTime(record.observedAt)].join(' · '), 'meta');
         paintReceiptTiming(details, title, record.observedAt, record.receivedAt);
         for (const [label, reference] of [['Credential', decision.credentialSha256], ['Agent', decision.actorSha256],
           ['Customer', decision.principalSha256], ['Artifact', decision.artifactSha256]]) {
@@ -2219,10 +2224,10 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
     if (locations) {
       const list = put(item, 'ul', '', 'trust-paths');
       for (const check of locations) {
-        const freshness = check.observedAt ? 'Last check ' + new Date(check.observedAt).toLocaleString() : 'Awaiting first check';
+        const freshness = check.observedAt ? 'Last check ' + utcTime(check.observedAt) : 'Awaiting first check';
         const expired = expiredReceipts(path.id, check.vantage);
         const expiry = check.expiresAt && !expired.some(receipt => receipt.kind === 'probe') ?
-          'Freshness deadline ' + new Date(check.expiresAt).toLocaleString() : null;
+          'Freshness deadline ' + utcTime(check.expiresAt) : null;
         const location = put(list, 'li', [check.vantage, healthLabels[check.status], freshness, expiry].filter(Boolean).join(' · '), 'meta');
         paintReceiptTiming(location, 'Probe', check.observedAt, check.probeReceivedAt);
         paintExpiredReceipts(location, expired);
@@ -2269,7 +2274,7 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
           result.textContent = data.checks.length ? '' : 'No live checks recorded.';
           const list = put(content, 'ol', '');
           for (const check of data.checks) {
-            put(list, 'li', [new Date(check.observedAt).toLocaleString(), check.vantage, check.trust, check.operation, check.detail]
+            put(list, 'li', [utcTime(check.observedAt), check.vantage, check.trust, check.operation, check.detail]
               .filter(Boolean).join(' · '), 'meta');
           }
         } catch (error) {
@@ -2342,7 +2347,7 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
       if (backlog.pending) {
         const oldest = put(section, 'p', 'Oldest pending notification · ', 'meta');
         if (backlog.oldestPendingAt) {
-          put(oldest, 'time', new Date(backlog.oldestPendingAt).toLocaleString()).dateTime = backlog.oldestPendingAt;
+          put(oldest, 'time', utcTime(backlog.oldestPendingAt)).dateTime = backlog.oldestPendingAt;
         } else put(oldest, 'span', 'Unknown');
       }
       const report = put(section, 'form', '', 'trust-form');
@@ -2426,7 +2431,7 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
       put(past, 'summary', 'Recovery history');
       const history = put(past, 'ul', '');
       for (const wave of rollout.recoveries) put(history, 'li', wave.target + ' · ' + label(wave.status) +
-        ' · ' + new Date(wave.recoveredAt).toLocaleString());
+        ' · ' + utcTime(wave.recoveredAt));
     }
     const next = rollout.waves.find(wave => wave.status !== 'verified');
     if (rollout.emergency) paintEmergencyReview(card, rollout);

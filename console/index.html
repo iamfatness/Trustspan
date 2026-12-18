@@ -21,7 +21,7 @@
     <div class="session">
       <label for="token">Role token</label>
       <input id="token" type="password" spellcheck="false" autocomplete="off">
-      <button id="connect" type="button">Connect</button>
+      <button id="connect" type="button" class="primary">Connect</button>
     </div>
   </header>
   <div class="console-shell">
@@ -69,7 +69,7 @@
               <button id="approval-request" type="button" class="plain">Download request</button>
               <label for="approval-file">Signed approval file</label>
               <input id="approval-file" type="file" accept="application/json,.json">
-              <button id="approve" type="button" disabled>Submit approval</button>
+              <button id="approve" type="button" class="primary" disabled>Submit approval</button>
             </div>
           </section>
           <section class="history" aria-labelledby="history-title">
@@ -151,7 +151,7 @@
         <label class="trust-field">Target <select name="target"><option value="">All targets</option></select></label>
         <label class="trust-field">Support group <input name="owner" type="search" maxlength="120"></label>
         <label class="trust-field">State <select name="state"><option value="open">Open</option><option value="recovered">Recovered</option></select></label>
-        <button type="submit">Apply filters</button>
+        <button type="submit" class="plain">Apply filters</button>
       </form>
       <p id="incident-notice" class="notice" role="status"></p>
       <div class="incident-workbench">
