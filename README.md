@@ -113,7 +113,7 @@ This is a synthetic conformance lab. A verification result represents a lab outc
 
 ## License
 
-Trustspan's original software is licensed under the [Apache License, Version 2.0](LICENSE). Third-party components are covered by their [upstream terms](THIRD_PARTY_NOTICES.md). The project name, logos, and artwork are governed by separate permissions.
+Trustspan is licensed under the [Business Source License 1.1](LICENSE). You may use it in production within your own organization. You may not offer a competing paid product or service that includes or depends on it. Each version converts to the Apache License, Version 2.0, four years after it is published. For commercial licensing, contact the licensor through [GitHub](https://github.com/iamfatness). Third-party components are covered by their [upstream terms](THIRD_PARTY_NOTICES.md). The project name, logos, and artwork are governed by separate permissions.
 
 ## Trust Operations pilot
 
