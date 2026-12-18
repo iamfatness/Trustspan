@@ -54,8 +54,21 @@
         <div class="report-actions"><a href="/evidence/#operator-controls">See supported integrations and controls</a></div>
       </section>
 
+      <section id="crypto-agility" aria-labelledby="crypto-agility-title">
+        <h2 id="crypto-agility-title">Know what breaks before you rotate a key or retire an algorithm</h2>
+        <ol class="trust-capabilities">
+          <li><h3>Look up impact from a single identifier</h3><p>Start from a certificate fingerprint, HTTPS server key, trust-store digest, SSH key, federated issuer, webhook signing key, or artifact signing key. See every workflow that depends on it, the role it plays, the owning team, and any paths where Trustspan has no current evidence.</p></li>
+          <li><h3>Track algorithm migrations</h3><p>Measure which TLS groups, token signing algorithms, webhook and artifact signatures, and SSH algorithms are still in use, from signed verifier receipts. Route advisories to the owners of the affected workflows.</p></li>
+          <li><h3>Compare declared and observed cryptography</h3><p>Import CycloneDX declarations from your teams and compare them with what Trustspan observes. Export a cryptographic bill of materials bound to the build and monitoring session that produced it.</p></li>
+          <li><h3>Test post-quantum readiness</h3><p>The Interop Lab, included in the CLI package, checks hybrid ML-KEM key exchange and ML-DSA signatures against OpenSSL and Bouncy Castle peers with reproducible, signed results.</p></li>
+        </ol>
+        <p class="meta">These capabilities are verified against fixtures and owned staging environments. They have not yet run in a customer environment.</p>
+        <div class="report-actions"><a href="/demo/dashboard/#impact-lookup">Try an impact lookup</a> <a href="https://github.com/iamfatness/Trustspan/blob/main/docs/interop-lab.md">Read the Interop Lab guide</a></div>
+      </section>
+
       <section id="enterprise-controls" aria-labelledby="enterprise-controls-title">
         <h2 id="enterprise-controls-title">Run trust operations across your estate</h2>
+        <p class="meta">Integration status: the provider connectors below are tested against simulated provider APIs and fixtures. Live tenant and appliance qualification has not started.</p>
         <ol class="trust-capabilities">
           <li><h3>Scope access and approvals</h3><p>Use OIDC and role-based access to scope operators to the targets they manage. Assign integration management, topology edits, and change approval to separate roles. Review discovered workflow links and keep manual corrections across refreshes.</p></li>
           <li><h3>Manage certificates, keys, and DNS</h3><p>Track issuer and client evidence for DigiCert CertCentral, Vault PKI, AWS Certificate Manager, Azure Key Vault, Google Cloud CA Service, and enrolled ACME accounts. Review Active Directory Certificate Services, Windows DNS zones, and supported cloud DNS or DNSSEC changes. Approve supported replacement and retirement operations with checks before and after the change.</p></li>
