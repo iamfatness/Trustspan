@@ -10,7 +10,7 @@ Use one release-check command and GitHub Actions workflow to evaluate a staged c
 
 ## Quickstart
 
-Use a Linux runner with Node.js 24, Go as pinned in [go.mod](../staging/https-gate/go.mod), bash, jq, Docker, Java 21, Maven, OpenSSL with ML-DSA support, and curl with TLS 1.3 hybrid group support. Review the [verified release run](https://github.com/iamfatness/Trustspan/releases/tag/v0.4.0) for the tested runner and dependency details.
+Use a Linux runner with Node.js 24, Go as pinned in [go.mod](../staging/https-gate/go.mod), bash, jq, Docker, Java 21, Maven, OpenSSL with ML-DSA support, and curl with TLS 1.3 hybrid group support. Review the [verified release run](https://github.com/iamfatness/Trustspan/tree/v0.4.0) for the tested runner and dependency details.
 
 ```sh
 git clone https://github.com/iamfatness/Trustspan.git

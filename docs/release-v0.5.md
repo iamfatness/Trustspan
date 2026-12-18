@@ -86,4 +86,4 @@ node src/operator-stage.mjs gate --enforce --manifest target.json --trust trust.
 
 Use a passing promotion gate before advancing the proposed change. After applying the approved candidate, use `deployment` for both collect and gate to verify it live. After reapplying the approved baseline, use `rollback` and its revision. The guard exits 0 on pass, 1 on fail, and 2 for missing or rejected evidence. The public output includes identifiers, digests, verifier outcomes, and fixture runtime metadata. The operator runner retains responsibility for the adapter, staging infrastructure, approvals, and private material.
 
-[Tagged release](https://github.com/iamfatness/Trustspan/releases/tag/v0.5.0) · [Public evidence](https://trustspan.iamfatness.us/evidence/#operator-staging)
+[Tagged release](https://github.com/iamfatness/Trustspan/tree/v0.5.0) · [Public evidence](https://trustspan.iamfatness.us/evidence/#operator-staging)

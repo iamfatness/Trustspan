@@ -1,0 +1,749 @@
+{
+  "schemaVersion": 1,
+  "profile": "payment-signing-cutover",
+  "approvedBaseline": {
+    "case": "approved-baseline",
+    "sourceCommit": "ba12c180909cfcd03d31ea7f1683e04e02fa6cb9",
+    "runId": "474181fe-3be7-4880-a55f-f9434b4ddf4b",
+    "policySha256": "fd084cf246baaf763f60a77d3084cb68e3ef6fe24810b441d1ed1ce9f88df36c",
+    "fixtureSha256": "8d7e98d432e1ac5a4d97be99cf72dbce5e7b947f603d6161c0821f4456e904bb",
+    "verdict": "pass",
+    "firstFinding": null,
+    "comparison": null,
+    "rules": [
+      {
+        "rule": "payment.hybrid-transport",
+        "verdict": "pass",
+        "expected": "X25519MLKEM768",
+        "observed": "X25519MLKEM768"
+      },
+      {
+        "rule": "payment.openssl.before.traffic",
+        "verdict": "pass",
+        "expected": 10,
+        "observed": 10
+      },
+      {
+        "rule": "payment.openssl.overlap.traffic",
+        "verdict": "pass",
+        "expected": 10,
+        "observed": 10
+      },
+      {
+        "rule": "payment.openssl.retired.traffic",
+        "verdict": "pass",
+        "expected": 10,
+        "observed": 10
+      },
+      {
+        "rule": "payment.openssl.revoked.traffic",
+        "verdict": "pass",
+        "expected": 10,
+        "observed": 10
+      },
+      {
+        "rule": "payment.openssl.before.replacement-rejected",
+        "verdict": "pass",
+        "expected": true,
+        "observed": true
+      },
+      {
+        "rule": "payment.openssl.overlap.current-accepted",
+        "verdict": "pass",
+        "expected": true,
+        "observed": true
+      },
+      {
+        "rule": "payment.openssl.retired.old-key-rejected",
+        "verdict": "pass",
+        "expected": 1,
+        "observed": 1
+      },
+      {
+        "rule": "payment.openssl.revoked.old-key-rejected",
+        "verdict": "pass",
+        "expected": 1,
+        "observed": 1
+      },
+      {
+        "rule": "payment.openssl.restart.replay-rejected",
+        "verdict": "pass",
+        "expected": {
+          "replay": "duplicate",
+          "next": "accepted"
+        },
+        "observed": {
+          "replay": "duplicate",
+          "next": "accepted"
+        }
+      },
+      {
+        "rule": "payment.bouncy-castle.before.traffic",
+        "verdict": "pass",
+        "expected": 10,
+        "observed": 10
+      },
+      {
+        "rule": "payment.bouncy-castle.overlap.traffic",
+        "verdict": "pass",
+        "expected": 10,
+        "observed": 10
+      },
+      {
+        "rule": "payment.bouncy-castle.retired.traffic",
+        "verdict": "pass",
+        "expected": 10,
+        "observed": 10
+      },
+      {
+        "rule": "payment.bouncy-castle.revoked.traffic",
+        "verdict": "pass",
+        "expected": 10,
+        "observed": 10
+      },
+      {
+        "rule": "payment.bouncy-castle.before.replacement-rejected",
+        "verdict": "pass",
+        "expected": true,
+        "observed": true
+      },
+      {
+        "rule": "payment.bouncy-castle.overlap.current-accepted",
+        "verdict": "pass",
+        "expected": true,
+        "observed": true
+      },
+      {
+        "rule": "payment.bouncy-castle.retired.old-key-rejected",
+        "verdict": "pass",
+        "expected": 1,
+        "observed": 1
+      },
+      {
+        "rule": "payment.bouncy-castle.revoked.old-key-rejected",
+        "verdict": "pass",
+        "expected": 1,
+        "observed": 1
+      },
+      {
+        "rule": "payment.bouncy-castle.restart.replay-rejected",
+        "verdict": "pass",
+        "expected": {
+          "replay": "duplicate",
+          "next": "accepted"
+        },
+        "observed": {
+          "replay": "duplicate",
+          "next": "accepted"
+        }
+      }
+    ]
+  },
+  "cases": [
+    {
+      "case": "baseline",
+      "sourceCommit": "0f66b19db30ce2278da518b58948d2075cbe999d",
+      "runId": "428c8638-8033-4d87-939a-80c800d7fed8",
+      "policySha256": "fd084cf246baaf763f60a77d3084cb68e3ef6fe24810b441d1ed1ce9f88df36c",
+      "fixtureSha256": "8d7e98d432e1ac5a4d97be99cf72dbce5e7b947f603d6161c0821f4456e904bb",
+      "verdict": "pass",
+      "firstFinding": null,
+      "comparison": null,
+      "rules": [
+        {
+          "rule": "payment.hybrid-transport",
+          "verdict": "pass",
+          "expected": "X25519MLKEM768",
+          "observed": "X25519MLKEM768"
+        },
+        {
+          "rule": "payment.openssl.before.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.overlap.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.retired.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.revoked.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.before.replacement-rejected",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.openssl.overlap.current-accepted",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.openssl.retired.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.openssl.revoked.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.openssl.restart.replay-rejected",
+          "verdict": "pass",
+          "expected": {
+            "replay": "duplicate",
+            "next": "accepted"
+          },
+          "observed": {
+            "replay": "duplicate",
+            "next": "accepted"
+          }
+        },
+        {
+          "rule": "payment.bouncy-castle.before.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.overlap.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.retired.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.revoked.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.before.replacement-rejected",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.bouncy-castle.overlap.current-accepted",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.bouncy-castle.retired.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.bouncy-castle.revoked.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.bouncy-castle.restart.replay-rejected",
+          "verdict": "pass",
+          "expected": {
+            "replay": "duplicate",
+            "next": "accepted"
+          },
+          "observed": {
+            "replay": "duplicate",
+            "next": "accepted"
+          }
+        }
+      ]
+    },
+    {
+      "case": "candidate",
+      "sourceCommit": "0f66b19db30ce2278da518b58948d2075cbe999d",
+      "runId": "2a28634f-39b0-4ef1-9673-35912239e6da",
+      "policySha256": "fd084cf246baaf763f60a77d3084cb68e3ef6fe24810b441d1ed1ce9f88df36c",
+      "fixtureSha256": "8d7e98d432e1ac5a4d97be99cf72dbce5e7b947f603d6161c0821f4456e904bb",
+      "verdict": "pass",
+      "firstFinding": null,
+      "comparison": {
+        "status": "compatible",
+        "baselineRunId": "474181fe-3be7-4880-a55f-f9434b4ddf4b",
+        "changes": []
+      },
+      "rules": [
+        {
+          "rule": "payment.hybrid-transport",
+          "verdict": "pass",
+          "expected": "X25519MLKEM768",
+          "observed": "X25519MLKEM768"
+        },
+        {
+          "rule": "payment.openssl.before.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.overlap.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.retired.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.revoked.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.before.replacement-rejected",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.openssl.overlap.current-accepted",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.openssl.retired.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.openssl.revoked.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.openssl.restart.replay-rejected",
+          "verdict": "pass",
+          "expected": {
+            "replay": "duplicate",
+            "next": "accepted"
+          },
+          "observed": {
+            "replay": "duplicate",
+            "next": "accepted"
+          }
+        },
+        {
+          "rule": "payment.bouncy-castle.before.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.overlap.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.retired.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.revoked.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.before.replacement-rejected",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.bouncy-castle.overlap.current-accepted",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.bouncy-castle.retired.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.bouncy-castle.revoked.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.bouncy-castle.restart.replay-rejected",
+          "verdict": "pass",
+          "expected": {
+            "replay": "duplicate",
+            "next": "accepted"
+          },
+          "observed": {
+            "replay": "duplicate",
+            "next": "accepted"
+          }
+        },
+        {
+          "rule": "baseline.comparison",
+          "verdict": "pass",
+          "expected": null,
+          "observed": null
+        }
+      ]
+    },
+    {
+      "case": "failure",
+      "sourceCommit": "0f66b19db30ce2278da518b58948d2075cbe999d",
+      "runId": "8e05f870-219d-431c-b218-ca4e28e6abbb",
+      "policySha256": "fd084cf246baaf763f60a77d3084cb68e3ef6fe24810b441d1ed1ce9f88df36c",
+      "fixtureSha256": "8d7e98d432e1ac5a4d97be99cf72dbce5e7b947f603d6161c0821f4456e904bb",
+      "verdict": "fail",
+      "firstFinding": "payment.openssl.retired.old-key-rejected",
+      "comparison": {
+        "status": "compatible",
+        "baselineRunId": "474181fe-3be7-4880-a55f-f9434b4ddf4b",
+        "changes": [
+          {
+            "rule": "payment.openssl.retired.old-key-rejected",
+            "before": "pass",
+            "after": "fail",
+            "previous": 1,
+            "current": 0
+          },
+          {
+            "rule": "payment.bouncy-castle.retired.old-key-rejected",
+            "before": "pass",
+            "after": "fail",
+            "previous": 1,
+            "current": 0
+          }
+        ]
+      },
+      "rules": [
+        {
+          "rule": "payment.hybrid-transport",
+          "verdict": "pass",
+          "expected": "X25519MLKEM768",
+          "observed": "X25519MLKEM768"
+        },
+        {
+          "rule": "payment.openssl.before.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.overlap.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.retired.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.revoked.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.before.replacement-rejected",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.openssl.overlap.current-accepted",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.openssl.retired.old-key-rejected",
+          "verdict": "fail",
+          "expected": 1,
+          "observed": 0
+        },
+        {
+          "rule": "payment.openssl.revoked.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.openssl.restart.replay-rejected",
+          "verdict": "pass",
+          "expected": {
+            "replay": "duplicate",
+            "next": "accepted"
+          },
+          "observed": {
+            "replay": "duplicate",
+            "next": "accepted"
+          }
+        },
+        {
+          "rule": "payment.bouncy-castle.before.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.overlap.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.retired.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.revoked.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.before.replacement-rejected",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.bouncy-castle.overlap.current-accepted",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.bouncy-castle.retired.old-key-rejected",
+          "verdict": "fail",
+          "expected": 1,
+          "observed": 0
+        },
+        {
+          "rule": "payment.bouncy-castle.revoked.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.bouncy-castle.restart.replay-rejected",
+          "verdict": "pass",
+          "expected": {
+            "replay": "duplicate",
+            "next": "accepted"
+          },
+          "observed": {
+            "replay": "duplicate",
+            "next": "accepted"
+          }
+        },
+        {
+          "rule": "baseline.comparison",
+          "verdict": "pass",
+          "expected": null,
+          "observed": null
+        }
+      ]
+    },
+    {
+      "case": "unknown",
+      "sourceCommit": "0f66b19db30ce2278da518b58948d2075cbe999d",
+      "runId": "67643bd9-9baf-4fec-993d-3c0d33693a04",
+      "policySha256": "fd084cf246baaf763f60a77d3084cb68e3ef6fe24810b441d1ed1ce9f88df36c",
+      "fixtureSha256": "8d7e98d432e1ac5a4d97be99cf72dbce5e7b947f603d6161c0821f4456e904bb",
+      "verdict": "unknown",
+      "firstFinding": "payment.bouncy-castle.restart.replay-rejected",
+      "comparison": {
+        "status": "compatible",
+        "baselineRunId": "474181fe-3be7-4880-a55f-f9434b4ddf4b",
+        "changes": [
+          {
+            "rule": "payment.bouncy-castle.restart.replay-rejected",
+            "before": "pass",
+            "after": "unknown",
+            "previous": {
+              "replay": "duplicate",
+              "next": "accepted"
+            },
+            "current": null
+          }
+        ]
+      },
+      "rules": [
+        {
+          "rule": "payment.hybrid-transport",
+          "verdict": "pass",
+          "expected": "X25519MLKEM768",
+          "observed": "X25519MLKEM768"
+        },
+        {
+          "rule": "payment.openssl.before.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.overlap.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.retired.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.revoked.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.openssl.before.replacement-rejected",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.openssl.overlap.current-accepted",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.openssl.retired.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.openssl.revoked.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.openssl.restart.replay-rejected",
+          "verdict": "pass",
+          "expected": {
+            "replay": "duplicate",
+            "next": "accepted"
+          },
+          "observed": {
+            "replay": "duplicate",
+            "next": "accepted"
+          }
+        },
+        {
+          "rule": "payment.bouncy-castle.before.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.overlap.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.retired.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.revoked.traffic",
+          "verdict": "pass",
+          "expected": 10,
+          "observed": 10
+        },
+        {
+          "rule": "payment.bouncy-castle.before.replacement-rejected",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.bouncy-castle.overlap.current-accepted",
+          "verdict": "pass",
+          "expected": true,
+          "observed": true
+        },
+        {
+          "rule": "payment.bouncy-castle.retired.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.bouncy-castle.revoked.old-key-rejected",
+          "verdict": "pass",
+          "expected": 1,
+          "observed": 1
+        },
+        {
+          "rule": "payment.bouncy-castle.restart.replay-rejected",
+          "verdict": "unknown",
+          "expected": {
+            "replay": "duplicate",
+            "next": "accepted"
+          },
+          "observed": null
+        },
+        {
+          "rule": "baseline.comparison",
+          "verdict": "pass",
+          "expected": null,
+          "observed": null
+        }
+      ]
+    }
+  ]
+}

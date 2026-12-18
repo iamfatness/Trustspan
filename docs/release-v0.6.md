@@ -43,7 +43,7 @@ The [partner kit](partner-kit-v0.6.md) includes the PR gate, API calls, and a re
 
 ## Verify public evidence
 
-Download the signed evidence ZIP and SHA256SUMS from the [tagged release](https://github.com/iamfatness/Trustspan/releases/tag/v0.6.0). Install Node.js 24 and use the tagged source.
+Download the [signed evidence ZIP](https://trustspan.app/evidence/archive/v0.6.0/trustspan-v0.6.0-evidence.zip) and [SHA256SUMS](https://trustspan.app/evidence/archive/v0.6.0/SHA256SUMS) from the evidence archive. Install Node.js 24 and use the tagged source.
 
 ~~~sh
 sha256sum -c SHA256SUMS

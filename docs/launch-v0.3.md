@@ -24,7 +24,7 @@ We are inviting operators to reproduce the v0.3 trust-chain cutover on a staging
 
 | Asset | Description for sharing |
 | --- | --- |
-| [Release summary screenshot](https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-preview.png) | The stale-trust run shows verified client TLS, an untrusted origin chain, a gateway error, and a failed release check. |
+| [Release summary screenshot](https://trustspan.app/evidence/archive/v0.3.0/trustspan-cutover-preview.png) | The stale-trust run shows verified client TLS, an untrusted origin chain, a gateway error, and a failed release check. |
 | [Reference comparison image](media/cutover-comparison.png) | Baseline and recovery pass. Stale upstream trust fails while the client connection remains verified. A hidden upstream observation produces an unknown release verdict. |
 | [Captioned 72-second demo and transcript](https://trustspan.iamfatness.us/evidence/#cutover-demo-title) | Four scenes show the baseline, stale trust, recovery, and hidden-upstream control using the published v0.3.0 reports. |
 

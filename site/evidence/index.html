@@ -239,11 +239,10 @@
         <p>RC 25 adds first-time Vault PKI and DigiCert CertCentral issuance, scheduled renewal approvals, and verified deployment and rollback profiles for NGINX, Apache, BIG-IP, Cloudflare Legacy edge, Azure Application Gateway v2, and Azure API Management. The public walkthroughs use fixtures. Customer appliance and tenant validation remains open.</p>
         <p>A separate CI runner verified the package provenance and installed the packaged image and chart on a clean Kubernetes cluster.</p>
         <div class="report-actions">
-          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.25">Download Trustspan 2.0 RC 25</a>
-          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v1.1.0">Download Trustspan 1.1.0</a>
-          <a href="https://github.com/iamfatness/Trustspan/releases/download/v1.1.0/trustspan-release-evidence.zip">Download signed release histories</a>
+          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.26">Download Trustspan 2.0 RC 26</a>
+          <a href="/evidence/archive/v1.1.0/trustspan-release-evidence.zip">Download signed release histories</a>
           <a href="https://github.com/iamfatness/Trustspan/blob/v1.1.0/docs/candidate-package.md">Verify and install 1.1</a>
-          <a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.25/docs/candidate-package.md#enterprise-operator-candidate">Read the enterprise candidate validation guide</a>
+          <a href="https://github.com/iamfatness/Trustspan/blob/v2.0.0-rc.26/docs/candidate-package.md#enterprise-operator-candidate">Read the enterprise candidate validation guide</a>
         </div>
       </section>
 
@@ -275,9 +274,9 @@
         <div class="report-actions">
           <a href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/release-v0.6.md">Install and verify v0.6</a>
           <a href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/partner-kit-v0.6.md">Use the staging partner kit</a>
-          <a href="https://github.com/iamfatness/Trustspan/releases/download/v0.6.0/trustspan-v0.6.0-evidence.zip">Download signed histories</a>
-          <a href="https://github.com/iamfatness/Trustspan/releases/download/v0.6.0/SHA256SUMS">Download v0.6 SHA-256 checksums</a>
-          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v0.6.0">View the tagged release and clean runs</a>
+          <a href="/evidence/archive/v0.6.0/trustspan-v0.6.0-evidence.zip">Download signed histories</a>
+          <a href="/evidence/archive/v0.6.0/SHA256SUMS">Download v0.6 SHA-256 checksums</a>
+          <a href="https://github.com/iamfatness/Trustspan/tree/v0.6.0">View the tagged release and clean runs</a>
         </div>
       </section>
 
@@ -298,8 +297,8 @@
         <p>The bundles contain coded checks and digests. The verifier checks both signature roles, the target environment, freshness, and the approved revision. The release includes an explicit timestamp for verifying historical evidence.</p>
         <div class="report-actions">
           <a href="https://github.com/iamfatness/Trustspan/blob/v0.5.0/docs/release-v0.5.md">Install and verify v0.5</a>
-          <a href="https://github.com/iamfatness/Trustspan/releases/download/v0.5.0/trustspan-v0.5.0-evidence.zip">Download signed evidence</a>
-          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v0.5.0">View tagged release and CI run</a>
+          <a href="/evidence/archive/v0.5.0/trustspan-v0.5.0-evidence.zip">Download signed evidence</a>
+          <a href="https://github.com/iamfatness/Trustspan/tree/v0.5.0">View tagged release and CI run</a>
         </div>
       </section>
 
@@ -310,17 +309,17 @@
           <table>
             <thead><tr><th scope="col">Profile</th><th scope="col">Passing candidate</th><th scope="col">Seeded failure</th><th scope="col">Reports</th></tr></thead>
             <tbody>
-              <tr><th scope="row">Envoy trust-chain cutover</th><td>The gateway verifies the origin and the workload arrives.</td><td>The client reaches Envoy. Stale gateway trust rejects the origin chain. Recovery restores the workload.</td><td><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.4.0/envoy-trust-chain-cutover.json">Envoy JSON</a></td></tr>
-              <tr><th scope="row">Authenticated upload rotation</th><td>The replacement credential retries and commits one verified object.</td><td>A retired credential commits an object and the gate fails.</td><td><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.4.0/upload-rotation.json">Upload JSON</a></td></tr>
-              <tr><th scope="row">Synthetic payment signing</th><td>Both receivers accept the replacement key, reject the retired key, and reject a replay after restart.</td><td>A retired signing key remains allowed and both receivers accept its payment.</td><td><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.4.0/payment-signing-cutover.json">Payment JSON</a></td></tr>
+              <tr><th scope="row">Envoy trust-chain cutover</th><td>The gateway verifies the origin and the workload arrives.</td><td>The client reaches Envoy. Stale gateway trust rejects the origin chain. Recovery restores the workload.</td><td><a href="/evidence/archive/v0.4.0/envoy-trust-chain-cutover.json">Envoy JSON</a></td></tr>
+              <tr><th scope="row">Authenticated upload rotation</th><td>The replacement credential retries and commits one verified object.</td><td>A retired credential commits an object and the gate fails.</td><td><a href="/evidence/archive/v0.4.0/upload-rotation.json">Upload JSON</a></td></tr>
+              <tr><th scope="row">Synthetic payment signing</th><td>Both receivers accept the replacement key, reject the retired key, and reject a replay after restart.</td><td>A retired signing key remains allowed and both receivers accept its payment.</td><td><a href="/evidence/archive/v0.4.0/payment-signing-cutover.json">Payment JSON</a></td></tr>
             </tbody>
           </table>
         </div>
         <p>These results cover the controlled staging fixtures and synthetic workloads documented in the quickstart.</p>
         <div class="report-actions">
           <a href="https://github.com/iamfatness/Trustspan/blob/v0.4.0/docs/release-v0.4.md">Run the v0.4 quickstart</a>
-          <a href="https://github.com/iamfatness/Trustspan/releases/download/v0.4.0/trustspan-v0.4.0-evidence.zip">Download the evidence bundle</a>
-          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v0.4.0">View the verified release and CI run</a>
+          <a href="/evidence/archive/v0.4.0/trustspan-v0.4.0-evidence.zip">Download the evidence bundle</a>
+          <a href="https://github.com/iamfatness/Trustspan/tree/v0.4.0">View the verified release and CI run</a>
           <a href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-staging.yml">Report a staging run</a>
         </div>
       </section>
@@ -332,10 +331,10 @@
           <table>
             <thead><tr><th scope="col">Reference run</th><th scope="col">Client to proxy</th><th scope="col">Proxy to origin</th><th scope="col">Workload</th><th scope="col">Release check</th></tr></thead>
             <tbody>
-              <tr><th scope="row"><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-baseline.json">Baseline</a></th><td>Verified</td><td>Verified</td><td>Bytes and digest verified</td><td><strong>Pass</strong></td></tr>
-              <tr><th scope="row"><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-stale.json">Stale trust</a></th><td>Verified</td><td>Untrusted chain</td><td>Gateway error</td><td><strong>Fail</strong></td></tr>
-              <tr><th scope="row"><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-recovery.json">Recovery</a></th><td>Verified</td><td>Verified with approved bundle</td><td>Bytes and digest verified</td><td><strong>Pass</strong></td></tr>
-              <tr><th scope="row"><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-hidden.json">Hidden upstream</a></th><td>Verified</td><td>Unknown</td><td>Bytes and digest verified</td><td><strong>Unknown</strong></td></tr>
+              <tr><th scope="row"><a href="/evidence/archive/v0.3.0/trustspan-cutover-baseline.json">Baseline</a></th><td>Verified</td><td>Verified</td><td>Bytes and digest verified</td><td><strong>Pass</strong></td></tr>
+              <tr><th scope="row"><a href="/evidence/archive/v0.3.0/trustspan-cutover-stale.json">Stale trust</a></th><td>Verified</td><td>Untrusted chain</td><td>Gateway error</td><td><strong>Fail</strong></td></tr>
+              <tr><th scope="row"><a href="/evidence/archive/v0.3.0/trustspan-cutover-recovery.json">Recovery</a></th><td>Verified</td><td>Verified with approved bundle</td><td>Bytes and digest verified</td><td><strong>Pass</strong></td></tr>
+              <tr><th scope="row"><a href="/evidence/archive/v0.3.0/trustspan-cutover-hidden.json">Hidden upstream</a></th><td>Verified</td><td>Unknown</td><td>Bytes and digest verified</td><td><strong>Unknown</strong></td></tr>
             </tbody>
           </table>
         </div>
@@ -343,16 +342,16 @@
         <div class="report-actions">
           <a href="https://github.com/iamfatness/Trustspan/blob/v0.3.0/docs/release-v0.3.md">Reproduce the cutover</a>
           <a href="#cutover-demo-title">Watch the demo</a>
-          <a href="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-v0.3.0.zip">Download reports and native evidence</a>
-          <a href="https://github.com/iamfatness/Trustspan/releases/tag/v0.3.0">View release and source revision</a>
+          <a href="/evidence/archive/v0.3.0/trustspan-cutover-v0.3.0.zip">Download reports and native evidence</a>
+          <a href="https://github.com/iamfatness/Trustspan/tree/v0.3.0">View release and source revision</a>
           <a href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-staging.yml">Report a staging run</a>
         </div>
         <div class="cutover-demo">
           <h3 id="cutover-demo-title">Watch the 72-second cutover demo</h3>
           <video controls playsinline preload="none" width="1280" height="720"
             aria-labelledby="cutover-demo-title" aria-describedby="cutover-transcript"
-            poster="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-preview.png">
-            <source src="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-demo.mp4" type="video/mp4">
+            poster="/evidence/archive/v0.3.0/trustspan-cutover-preview.png">
+            <source src="/evidence/archive/v0.3.0/trustspan-cutover-demo.mp4" type="video/mp4">
             <track kind="captions" srclang="en" label="English" src="/evidence/cutover-demo.en.vtt" default>
           </video>
           <div id="cutover-transcript">
@@ -364,7 +363,7 @@
               <li>A separate control withholds the upstream TLS observation. The workload arrives and the release check returns unknown.</li>
             </ol>
           </div>
-          <p><a href="https://github.com/iamfatness/Trustspan/releases/download/v0.3.0/trustspan-cutover-demo.mp4">Download the MP4</a> · <a href="/evidence/cutover-demo.en.vtt">Download captions</a></p>
+          <p><a href="/evidence/archive/v0.3.0/trustspan-cutover-demo.mp4">Download the MP4</a> · <a href="/evidence/cutover-demo.en.vtt">Download captions</a></p>
         </div>
       </section>
       <section aria-labelledby="release-check-title">

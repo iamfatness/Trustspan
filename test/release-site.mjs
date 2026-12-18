@@ -639,12 +639,11 @@ assert.match(platform, /Triage incidents across targets/);
 assert.match(platform, /Prove recovery/);
 assert.match(platform, /href="\/evidence\/#trust-operations"/);
 assert.match(platform, /href="\/evidence\/#operator-controls"/);
-assert.match(platform, /\/releases\/tag\/v1\.1\.0/);
 assert.match(home, /href="\/platform\/#start">Test Trustspan 2\.0/);
 assert.match(platform, /id="start"[^>]*>\s*<h2 id="start-title">Test Trustspan 2\.0/);
 assert.match(platform, /href="\/demo\/">Work the checkout incident/);
 assert.match(platform, /href="\/demo\/dashboard\/#certificate-lifecycle">Try the certificate rollout/);
-assert.match(platform, /href="[^"]*v2\.0\.0-rc\.25\/docs\/coordinator-install\.md"/);
+assert.match(platform, /href="[^"]*v2\.0\.0-rc\.26\/docs\/coordinator-install\.md"/);
 assert.match(platform, /id="test-feedback"[^>]*>\s*<a href="[^"]*issues\/new\?template=trustspan-evaluation\.yml"/);
 for (const demoPage of [checkoutHtml, dashboardHtml]) assert.match(demoPage, /href="\/platform\/#test-feedback"/);
 assert.match(home, /shapes how clients see you/);
@@ -1050,7 +1049,7 @@ assert.match(html, /tabindex="0".*Trust-chain cutover baseline/);
 assert.match(html, /Independent staging reproduction is open/);
 assert.match(html, /\/blob\/v0\.3\.0\/docs\/release-v0\.3\.md/);
 for (const name of ['baseline.json', 'stale.json', 'recovery.json', 'hidden.json', 'demo.mp4', 'v0.3.0.zip']) {
-  assert.ok(html.includes('/releases/download/v0.3.0/trustspan-cutover-' + name), 'Missing preview asset ' + name);
+  assert.ok(html.includes('/evidence/archive/v0.3.0/trustspan-cutover-' + name), 'Missing preview asset ' + name);
 }
 console.log('The cutover evidence is accessible and preserves v0.2 evidence routes.');
 
@@ -1068,14 +1067,21 @@ assert.match(home, /href="\/evidence\/#staging-release"/);
 assert.match(html, /id="staging-release"/);
 assert.match(html, /\/blob\/v0\.4\.0\/docs\/release-v0\.4\.md/);
 for (const name of ['envoy-trust-chain-cutover.json', 'upload-rotation.json', 'payment-signing-cutover.json', 'trustspan-v0.4.0-evidence.zip']) {
-  assert.ok(html.includes('/releases/download/v0.4.0/' + name), 'Missing staging release asset ' + name);
+  assert.ok(html.includes('/evidence/archive/v0.4.0/' + name), 'Missing staging release asset ' + name);
 }
 console.log('The v0.4 evidence, quickstart, and legacy reports are linked.');
 
 assert.match(home, /href="\/evidence\/#operator-staging"/);
 assert.match(html, /id="operator-staging"/);
 assert.match(html, /\/blob\/v0\.5\.0\/docs\/release-v0\.5\.md/);
-assert.match(html, /\/releases\/download\/v0\.5\.0\/trustspan-v0\.5\.0-evidence\.zip/);
+assert.match(html, /\/evidence\/archive\/v0\.5\.0\/trustspan-v0\.5\.0-evidence\.zip/);
+for (const [path, type] of [['/evidence/archive/v0.3.0/trustspan-cutover-demo.mp4', 'video/mp4'],
+  ['/evidence/archive/v0.5.0/trustspan-v0.5.0-evidence.zip', 'application/zip'],
+  ['/evidence/archive/v1.1.0/trustspan-release-evidence.zip', 'application/zip']]) {
+  const archived = get(path);
+  assert.equal(archived.status, 200, 'Missing archived evidence ' + path);
+  assert.equal(archived.headers.get('Content-Type'), type);
+}
 assert.match(html, /verified rollback/);
 console.log('The v0.5 install guide and signed evidence are linked.');
 
@@ -1083,23 +1089,22 @@ assert.match(html, /href="#release-control"/);
 assert.match(html, /id="release-control"/);
 assert.match(html, /\/blob\/v0\.6\.0\/docs\/release-v0\.6\.md/);
 assert.match(html, /\/blob\/v0\.6\.0\/docs\/partner-kit-v0\.6\.md/);
-assert.match(html, /\/download\/v0\.6\.0\/trustspan-v0\.6\.0-evidence\.zip/);
+assert.match(html, /\/archive\/v0\.6\.0\/trustspan-v0\.6\.0-evidence\.zip/);
 assert.match(html, /Argo CD staging targets/);
-assert.ok(html.includes('/releases/download/v0.6.0/SHA256SUMS'));
+assert.ok(html.includes('/evidence/archive/v0.6.0/SHA256SUMS'));
 console.log('The v0.6 release, install guide, partner kit and offline evidence are linked.');
 
 assert.match(home, /href="\/evidence\/#release-candidate"/);
 assert.match(html, /href="#release-candidate"/);
 const release = html.match(/<section id="release-candidate"[^>]*>([\s\S]*?)<\/section>/)?.[1];
 assert.ok(release, 'Missing 1.1 release section');
-assert.match(release, /\/releases\/tag\/v1\.1\.0/);
-assert.match(release, /\/releases\/download\/v1\.1\.0\/trustspan-release-evidence\.zip/);
+assert.match(release, /\/evidence\/archive\/v1\.1\.0\/trustspan-release-evidence\.zip/);
 assert.match(release, /\/blob\/v1\.1\.0\/docs\/candidate-package\.md/);
-const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.25">Download Trustspan 2\.0 RC 25<\/a>/;
+const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.26">Download Trustspan 2\.0 RC 26<\/a>/;
 for (const page of [home, platform, release]) assert.match(page, candidateDownload);
 for (const page of [home, platform]) assert.ok(page.includes('href="/demo/dashboard/#certificate-lifecycle"'));
 assert.ok(platform.includes('href="/demo/dashboard/#scheduled-renewal"'));
-assert.match(release, /v2\.0\.0-rc\.25\/docs\/candidate-package\.md#enterprise-operator-candidate/);
+assert.match(release, /v2\.0\.0-rc\.26\/docs\/candidate-package\.md#enterprise-operator-candidate/);
 assert.match(release, /standby serves signed incident history during a guarded restore/);
 assert.match(release, /five-minute synthetic load run accepted 18,252 signed checks/);
 assert.match(release, /refreshes selected inventory at export time and verifies target access/);
@@ -1135,8 +1140,8 @@ assert.equal(readiness.status, 200);
 assert.match(readiness.headers.get('Content-Type'), /^text\/html/);
 const readinessHTML = await readiness.text();
 assert.match(readinessHTML, /<h1 id="headline">RSA Readiness Kit<\/h1>/);
-assert.match(readinessHTML, /\/releases\/download\/v0\.6\.1\/trustspan-rsa-readiness-v0\.6\.1\.zip/);
-assert.match(readinessHTML, /\/blob\/v0\.6\.1\/docs\/rsa-readiness\.md/);
+assert.match(readinessHTML, /\/releases\/download\/v2\.0\.0-rc\.26\/trustspan-rsa-readiness-v2\.0\.0-rc\.26\.zip/);
+assert.match(readinessHTML, /\/blob\/main\/docs\/rsa-readiness\.md/);
 console.log('The RSA Readiness Kit, download, and quickstart are linked.');
 
 assert.match(home, /rel="canonical" href="https:\/\/trustspan\.app\/"/);

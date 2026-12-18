@@ -5,8 +5,7 @@
 | Version | Security fixes |
 | ------- | -------------- |
 | 2.0 release candidates (latest RC only) | Yes |
-| 1.1.x | Critical fixes only |
-| Earlier releases | No |
+| Anything older | No |
 
 ## Reporting a vulnerability
 

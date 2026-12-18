@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { extname } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { transitionReadinessFixture } from './transition-readiness.mjs';
 import { manualReloadRehearsal } from './manual-reload-rehearsal.mjs';
@@ -102,6 +103,16 @@ const files = {
   '/evidence/v0.2-regression.json': ['evidence/v0.2-regression.json', 'application/json; charset=utf-8'],
   '/bridge.webp': ['bridge.webp', 'image/webp', true],
 };
+
+// Evidence from releases before 2.0 RC 26, kept on the site after those releases were retired.
+const archiveTypes = { '.json': 'application/json; charset=utf-8', '.zip': 'application/zip', '.mp4': 'video/mp4', '.png': 'image/png' };
+for (const tag of readdirSync(new URL('evidence/archive/', import.meta.url))) {
+  for (const name of readdirSync(new URL(`evidence/archive/${tag}/`, import.meta.url))) {
+    const extension = extname(name);
+    const mime = archiveTypes[extension] ?? 'text/plain; charset=utf-8';
+    files[`/evidence/archive/${tag}/${name}`] = [`evidence/archive/${tag}/${name}`, mime, extension in archiveTypes && extension !== '.json'];
+  }
+}
 
 const assets = Object.fromEntries(Object.entries(files).map(([route, [name, mime, binary = false]]) => {
   const source = readFileSync(new URL(name, import.meta.url));
