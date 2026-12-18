@@ -344,7 +344,8 @@ console.log('Public baseline and regression are linked and refer to the same com
 
 const home = await get('/').text();
 assert.match(home, /href="\/demo\/dashboard\/">Try the demo<\/a>/);
-assert.match(home, /class="button primary" href="\/demo\/dashboard\/">Try the demo<\/a>\s*<a class="button secondary" href="\/demo\/dashboard\/#certificate-lifecycle">Certificate lifecycle demo<\/a>/);
+assert.match(home, /class="button primary" href="\/demo\/dashboard\/">Try the demo<\/a>\s*<a class="button secondary" href="\/evidence\/#release-candidate">Verify the release<\/a>/);
+assert.match(home, /class="status-note"><strong>Status<\/strong> 2\.0 release candidate/);
 assert.match(home, /href="\/demo\/dashboard\/#coverage"/);
 assert.match(home, /href="\/demo\/dashboard\/#delegated-agent"/);
 const dashboard = get('/demo/dashboard/');
@@ -697,7 +698,7 @@ assert.match(platform, /Triage incidents across targets/);
 assert.match(platform, /Prove recovery/);
 assert.match(platform, /href="\/evidence\/#trust-operations"/);
 assert.match(platform, /href="\/evidence\/#operator-controls"/);
-assert.match(home, /href="\/platform\/#start">Test Trustspan 2\.0/);
+assert.match(home, /href="\/platform\/#start">Choose a test/);
 assert.match(platform, /id="start"[^>]*>\s*<h2 id="start-title">Test Trustspan 2\.0/);
 assert.match(home, /<h2 id="rotate-title">What breaks if you rotate this key\?<\/h2>/);
 assert.match(home, /href="\/demo\/dashboard\/#impact-lookup"/);
@@ -709,7 +710,7 @@ assert.match(platform, /href="\/demo\/dashboard\/#certificate-lifecycle">Try the
 assert.match(platform, /href="[^"]*v2\.0\.0-rc\.26\/docs\/coordinator-install\.md"/);
 assert.match(platform, /id="test-feedback"[^>]*>\s*<a href="[^"]*issues\/new\?template=trustspan-evaluation\.yml"/);
 for (const demoPage of [checkoutHtml, dashboardHtml]) assert.match(demoPage, /href="\/platform\/#test-feedback"/);
-assert.match(home, /shapes how clients see you/);
+assert.match(home, /closes the incident only when signed checks/);
 assert.match(home, /See what broke, who to call, and how to fix it/);
 assert.match(platform, /keep manual corrections across refreshes/);
 assert.match(home, /Slack, Microsoft Teams, or a webhook/);

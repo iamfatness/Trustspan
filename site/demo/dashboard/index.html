@@ -9,9 +9,9 @@
   <link rel="canonical" href="https://trustspan.app/demo/dashboard/">
   <link rel="icon" href="/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/demo/console.css">
-  <link rel="stylesheet" href="/demo/checkout.css?v=app-shell-2">
-  <link rel="stylesheet" href="/demo/workspace.css?v=enterprise-3">
-  <script type="module" src="/demo/workspace.mjs?v=enterprise"></script>
+  <link rel="stylesheet" href="/demo/checkout.css?v=critique">
+  <link rel="stylesheet" href="/demo/workspace.css?v=critique">
+  <script type="module" src="/demo/workspace.mjs?v=critique"></script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to workspace</a>
@@ -22,8 +22,7 @@
     </div>
     <nav class="app-links" aria-label="Site">
       <a class="demo-site-link" href="/demo/console/">Operator console (replay)</a>
-      <a class="demo-site-link" href="/platform/">Platform</a>
-      <a class="demo-site-link" href="/site-check/">Check your site</a>
+      <a class="demo-site-link" href="/">trustspan.app</a>
     </nav>
   </header>
   <div class="console-shell">
@@ -45,10 +44,32 @@
         <h1 id="workspace-title" tabindex="-1">Trust dashboard</h1>
         <button id="reset-workspace" type="button" class="plain" disabled>Reset workspace</button>
       </div>
-      <p class="notice">Synthetic estate / All actions stay in this browser. <a href="/platform/#test-feedback">Share test feedback</a></p>
+      <p class="notice context-line"><span class="status-pill" data-tone="neutral">Simulated estate</span><span id="evidence-asof">Evidence as of 21:04 UTC</span><span>Actions stay in this browser.</span><a href="/platform/#test-feedback">Share test feedback</a></p>
       <p class="notice" id="workspace-status" role="status" hidden></p>
       <section id="workspace-dashboard" aria-labelledby="workspace-title">
         <div class="workspace-metrics" id="metrics" aria-label="Trust summary"></div>
+        <div class="workspace-home">
+          <section class="incident-detail dash-panel" aria-labelledby="queue-title">
+            <div class="demo-heading"><h2 id="queue-title">Priority work <span class="count" id="queue-count"></span></h2><a href="#incidents">View all work</a></div>
+            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="queue-title">
+              <table class="work-table">
+                <thead><tr><th scope="col">Status</th><th scope="col">Case</th><th scope="col">Owner</th><th scope="col">Evidence from</th></tr></thead>
+                <tbody id="dashboard-queue"></tbody>
+              </table>
+            </div>
+          </section>
+          <div class="dash-side">
+            <section class="incident-detail dash-panel" aria-labelledby="sources-title">
+              <div class="demo-heading"><h2 id="sources-title">Signal sources</h2><span class="status-pill" data-tone="neutral">All simulated</span></div>
+              <ul class="source-list" id="signal-sources"></ul>
+              <p class="notice panel-note">Trust verdicts come from signed client checks, not from provider records. <a href="#integrations">All integrations</a></p>
+            </section>
+            <section class="incident-detail dash-panel" aria-labelledby="estate-title">
+              <div class="demo-heading"><h2 id="estate-title">Monitored assets by type</h2><a href="#inventory">Inventory</a></div>
+              <ul class="workspace-breakdown" id="estate-breakdown"></ul>
+            </section>
+          </div>
+        </div>
         <section class="workspace-feature" aria-labelledby="guided-title">
           <h2 id="guided-title" class="panel-title">Guided walkthroughs</h2>
           <div>
@@ -101,38 +122,22 @@
             </div>
           </div>
         </details>
-        <div class="workspace-home">
-          <section class="incident-detail dash-panel" aria-labelledby="queue-title">
-            <div class="demo-heading"><h2 id="queue-title">Priority work</h2><a href="#incidents">View all work</a></div>
-            <div class="table-scroll" tabindex="0" role="region" aria-labelledby="queue-title">
-              <table class="work-table">
-                <thead><tr><th scope="col">Status</th><th scope="col">Case</th><th scope="col">Owner</th><th scope="col">Signals</th></tr></thead>
-                <tbody id="dashboard-queue"></tbody>
-              </table>
-            </div>
-          </section>
-          <div class="dash-side">
-            <section class="incident-detail dash-panel" aria-labelledby="sources-title">
-              <div class="demo-heading"><h2 id="sources-title">Signal sources</h2><a href="#integrations">Integrations</a></div>
-              <ul class="source-list" id="signal-sources"></ul>
-              <p class="notice panel-note">Provider responses are simulated. Trust verdicts come from signed client checks.</p>
-            </section>
-            <section class="incident-detail dash-panel" aria-labelledby="estate-title">
-              <div class="demo-heading"><h2 id="estate-title">Estate coverage</h2><a href="#inventory">Inventory</a></div>
-              <ul class="workspace-breakdown" id="estate-breakdown"></ul>
-            </section>
-          </div>
-        </div>
       </section>
       <section id="workspace-incidents" aria-labelledby="workspace-title" hidden>
-        <div class="actions workspace-filters" aria-label="Case filters" id="case-filters">
-          <button type="button" class="plain" data-filter="all" aria-pressed="true">All work</button>
-          <button type="button" class="plain" data-filter="open" aria-pressed="false">Needs attention</button>
-          <button type="button" class="plain" data-filter="verified" aria-pressed="false">Verified</button>
+        <div class="queue-toolbar">
+          <div class="segmented workspace-filters" role="group" aria-label="Case state" id="case-filters">
+            <button type="button" class="plain" data-filter="all" aria-pressed="true">All</button>
+            <button type="button" class="plain" data-filter="open" aria-pressed="false">Open</button>
+            <button type="button" class="plain" data-filter="verified" aria-pressed="false">Verified</button>
+          </div>
+          <label class="trust-field queue-search" for="queue-search"><span>Find</span><input id="queue-search" type="search" placeholder="Case, workflow, or owner" autocomplete="off"></label>
+          <div class="trust-field"><label for="queue-type">Type</label><select id="queue-type"><option value="">All types</option><option>Incident</option><option>Change</option><option>Advisory</option></select></div>
+          <div class="trust-field"><label for="queue-owner">Owner</label><select id="queue-owner"><option value="">All owners</option></select></div>
         </div>
+        <p class="notice" id="queue-summary" role="status"></p>
         <div class="incident-detail dash-panel table-scroll" tabindex="0" role="region" aria-label="All work">
           <table class="work-table">
-            <thead><tr><th scope="col">Status</th><th scope="col">Case</th><th scope="col">Owner</th><th scope="col">Signals</th></tr></thead>
+            <thead><tr><th scope="col">Status</th><th scope="col">Case</th><th scope="col">Owner</th><th scope="col">Evidence from</th></tr></thead>
             <tbody id="full-queue"></tbody>
           </table>
         </div>
@@ -487,10 +492,11 @@
           </header>
           <div id="dynatrace-profile" class="dt-profile" hidden>
             <dl class="dt-connection" aria-label="Connection">
-              <div><dt>Status</dt><dd><strong data-tone="pending">Simulated environment</strong></dd></div>
+              <div><dt>Environment</dt><dd><span class="status-pill" data-tone="neutral">Simulated</span> Grail responses replayed in the browser</dd></div>
               <div><dt>Authentication</dt><dd>OAuth client credentials · sso.dynatrace.com</dd></div>
               <div><dt>Write access</dt><dd>None. Trustspan only reads from Grail.</dd></div>
-              <div class="dt-scopes"><dt>Scopes</dt><dd><ul id="dt-scopes"></ul></dd></div>
+              <div class="dt-scopes"><dt>Discovery client scopes</dt><dd><ul id="dt-scopes"></ul></dd></div>
+              <div class="dt-scopes"><dt>Runtime telemetry client scopes (separate OAuth client)</dt><dd><ul id="dt-telemetry-scopes"></ul></dd></div>
             </dl>
 
             <section class="incident-detail dash-panel" aria-labelledby="dt-trace-title">
@@ -508,15 +514,15 @@
 
             <section class="incident-detail dash-panel" aria-labelledby="dt-run-title">
               <div class="demo-heading">
-                <h3 id="dt-run-title">Discovery queries</h3>
-                <button id="dt-run" type="button">Run discovery</button>
+                <h3 id="dt-run-title">How this trace was discovered</h3>
+                <button id="dt-run" type="button" aria-describedby="dt-run-note">Replay discovery</button>
               </div>
-              <p class="notice">The DQL the coordinator sends to the Grail query API. You can replace each query per deployment.</p>
+              <p class="notice" id="dt-run-note">Replays the coordinator’s discovery run against simulated Grail and ServiceNow responses. Durations are illustrative.</p>
+              <ol class="impact-stages dt-stages" id="dt-stages" aria-label="Discovery progress" tabindex="-1"></ol>
+              <p id="dt-summary" role="status"></p>
+              <h4 class="dql-title">DQL sent to the Grail query API <span class="notice">replaceable per deployment</span></h4>
               <div class="segmented" role="tablist" aria-label="DQL queries" id="dt-query-tabs"></div>
               <pre class="dql" id="dt-query" tabindex="0" role="tabpanel"><code></code></pre>
-              <ol class="impact-stages dt-stages" id="dt-stages" aria-label="Discovery progress"></ol>
-              <p id="dt-summary" role="status"></p>
-              <p class="notice panel-note">Replays simulated Grail and ServiceNow responses. Durations are illustrative.</p>
             </section>
 
             <div class="dt-reference">
@@ -572,7 +578,7 @@
               <details id="case-investigation">
                 <summary>See what Trustspan connected</summary>
                 <dl class="incident-facts" id="case-investigation-facts"></dl>
-                <p><a id="case-integrations" href="#integrations">Inspect the mock integration records</a></p>
+                <p><a id="case-integrations" href="#integrations">Inspect the simulated integration records</a></p>
               </details>
             </div>
           </section>

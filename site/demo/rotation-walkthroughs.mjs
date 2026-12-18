@@ -180,6 +180,8 @@ async function runImpact(lookup, note) {
     }
     byId('impact-bindings-section').hidden = !lookup.bindings.length;
     byId('impact-next').textContent = lookup.next;
+    // A hold is a warning, not a success: tone the box by the verdict.
+    byId('impact-next-section').dataset.verdict = lookup.next.startsWith('Hold') ? 'hold' : 'proceed';
     byId('impact-next-section').hidden = false;
     factList(byId('impact-report-facts'), [
       ['Evidence class', 'Signed fixture · synthetic workflows'],

@@ -152,6 +152,11 @@ try {
     element('west-detail').textContent = recovered ? passed :
       dnsVerified ? 'Waiting for a payment check at the verified DNS address.' : 'Waiting for West DNS and a fresh signed payment result.';
     action.hidden = recovered;
+    // Once recovery is verified the re-check adds nothing; the signed report is the next step.
+    check.hidden = recovered;
+    element('case-intro').textContent = recovered ?
+      'Payment authorization works again in both regions. The revoked credential is rejected everywhere, and West resolves the approved address. Download the signed report to share the recovery.' :
+      'A shopper reaches the payment screen, but the order never completes. You’re on the Payments support team. Find which dependency failed, work through the approved changes, and prove checkout works from both regions.';
     if (!recovered) action.textContent = steps[step].action;
     element('demo-report').hidden = !recovered;
     message.textContent = feedback;

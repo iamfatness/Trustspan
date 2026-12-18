@@ -2,13 +2,13 @@ import { assets, scenarios, demoState, resetWorkspace, scenarioStatus, setProgre
 
 import { demoConnectors, integrationRecords, integrationFields } from './integration-data.mjs?v=cloudflare-custom-edge';
 import { verifyPartnerFixture } from './partner-review.mjs';
-import { dynatraceQueries, dynatraceTraces, renderDynatraceSafeguards, renderDynatraceSignals, renderScopes, renderTrace,
-  runDiscoveryReplay } from './dynatrace-connector.mjs?v=enterprise';
+import { dynatraceQueries, dynatraceTraces, renderDynatraceSafeguards, renderDynatraceSignals, renderScopes, renderTrace, traceLabel,
+  runDiscoveryReplay } from './dynatrace-connector.mjs?v=critique';
 import { showCoverageWalkthroughs, showImpactLookup, stopImpactLookup } from './rotation-walkthroughs.mjs?v=impact-lookup';
 
 const byId = id => document.getElementById(id);
 const views = ['dashboard', 'incidents', 'inventory', 'impact-lookup', 'coverage', 'transition', 'integrations', 'scenario'];
-const titles = { dashboard: 'Trust dashboard', incidents: 'Incidents and changes', inventory: 'Estate inventory',
+const titles = { dashboard: 'Trust dashboard', incidents: 'Work queue', inventory: 'Estate inventory',
   'impact-lookup': 'What breaks if I rotate this?', coverage: 'Trust coverage', transition: 'TLS transition', integrations: 'Integrations' };
 const kinds = [...new Set(assets.map(row => row.kind))].sort();
 const [search, kind, environment] = ['asset-search', 'asset-kind', 'asset-environment'].map(byId);
@@ -48,13 +48,16 @@ function factList(container, pairs) {
 
 const toneRank = { blocked: 0, pending: 1, verified: 2 };
 const typeRank = { Incident: 0, Change: 1, Advisory: 2 };
-const toneLabel = { blocked: 'Blocked', pending: 'Open', verified: 'Verified' };
+// One status vocabulary for pills, filters and metrics.
+const toneLabel = { blocked: 'Blocked', pending: 'Action needed', verified: 'Verified' };
+const generic = new Set(['Open incident', 'Response in progress']);
 const workflowSources = new Map();
 for (const record of integrationRecords) {
   const sources = workflowSources.get(record.workflow) ?? [];
   if (!sources.includes(record.source)) sources.push(record.source);
   workflowSources.set(record.workflow, sources);
 }
+const latestEvidence = integrationRecords.map(record => record.observedAt).sort().at(-1);
 
 function prioritized(items, state) {
   return items.map(item => ({ item, ...scenarioStatus(item, state) }))
@@ -63,23 +66,23 @@ function prioritized(items, state) {
 
 function queue(container, items, state, limit = Infinity) {
   container.replaceChildren();
-  if (!items.length) add(add(container, 'tr'), 'td', 'No work in this view.', 'notice').colSpan = 4;
+  if (!items.length) add(add(container, 'tr'), 'td', 'No work matches these filters. Clear the search or choose All.', 'notice').colSpan = 4;
   for (const { item, status, tone } of prioritized(items, state).slice(0, limit)) {
     const row = add(container, 'tr');
     const statusCell = add(row, 'td', undefined, 'work-status');
-    add(statusCell, 'span', toneLabel[tone] ?? 'Open', 'status-pill').dataset.tone = tone;
+    add(statusCell, 'span', toneLabel[tone] ?? 'Action needed', 'status-pill').dataset.tone = tone;
     add(statusCell, 'span', item.type ?? 'Change', 'work-type');
     const cell = add(row, 'td', undefined, 'work-case');
     const link = add(cell, 'a', item.title);
     link.href = item.href;
-    add(cell, 'span', status, 'work-state').dataset.tone = tone;
+    if (!generic.has(status)) add(cell, 'span', status, 'work-state').dataset.tone = tone;
     add(cell, 'span', item.impact, 'work-impact');
     const owner = add(row, 'td', undefined, 'work-owner');
     add(owner, 'strong', item.owner);
     add(owner, 'span', item.workflow);
     const sources = workflowSources.get(item.id) ?? [];
-    add(row, 'td', sources.length ? sources.slice(0, 2).join(', ') + (sources.length > 2 ? ' +' + (sources.length - 2) : '') :
-      'Signed checks', 'work-sources');
+    const evidence = add(row, 'td', undefined, 'work-sources');
+    evidence.textContent = sources.length ? sources.join(', ') : 'Signed client checks';
   }
 }
 
@@ -99,11 +102,14 @@ function dashboard() {
   const metrics = byId('metrics');
   metrics.replaceChildren();
   const incidentsOpen = open.filter(item => item.type === 'Incident').length;
+  const changesOpen = open.length - incidentsOpen;
   const held = open.filter(item => scenarioStatus(item, state).tone === 'blocked' && item.type !== 'Incident').length;
+  // Color follows meaning: zero verified outcomes is not a success state.
   for (const [label, count, detail, href, tone] of [
-    ['Open incidents', incidentsOpen, 'Customer workflows impaired', '#incidents?view=open', incidentsOpen ? 'blocked' : 'verified'],
-    ['Changes in flight', open.length - incidentsOpen, held + ' held for review', '#incidents?view=open', 'pending'],
-    ['Verified outcomes', verified.length, 'Proven by signed client checks', '#incidents?view=verified', 'verified'],
+    ['Open incidents', incidentsOpen, incidentsOpen ? 'Customer workflows impaired' : 'No customer workflow impaired',
+      '#incidents?view=open&type=Incident', incidentsOpen ? 'blocked' : 'verified'],
+    ['Changes in flight', changesOpen, held + ' held for review', '#incidents?view=open&type=Change', changesOpen ? 'pending' : undefined],
+    ['Verified outcomes', verified.length, 'Proven by signed client checks', '#incidents?view=verified', verified.length ? 'verified' : undefined],
     ['Monitored assets', assets.length, 'Production and staging', '#inventory'],
   ]) {
     const card = add(metrics, 'a', undefined, 'workspace-metric');
@@ -113,7 +119,10 @@ function dashboard() {
     if (tone) value.dataset.tone = tone;
     add(card, 'span', detail, 'notice');
   }
-  queue(byId('dashboard-queue'), [...open, scenarios.find(item => item.id === 'cirg')], state, 8);
+  const priority = [...open, scenarios.find(item => item.id === 'cirg')];
+  const shown = Math.min(8, priority.length);
+  byId('queue-count').textContent = shown + ' of ' + priority.length;
+  queue(byId('dashboard-queue'), priority, state, 8);
   const sourceList = byId('signal-sources');
   sourceList.replaceChildren();
   const rank = source => ['Dynatrace', 'ServiceNow CMDB'].includes(source) ? ['Dynatrace', 'ServiceNow CMDB'].indexOf(source) : 2;
@@ -121,12 +130,11 @@ function dashboard() {
     const records = integrationRecords.filter(record => record.source === source);
     const latest = records.map(record => record.observedAt).sort().at(-1);
     const row = add(sourceList, 'li');
-    const name = add(row, 'span', undefined, 'source-name');
-    const link = add(name, 'a', source);
+    const link = add(row, 'a', source);
     link.href = '#integrations?source=' + encodeURIComponent(source);
-    add(name, 'span', records.length + (records.length === 1 ? ' record' : ' records') + ' · last ' + latest.slice(11, 16) + ' UTC', 'notice');
-    add(row, 'span', 'Simulated', 'status-pill').dataset.tone = 'neutral';
+    add(row, 'span', records.length + (records.length === 1 ? ' record' : ' records') + ' · ' + latest.slice(11, 16) + ' UTC', 'notice source-meta');
   }
+  // Counts, not coverage: plain proportional bars labelled with the number.
   const breakdown = byId('estate-breakdown');
   breakdown.replaceChildren();
   const counts = kinds.map(type => [type, assets.filter(asset => asset.kind === type).length]);
@@ -136,23 +144,37 @@ function dashboard() {
     const link = add(row, 'a', type);
     link.href = '#inventory?type=' + encodeURIComponent(type);
     add(row, 'strong', String(count));
-    const bar = add(row, 'meter');
-    bar.max = max;
-    bar.value = count;
-    bar.setAttribute('aria-label', type + ' count');
+    const bar = add(row, 'span', undefined, 'count-bar');
+    bar.setAttribute('aria-hidden', 'true');
+    add(bar, 'span').style.setProperty('--share', String(count / max));
   }
 }
 
+let queueType = '';
 function incidents() {
   const state = demoState();
+  const search = byId('queue-search').value.trim().toLowerCase();
+  const owner = byId('queue-owner').value;
+  byId('queue-type').value = queueType;
   const rows = scenarios.filter(item => {
     const verified = scenarioStatus(item, state).tone === 'verified';
-    return filter === 'all' || (filter === 'verified' ? verified : !verified && item.type !== 'Advisory');
+    if (!(filter === 'all' || (filter === 'verified' ? verified : !verified && item.type !== 'Advisory'))) return false;
+    if (queueType && item.type !== queueType) return false;
+    if (owner && item.owner !== owner) return false;
+    return !search || [item.title, item.workflow, item.owner, item.impact].some(text => text?.toLowerCase().includes(search));
   });
   queue(byId('full-queue'), rows, state);
+  byId('queue-summary').textContent = rows.length + ' of ' + scenarios.length + ' cases';
   for (const button of byId('case-filters').querySelectorAll('button')) {
     button.setAttribute('aria-pressed', String(button.dataset.filter === filter));
   }
+}
+
+function queueHash() {
+  const params = new URLSearchParams();
+  if (filter !== 'all') params.set('view', filter);
+  if (queueType) params.set('type', queueType);
+  return '#incidents' + (params.size ? '?' + params : '');
 }
 
 const assetFinding = (row, state) => {
@@ -561,6 +583,9 @@ function showIntegrations(params) {
   const connector = demoConnectors[selectedConnector];
   byId('connectors-back').href = integrationLink();
   byId('connector-title').textContent = selectedConnector;
+  // On a connector page the connector is the page title; the breadcrumb carries the section.
+  byId('workspace-title').textContent = selectedConnector;
+  byId('connector-title').hidden = true;
   byId('connector-crumb').textContent = selectedConnector;
   byId('connector-purpose').textContent = connector.purpose;
   factList(byId('connector-facts'), [
@@ -628,23 +653,27 @@ byId('dt-query-tabs').addEventListener('click', event => {
   showDynatraceQuery(true);
 });
 byId('dt-query-tabs').addEventListener('keydown', event => {
-  if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   event.preventDefault();
   const index = dynatraceQueries.findIndex(query => query.id === dynatraceQuery);
-  dynatraceQuery = dynatraceQueries[(index + (event.key === 'ArrowRight' ? 1 : -1) + dynatraceQueries.length) % dynatraceQueries.length].id;
+  const last = dynatraceQueries.length - 1;
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? last :
+    (index + (event.key === 'ArrowRight' ? 1 : -1) + dynatraceQueries.length) % dynatraceQueries.length;
+  dynatraceQuery = dynatraceQueries[next].id;
   showDynatraceQuery(true);
 });
 
 function showDynatrace(records) {
-  renderScopes(byId('dt-scopes'));
+  renderScopes(byId('dt-scopes'), byId('dt-telemetry-scopes'));
   renderDynatraceSignals(byId('dt-signals'));
   renderDynatraceSafeguards(byId('dt-guards'));
   const nav = byId('dt-records');
   nav.replaceChildren();
   for (const record of records) {
-    const link = add(nav, 'a', record.title);
+    const link = add(nav, 'a', traceLabel(record.id));
     link.href = integrationLink('Dynatrace', record);
-    if (record === selectedIntegration) link.setAttribute('aria-current', 'true');
+    link.title = record.title;
+    if (record === selectedIntegration) link.setAttribute('aria-current', 'page');
   }
   const record = selectedIntegration;
   const workflow = record && integrationWorkflows.get(record.workflow);
@@ -661,15 +690,16 @@ function showDynatrace(records) {
 byId('dt-run').addEventListener('click', async () => {
   if (dynatraceRun) return;
   const button = byId('dt-run');
-  button.disabled = true;
-  button.textContent = 'Running…';
+  button.setAttribute('aria-disabled', 'true');
+  button.textContent = 'Replaying…';
   dynatraceRun = runDiscoveryReplay(byId('dt-stages'), byId('dt-summary'), selectedIntegration?.id);
+  byId('dt-stages').scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   try {
     await dynatraceRun;
   } finally {
     dynatraceRun = undefined;
-    button.disabled = false;
-    button.textContent = 'Run again';
+    button.removeAttribute('aria-disabled');
+    button.textContent = 'Replay again';
   }
 });
 byId('dt-download').addEventListener('click', () => {
@@ -903,6 +933,7 @@ function route() {
   if (view === 'incidents') {
     const requested = params.get('view');
     filter = ['open', 'verified'].includes(requested) ? requested : 'all';
+    queueType = ['Incident', 'Change', 'Advisory'].includes(params.get('type')) ? params.get('type') : '';
     incidents();
   }
   if (view === 'dashboard') dashboard();
@@ -920,7 +951,7 @@ function route() {
   } else if (view === 'integrations' && params.has('record') && selectedIntegration) {
     byId(selectedConnector === 'Dynatrace' ? 'dt-trace-title' : 'integration-title').focus();
   } else if (!firstView && view === 'integrations' && document.activeElement !== integrationWorkflow) {
-    (selectedConnector ? byId('connector-title') : title).focus();
+    title.focus();
   } else if (!firstView && (activeView !== view || view !== 'integrations')) {
     title.focus();
   }
@@ -950,9 +981,19 @@ byId('case-filters').addEventListener('click', event => {
   const selected = event.target.closest('button[data-filter]');
   if (selected) {
     filter = selected.dataset.filter;
+    history.replaceState(null, '', queueHash());
     incidents();
   }
 });
+for (const owner of [...new Set(scenarios.map(item => item.owner))].sort()) byId('queue-owner').add(new Option(owner, owner));
+byId('queue-type').addEventListener('change', event => {
+  queueType = event.target.value;
+  history.replaceState(null, '', queueHash());
+  incidents();
+});
+byId('queue-owner').addEventListener('change', incidents);
+byId('queue-search').addEventListener('input', incidents);
+byId('evidence-asof').textContent = 'Evidence as of ' + latestEvidence.slice(11, 16) + ' UTC';
 byId('case-action').addEventListener('click', () => {
   const step = caseProgress() + 1;
   if (step > currentCase.steps.length) return;

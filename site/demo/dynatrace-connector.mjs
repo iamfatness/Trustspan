@@ -3,6 +3,8 @@
 // Tenant responses are simulated: span rows use the field projection of the coordinator's default trace query.
 
 const scopes = ['storage:smartscape:read', 'storage:spans:read', 'storage:buckets:read'];
+// The runtime telemetry collector uses its own OAuth client (src/trust-telemetry-collector.mjs).
+const telemetryScopes = ['storage:logs:read', 'storage:buckets:read'];
 
 export const dynatraceSignals = [
   { signal: 'Service call topology', source: 'smartscapeEdges', use: 'Builds the service dependency path behind each customer workflow.', scope: 'storage:smartscape:read' },
@@ -12,12 +14,12 @@ export const dynatraceSignals = [
 ];
 
 export const dynatraceSafeguards = [
-  ['Grail marks the result as sampled', 'Refuses the result and records grail-sampled. Trace coverage stays unknown.'],
-  ['Grail returns a partial result', 'Refuses the result and records grail-partial.'],
-  ['The token is rejected (401 or 403)', 'Records grail-access-denied. No dependency is inferred.'],
-  ['No spans match the entry service', 'Records trace coverage as unknown (empty), never as a workflow with no dependencies.'],
-  ['The entry Smartscape ID is not visible', 'Preflight stops: the service ID or OAuth client scope must be corrected.'],
-  ['A service matches no CMDB item, or several', 'Keeps the service on the path and flags it as unmatched-ci or ambiguous-ci until resolved.'],
+  ['Grail marks the result as sampled', 'Refuses the result. Trace coverage stays unknown.', 'grail-sampled'],
+  ['Grail returns a partial result', 'Refuses the result. Trace coverage stays unknown.', 'grail-partial'],
+  ['The token is rejected (401 or 403)', 'Reports access denied. No dependency is inferred.', 'grail-access-denied'],
+  ['No spans match the entry service', 'Trace coverage is unknown, never "no dependencies".', 'empty'],
+  ['The entry Smartscape ID is not visible', 'Preflight stops until the service ID or client scope is corrected.', null],
+  ['A service matches no CMDB item, or several', 'The service stays on the path, flagged until an owner is resolved.', 'unmatched-ci · ambiguous-ci'],
 ];
 
 const entry = 'SERVICE-3F2A9C1D7B04E615';
@@ -76,17 +78,25 @@ export function renderDynatraceSignals(table) {
 
 export function renderDynatraceSafeguards(list) {
   list.replaceChildren();
-  for (const [when, then] of dynatraceSafeguards) {
+  for (const [when, then, code] of dynatraceSafeguards) {
     const row = node(list, 'li');
     node(row, 'strong', when);
-    node(row, 'span', then);
+    const text = node(row, 'span', then + (code ? ' ' : ''));
+    if (code) node(text, 'code', code);
   }
 }
 
-export function renderScopes(list) {
+export function renderScopes(list, telemetryList) {
   list.replaceChildren();
   for (const scope of scopes) node(node(list, 'li'), 'code', scope);
+  telemetryList.replaceChildren();
+  for (const scope of telemetryScopes) node(node(telemetryList, 'li'), 'code', scope);
 }
+
+export const traceLabel = recordId => {
+  const trace = dynatraceTraces[recordId];
+  return trace ? trace.workflow + ' · ' + trace.trace.slice(0, 8) + '…' : recordId;
+};
 
 export function renderTrace(container, recordId, recovered) {
   container.replaceChildren();
@@ -117,7 +127,10 @@ export function renderTrace(container, recordId, recovered) {
     node(row, 'td', '+' + span.offset + ' ms', 'trace-offset');
     const owner = node(row, 'td');
     if (span.owner) owner.textContent = span.owner;
-    else node(owner, 'span', 'No CMDB match · unmatched-ci', 'trace-flag');
+    else {
+      const flag = node(owner, 'span', 'No CMDB match ', 'trace-flag');
+      node(flag, 'code', 'unmatched-ci');
+    }
     const trust = node(row, 'td', undefined, 'trace-verdict');
     if (span.trust === 'checked') {
       const badge = node(trust, 'strong', verdict.label);
@@ -141,7 +154,7 @@ export async function runDiscoveryReplay(list, summary, recordId) {
   const matched = trace.spans.filter(span => span.owner).length;
   const unenrolled = trace.spans.filter(span => span.trust === 'unenrolled').length;
   const stages = [
-    ['Authenticate', 'OAuth client credentials from sso.dynatrace.com · ' + scopes.length + ' read scopes', 420],
+    ['Authenticate', 'OAuth client credentials from sso.dynatrace.com · ' + scopes.length + ' discovery read scopes', 420],
     ['Topology', 'smartscapeEdges · ' + (services - 1) + ' call edges from the entry service', 520],
     ['Traces', 'fetch spans · ' + services + ' spans in 1 trace · complete, not sampled', 760],
     ['Ownership', 'ServiceNow CMDB · ' + matched + ' of ' + services + ' services matched to a configuration item', 480],
@@ -167,6 +180,6 @@ export async function runDiscoveryReplay(list, summary, recordId) {
     item.text.textContent = item.detail;
     item.time.textContent = duration + ' ms';
   }
-  summary.textContent = 'Discovery replay complete. ' + trace.workflow + ' has ' + services + ' services on its path; ' +
+  summary.textContent = 'Replay complete. ' + trace.workflow + ' has ' + services + ' services on its path; ' +
     unenrolled + (unenrolled === 1 ? ' call needs' : ' calls need') + ' a trust check before Trustspan can vouch for the whole workflow.';
 }
