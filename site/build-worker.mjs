@@ -7,6 +7,7 @@ import { cyclonedxImportRehearsal } from './cyclonedx-import-rehearsal.mjs';
 import { vaultRenewalRehearsal } from './vault-renewal-rehearsal.mjs';
 import { plannedRolloutRehearsal } from './planned-rollout-rehearsal.mjs';
 import { portfolioRehearsal } from './portfolio-rehearsal.mjs';
+import { algorithmMigrationReplay, impactLookupReplay } from './demo/impact-lookup-replay.mjs';
 
 const files = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -19,6 +20,7 @@ const files = {
   '/demo/workspace.mjs': ['demo/workspace.mjs', 'text/javascript; charset=utf-8'],
   '/demo/integration-data.mjs': ['demo/integration-data.mjs', 'text/javascript; charset=utf-8'],
   '/demo/workspace-data.mjs': ['demo/workspace-data.mjs', 'text/javascript; charset=utf-8'],
+  '/demo/rotation-walkthroughs.mjs': ['demo/rotation-walkthroughs.mjs', 'text/javascript; charset=utf-8'],
   '/demo/partner-review.mjs': ['demo/partner-review.mjs', 'text/javascript; charset=utf-8'],
   '/demo/cirg/': ['demo/cirg/index.html', 'text/html; charset=utf-8'],
   '/demo/cirg.mjs': ['demo/cirg.mjs', 'text/javascript; charset=utf-8'],
@@ -28,6 +30,8 @@ const files = {
   '/console-brand/dm-sans-latin.woff2': ['../console/brand/dm-sans-latin.woff2', 'font/woff2', true],
   '/demo/checkout.css': ['demo/checkout.css', 'text/css; charset=utf-8'],
   '/demo/checkout.mjs': ['demo/checkout.mjs', 'text/javascript; charset=utf-8'],
+  '/demo/impact-lookup-evidence.json': ['demo/impact-lookup-evidence.json', 'application/json; charset=utf-8'],
+  '/demo/algorithm-migration-evidence.json': ['demo/algorithm-migration-evidence.json', 'application/json; charset=utf-8'],
   '/demo/checkout-evidence.json': ['demo/checkout-evidence.json', 'application/json; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/fonts/space-grotesk-latin.woff2': ['fonts/space-grotesk-latin.woff2', 'font/woff2', true],
@@ -128,6 +132,8 @@ for (const [route, evidenceRoute, replay] of [
   ['/demo/vault-renewal.json', '/evidence/staging-vault-renewal.json', vaultRenewalRehearsal],
   ['/demo/planned-rollout.json', '/evidence/planned-rollout-review.json', plannedRolloutRehearsal],
   ['/demo/workflow-portfolio.json', '/evidence/workflow-portfolio-review.json', portfolioRehearsal],
+  ['/demo/impact-lookup.json', '/demo/impact-lookup-evidence.json', impactLookupReplay],
+  ['/demo/algorithm-migration.json', '/demo/algorithm-migration-evidence.json', algorithmMigrationReplay],
 ]) {
   const evidence = readFileSync(new URL(files[evidenceRoute][0], import.meta.url), 'utf8');
   const summary = replay(JSON.parse(evidence));
