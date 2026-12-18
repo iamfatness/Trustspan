@@ -41,7 +41,7 @@
             <a class="button secondary" href="/demo/dashboard/#certificate-lifecycle">Certificate lifecycle demo</a>
             <a class="button secondary" href="/site-check/">Check your site</a>
           </div>
-          <p class="hero-note report-actions"><a href="/platform/#start">Test Trustspan 2.0</a><a href="https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.26">Download Trustspan 2.0 RC 26</a><a href="/evidence/#release-candidate">Verify the release and find 1.1.0</a></p>
+          <p class="hero-note report-actions"><a href="/platform/#start">Test Trustspan 2.0</a><a href="https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.26">Download Trustspan 2.0 RC 26</a><a href="/evidence/#release-candidate">Verify the release</a></p>
         </div>
         <section class="decision incident-example" id="incident" aria-labelledby="decision-title">
           <header class="decision-header">
@@ -54,7 +54,7 @@
             </details>
             <details name="cutover-decisions">
               <summary><span>Know who to call</span></summary>
-              <p>Use Dynatrace service connections and ServiceNow CMDB ownership to tie the failing path to a team. Send the context through Slack, Microsoft Teams, or a webhook.</p>
+              <p>Use Dynatrace service connections and ServiceNow CMDB ownership to tie the failing path to a team. Send the context through Slack, Microsoft Teams, or a webhook. These connectors are tested against simulated provider APIs; live tenant validation is still open.</p>
             </details>
             <details name="cutover-decisions">
               <summary><span>Decide what to fix</span></summary>
@@ -99,10 +99,24 @@
       </div>
     </section>
 
+    <section class="section rsa-callout" id="rotate" aria-labelledby="rotate-title">
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow">Crypto agility</p>
+          <h2 id="rotate-title">What breaks if you rotate this key?</h2>
+        </div>
+        <div class="body-copy">
+          <p>Paste a certificate fingerprint, server key, SSH key, token issuer, or signing key. Trustspan shows every workflow that depends on it, who owns each one, and where it has no current evidence, before you change anything.</p>
+          <p>Track algorithm migrations across TLS, tokens, webhooks, artifacts, and SSH, and compare the cryptography your teams declare in CycloneDX with what Trustspan observes.</p>
+          <p class="report-actions"><a href="/demo/dashboard/#impact-lookup">Try an impact lookup</a><a href="/platform/#crypto-agility">See crypto agility features</a></p>
+        </div>
+      </div>
+    </section>
+
     <section class="section rsa-callout" aria-labelledby="rsa-title">
       <div class="wrap split">
         <div>
-          <p class="eyebrow">RSA Readiness Kit · v0.6.1</p>
+          <p class="eyebrow">RSA Readiness Kit</p>
           <h2 id="rsa-title">Find where your services still depend on RSA.</h2>
         </div>
         <div class="body-copy">
@@ -116,7 +130,7 @@
       <div class="wrap">
         <header class="section-heading">
           <h2 id="lab-title">Trustspan Interop Lab</h2>
-          <p class="section-intro">The lab exercises three profiles with test credentials and synthetic payment data. Each profile checks a distinct failure that a transport handshake alone could miss.</p>
+          <p class="section-intro">The lab ships in the CLI package and tests post-quantum readiness: hybrid ML-KEM key exchange and ML-DSA signatures against OpenSSL and Bouncy Castle peers. It exercises three profiles with test credentials and synthetic payment data. Each profile checks a distinct failure that a transport handshake alone could miss.</p>
         </header>
         <div class="profile-rows" id="profiles">
           <details name="trustspan-profiles" open>
@@ -154,7 +168,7 @@
             <a class="button primary" href="/platform/#start">Choose a test</a>
             <a class="button secondary" href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-evaluation.yml">Share test feedback</a>
           </div>
-          <p class="report-actions"><a href="https://github.com/iamfatness/Trustspan/blob/v0.6.0/docs/partner-kit-v0.6.md">Open the staging partner kit</a><a href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-staging.yml">Report a staging rehearsal</a></p>
+          <p class="report-actions"><a href="https://github.com/iamfatness/Trustspan/blob/main/docs/coordinator-install.md">Install the coordinator in staging</a><a href="https://github.com/iamfatness/Trustspan/issues/new?template=trustspan-staging.yml">Report a staging rehearsal</a></p>
         </div>
       </div>
     </section>
