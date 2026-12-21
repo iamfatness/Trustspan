@@ -36,6 +36,10 @@ function section(parent, title) {
   return block;
 }
 
+// One time format across the console and the demo: UTC, 24-hour.
+export const validDate = value => { const date = new Date(value); return Number.isNaN(date.getTime()) ? null : date; };
+export const utcTime = value => validDate(value)?.toISOString().slice(0, 16).replace('T', ' ').concat(' UTC') ?? 'Unknown time';
+
 export function discoveryStatusSummary(discovery) {
   const { coverage, refreshing, error, snapshotAt, failure } = discovery;
   const descriptions = {
@@ -68,8 +72,8 @@ export function discoveryStatusSummary(discovery) {
     .filter(({ stage, reason }) => Object.hasOwn(stages, stage) && Object.hasOwn(reasons, reason))
     .map(({ stage, reason }) => stages[stage] + ' ' + reasons[reason]) : [];
   return [refreshing ? 'Refreshing Dynatrace and ServiceNow…' : null, descriptions[coverage?.status], error, ...issues,
-    snapshotAt && 'Last successful discovery ' + new Date(snapshotAt).toLocaleString(),
-    failure && 'Last failed attempt ' + new Date(failure.at).toLocaleString()].filter(Boolean).join(' · ');
+    snapshotAt && 'Last successful discovery ' + utcTime(snapshotAt),
+    failure && 'Last failed attempt ' + utcTime(failure.at)].filter(Boolean).join(' · ');
 }
 
 function perform(form, title, handler, { pending = 'Saving…', success = 'Saved.' } = {}) {
@@ -265,7 +269,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           node(details, 'code', peer.certificateSha256, 'trust-fingerprint');
           node(details, 'p', 'Verified issuer SHA-256', 'meta');
           node(details, 'code', peer.verifiedIssuerSha256, 'trust-fingerprint');
-          node(details, 'p', 'Observed ' + new Date(peer.observedAt).toLocaleString(), 'meta');
+          node(details, 'p', 'Observed ' + utcTime(peer.observedAt), 'meta');
         }
         if (source.truncated) node(details, 'p', 'Showing the 20 most recently observed certificate and issuer pairs.', 'meta');
       }
@@ -476,7 +480,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               (match.chain.fromEntry ? '' : ' · Connection to workflow entry is unverified'), 'meta');
             for (const proof of match.runtimeAssociations ?? []) {
               const role = proof.role === 'client' ? 'Client certificate' : 'Verified issuer';
-              node(path, 'p', [role, proof.rule.source, words(proof.status), new Date(proof.observedAt).toLocaleString()].join(' · '), 'meta');
+              node(path, 'p', [role, proof.rule.source, words(proof.status), utcTime(proof.observedAt)].join(' · '), 'meta');
             }
             for (const link of match.consumerAssociations ?? []) {
               const stageStatus = status => status === 'different-digest' ? 'differs from issued or distributed digest' : words(status);
@@ -490,7 +494,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
               for (const stage of link.matching) {
                 const detail = ['stale', 'expired'].includes(stage.status) ? words(stage.status) : null;
                 const subject = link.bundles?.length ? 'Containing bundle ' : 'Selected digest ';
-                node(path, 'p', [subject + words(stage.stage), detail, new Date(stage.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+                node(path, 'p', [subject + words(stage.stage), detail, utcTime(stage.at)].filter(Boolean).join(' · '), 'meta');
               }
             }
           }
@@ -560,7 +564,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
             const stages = { consumer: 'Loaded', 'consumer-exercised': 'Exercised', 'consumer-digest-declaration': 'Declared',
               'consumer-declaration': 'Declared' };
             for (const provenance of edge.sources) node(evidence, 'li', [provenance.name, stages[provenance.kind], words(provenance.status),
-              provenance.at && new Date(provenance.at).toLocaleString()].filter(Boolean).join(' · '), 'meta');
+              provenance.at && utcTime(provenance.at)].filter(Boolean).join(' · '), 'meta');
           }
         }
         if (item.alternatives.length) {
@@ -668,7 +672,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           for (const check of group.checks) {
             const row = node(list, 'li', '', 'trust-path');
             node(row, 'strong', check.service + ' · ' + (check.vantage ?? 'Default observer') + ' · ' + statuses[check.status]);
-            node(row, 'p', [check.verifier, check.owner?.name, check.at && new Date(check.at).toLocaleString()]
+            node(row, 'p', [check.verifier, check.owner?.name, check.at && utcTime(check.at)]
               .filter(Boolean).join(' · '), 'meta');
           }
         }
@@ -873,7 +877,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       for (const source of graph.sources) {
         const record = node(sources, 'details', '', 'trust-draft');
         node(record, 'summary', source.id + ' · ' + words(source.status));
-        if (source.observedAt) node(record, 'p', 'Last snapshot ' + new Date(source.observedAt).toLocaleString(), 'meta');
+        if (source.observedAt) node(record, 'p', 'Last snapshot ' + utcTime(source.observedAt), 'meta');
         if (selected.topology) {
           node(record, 'p', 'Collector enrollment', 'meta');
           node(record, 'code', source.enrollment, 'trust-fingerprint');
@@ -1307,7 +1311,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const unexpected = row.finding.status === 'unexpected-issuance';
         node(details, 'summary', (unexpected ? 'Unexpected issuance' : 'Expected issuance') + ' · ' + row.matchedName +
           (row.finding.observed ? ' · Observed on a workflow' : ''));
-        node(details, 'p', 'Discovered ' + new Date(row.seenAt).toLocaleString(), 'meta');
+        node(details, 'p', 'Discovered ' + utcTime(row.seenAt), 'meta');
         node(details, 'p', 'Issuance digest · ' + row.issuance, 'meta trust-fingerprint');
         node(details, 'p', 'Public key digest · ' + row.key, 'meta trust-fingerprint');
         if (target.integrations && unexpected && source.ct.expectedIssuances.length < 100) {
@@ -1516,7 +1520,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
 
     function paintRenewalChecks(output, review) {
       output.replaceChildren();
-      node(output, 'p', 'Captured ' + new Date(review.at).toLocaleString(), 'meta');
+      node(output, 'p', 'Captured ' + utcTime(review.at), 'meta');
       if (review.maximumReplacementLifetimeHours !== undefined) {
         const issued = (review.replacementValiditySeconds / 3600).toLocaleString();
         node(output, 'p', 'Issued validity · ' + issued + ' hours · approved limit ' + review.maximumReplacementLifetimeHours +
@@ -1540,7 +1544,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         node(row, 'p', 'Approved support group · ' + (check.supportGroup ?? 'Unknown'), 'meta');
         node(row, 'p', check.blocker ? labels[check.blocker] ?? words(check.blocker) : 'Client check verified');
         node(row, 'p', 'Current replacement observation · ' + (check.replacementObserved ? 'Verified' : 'Unknown'), 'meta');
-        node(row, 'p', 'Probe received · ' + (check.probeReceivedAt ? new Date(check.probeReceivedAt).toLocaleString() : 'Unknown'), 'meta');
+        node(row, 'p', 'Probe received · ' + (check.probeReceivedAt ? utcTime(check.probeReceivedAt) : 'Unknown'), 'meta');
         if (check.applicationOutcome) node(row, 'p', 'Application outcome · ' + words(check.applicationOutcome));
         if (check.operationSha256) node(node(row, 'p', 'Operation ', 'meta'), 'code', check.operationSha256, 'trust-fingerprint');
       }
@@ -1556,8 +1560,8 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         const job = jobs.find(item => item.lineage === policy.lineage && item.current);
         node(row, 'summary', [policy.lineage, job?.escalation ? words(job.escalation) : null,
           job ? words(job.status) : 'Scheduled'].filter(Boolean).join(' · '));
-        node(row, 'p', 'Owner ' + policy.owner + ' · Due ' + new Date(policy.dueAt).toLocaleString(), 'meta');
-        node(row, 'p', 'Expires ' + new Date(policy.expiresAt).toLocaleString(), 'meta');
+        node(row, 'p', 'Owner ' + policy.owner + ' · Due ' + utcTime(policy.dueAt), 'meta');
+        node(row, 'p', 'Expires ' + utcTime(policy.expiresAt), 'meta');
         if (policy.maximumReplacementLifetimeHours !== undefined) {
           node(row, 'p', 'Maximum replacement lifetime · ' + policy.maximumReplacementLifetimeHours + ' hours', 'meta');
         }
@@ -1594,7 +1598,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         }
         for (const completed of jobs.filter(item => item.lineage === policy.lineage && item.completedAt)) {
           const form = node(row, 'form', '', 'trust-form');
-          const label = 'Completed ' + new Date(completed.completedAt).toLocaleString();
+          const label = 'Completed ' + utcTime(completed.completedAt);
           node(form, 'p', label + ' · Job ' + completed.id.slice(0, 12), 'meta');
           const download = perform(form, 'Download signed completion', async () => {
             const evidence = await api('issuer-renewal?operation=evidence&id=' + completed.id);
@@ -1966,7 +1970,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           }
         }
         if (record.status === 'provider-applied') {
-          node(item, 'p', 'Confirmed by issuer ' + new Date(record.providerResult.at).toLocaleString(), 'meta');
+          node(item, 'p', 'Confirmed by issuer ' + utcTime(record.providerResult.at), 'meta');
           const details = node(item, 'details', '', 'trust-draft');
           node(details, 'summary', 'Client evidence');
           const status = node(details, 'p', '', 'meta');
@@ -2226,7 +2230,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     for (const source of view.issuers) {
       const block = section(parent, source.label);
       node(block, 'p', [labels[source.kind], source.refreshing ? 'Refreshing inventory' : source.coverage,
-        source.checkedAt ? new Date(source.checkedAt).toLocaleString() : 'Waiting for first sync'].join(' · '), 'meta');
+        source.checkedAt ? utcTime(source.checkedAt) : 'Waiting for first sync'].join(' · '), 'meta');
       if (source.error) node(block, 'p', source.error, 'meta');
       if (source.gcp) {
         node(block, 'p', [source.gcp.project, source.gcp.location, source.gcp.pool].join(' · '), 'meta');
@@ -2321,7 +2325,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (certificate.azureVersion) node(item, 'p', 'Key Vault · ' + certificate.externalId + ' · ' + certificate.azureVersion, 'meta');
         if (source.gcp && certificate.issuerResource) {
           node(item, 'p', 'Issuing CA · ' + certificate.issuerResource.split('/').at(-1), 'meta');
-          if (certificate.revokedAt) node(item, 'p', 'Provider reported revocation ' + new Date(certificate.revokedAt).toLocaleString(), 'meta');
+          if (certificate.revokedAt) node(item, 'p', 'Provider reported revocation ' + utcTime(certificate.revokedAt), 'meta');
         }
         if (certificate.template) node(item, 'p', 'Template · ' + certificate.template, 'meta');
         node(item, 'code', certificate.fingerprint, 'trust-fingerprint');
@@ -2412,7 +2416,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       for (const source of map.windowsStores) {
         const entry = node(windows, 'details', '', 'trust-draft');
         node(entry, 'summary', source.host + ' · ' + (labels.get(source.service) ?? source.service));
-        node(entry, 'p', source.observedAt ? 'Last collected ' + new Date(source.observedAt).toLocaleString() : 'Awaiting signed collection', 'meta');
+        node(entry, 'p', source.observedAt ? 'Last collected ' + utcTime(source.observedAt) : 'Awaiting signed collection', 'meta');
         for (const store of source.stores) node(entry, 'p', store.name + ' · ' + store.certificates.length + ' public certificates · ' + store.state, 'meta');
         const enrollment = node(entry, 'details', '', 'trust-draft');
         node(enrollment, 'summary', 'Windows store collector enrollment');
@@ -2831,7 +2835,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const block = section(parent, source.label);
       const access = view.actionAccess?.[source.id];
       const aws = source.kind === 'aws-kms';
-      node(block, 'p', [aws ? 'AWS KMS' : 'Vault Transit', source.coverage, source.observation && 'Observed ' + new Date(source.observation.observedAt).toLocaleString()]
+      node(block, 'p', [aws ? 'AWS KMS' : 'Vault Transit', source.coverage, source.observation && 'Observed ' + utcTime(source.observation.observedAt)]
         .filter(Boolean).join(' · '), 'meta');
       if (source.error) node(block, 'p', source.error, 'meta');
       if (source.observation) {
@@ -3117,19 +3121,19 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           'meta trust-fingerprint');
         if (windows) node(detail, 'p', [proposal.windows.server, proposal.zoneName, proposal.windows.scope ?? 'Default scope'].join(' · '), 'meta');
         if (proposal.retirement) node(detail, 'p', 'Cache waiting period ended ' +
-          new Date(proposal.retirement.checkpoint.readyAt).toLocaleString() + ' · Successor signing verified for approval', 'meta');
+          utcTime(proposal.retirement.checkpoint.readyAt) + ' · Successor signing verified for approval', 'meta');
         if (proposal.algorithmChange) {
           const { timing, readyAt } = proposal.algorithmChange;
-          node(detail, 'p', 'New child signatures published ' + new Date(timing.signaturesAt).toLocaleString() +
-            ' · New DNSKEYs published ' + new Date(timing.keysAt).toLocaleString(), 'meta');
-          node(detail, 'p', 'Approval opens ' + new Date(readyAt).toLocaleString() +
+          node(detail, 'p', 'New child signatures published ' + utcTime(timing.signaturesAt) +
+            ' · New DNSKEYs published ' + utcTime(timing.keysAt), 'meta');
+          node(detail, 'p', 'Approval opens ' + utcTime(readyAt) +
             ' · Fresh signatures from each algorithm are required at every enrolled location', 'meta');
         }
         if (record.result && proposal.retirement?.publication.proposal.algorithmChange) {
           const previousTtl = Math.max(...proposal.before.map(row => proposal.provider === 'cloudflare' && row.ttl === 1 ? 300 : row.ttl));
           const wait = previousTtl + proposal.retirement.checkpoint.timing.propagationSeconds;
           node(detail, 'p', 'Keep the old child signing material until fresh successor checks pass after ' +
-            new Date(Date.parse(record.result.at) + wait * 1000).toLocaleString() + '.', 'meta');
+            utcTime(Date.parse(record.result.at) + wait * 1000) + '.', 'meta');
         }
         for (const [label, rows] of [['Before', proposal.before], ['After', proposal.after]]) {
           const values = proposal.operation === 'record-set' ? rows.map(row => recordText(row) + ' (' + ttlText(row.ttl, proposal.provider) + ')') :
@@ -3173,7 +3177,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           }
         }
         if (record.result) {
-          node(detail, 'p', 'Provider read-back · ' + new Date(record.result.at).toLocaleString(), 'meta');
+          node(detail, 'p', 'Provider read-back · ' + utcTime(record.result.at), 'meta');
           if (record.acknowledged === false) node(detail, 'p', provider + '’s write response was unavailable.', 'meta');
           if (record.providerReceipt) node(detail, 'p', 'Route 53 submission receipt · ' + record.providerReceipt.status + ' · ' + record.providerReceipt.id, 'meta');
           const proof = node(detail, 'p', '', 'meta');
@@ -3193,7 +3197,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           const panel = node(detail, 'details', '', 'trust-draft');
           node(panel, 'summary', 'Retire predecessor DS records');
           if (record.retirementWindow?.operator === target.principal) {
-            node(panel, 'p', 'Request approval after ' + new Date(record.retirementWindow.readyAt).toLocaleString() +
+            node(panel, 'p', 'Request approval after ' + utcTime(record.retirementWindow.readyAt) +
               ' and after each affected location submits a fresh successor check.', 'meta');
             perform(node(panel, 'form', '', 'trust-form'), 'Request DS retirement approval', async () => {
               await api(query + '&operation=request-retirement', {});
@@ -3440,7 +3444,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       if (windows) {
         const collected = source.collection;
         node(block, 'p', [provider, source.windows.server, collected ?
-          'Last inventory ' + new Date(collected.observedAt).toLocaleString() + ' · ' + words(collected.state) :
+          'Last inventory ' + utcTime(collected.observedAt) + ' · ' + words(collected.state) :
           'Awaiting signed inventory'].join(' · '), 'meta');
         if (target.integrations) {
           const download = node(block, 'button', 'Download Windows DNS collector configuration', 'plain');
@@ -3462,7 +3466,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         if (zone.error) node(detail, 'p', zone.error, 'meta');
         if (zone.observation) {
           const provider = zone.observation;
-          node(detail, 'p', 'Provider observed ' + new Date(provider.observedAt).toLocaleString() +
+          node(detail, 'p', 'Provider observed ' + utcTime(provider.observedAt) +
             ' · DNSSEC ' + (provider.dnssec?.status ?? 'unverified'), 'meta');
           if (provider.nameservers.length) node(detail, 'p', 'Provider nameservers · ' + provider.nameservers.join(', '), 'meta');
           recordList(detail, zone, source);
@@ -3590,7 +3594,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
         node(details, 'summary', [row.host, row.owner?.name, localMatch ? 'Serves selected certificate' : words(row.coverage)].filter(Boolean).join(' · '));
         details.open = localMatch;
         if (mismatch) node(details, 'p', 'A listener is configured for a different certificate while local TLS still presents the selected one.');
-        if (row.observedAt) node(details, 'p', 'Collected ' + new Date(row.observedAt).toLocaleString(), 'meta');
+        if (row.observedAt) node(details, 'p', 'Collected ' + utcTime(row.observedAt), 'meta');
         for (const store of row.stores) node(details, 'p', store.name + ' store · ' + labels[store.certificate] + ' · ' + words(store.state), 'meta');
         for (const binding of row.listeners) {
           const item = node(details, 'div', '', 'trust-path');
@@ -3667,7 +3671,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       node(panel, 'summary', [source.id, source.domain, words(source.state)].join(' · '));
       node(panel, 'p', source.searchBase, 'meta');
       const hostCount = source.hostCount ?? source.hosts?.length ?? 0;
-      node(panel, 'p', source.observedAt ? hostCount + ' computer accounts · ' + new Date(source.observedAt).toLocaleString() :
+      node(panel, 'p', source.observedAt ? hostCount + ' computer accounts · ' + utcTime(source.observedAt) :
         'Awaiting signed directory collection', 'meta');
       if (target.integrations) {
         const config = node(panel, 'details', '', 'trust-draft');
@@ -3784,7 +3788,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
       const service = names.get(row.service);
       const details = node(enrolled, 'details', '', 'trust-draft');
       node(details, 'summary', [row.host, service?.name ?? row.service, service?.owner?.name].filter(Boolean).join(' · '));
-      node(details, 'p', row.observedAt ? 'Last collected ' + new Date(row.observedAt).toLocaleString() : 'Awaiting signed collection', 'meta');
+      node(details, 'p', row.observedAt ? 'Last collected ' + utcTime(row.observedAt) : 'Awaiting signed collection', 'meta');
       if (row.iis) node(details, 'p', 'IIS coverage · ' + words(row.iis.state) + ' · ' + row.iis.count + ' bindings', 'meta');
       if (row.winrm) node(details, 'p', 'WinRM HTTPS coverage · ' + words(row.winrm.state) + ' · ' + row.winrm.count + ' listeners', 'meta');
       if (row.ldaps) node(details, 'p', 'AD DS TLS coverage · ' + words(row.ldaps.state), 'meta');
@@ -3838,7 +3842,7 @@ export function mountTrustSettings(request, downloadTrustRecord) {
           'Local TLS · ' + (state.local === 'verified' ? 'Approved leaf served' : 'Approved leaf unverified')].join(' · '), 'meta');
         if (state.servedFingerprint && state.local !== 'verified') node(panel, 'p', 'Observed local TLS fingerprint · ' +
           state.servedFingerprint, 'meta trust-fingerprint');
-        if (state.observedAt) node(panel, 'p', 'Host read-back · ' + new Date(state.observedAt).toLocaleString(), 'meta');
+        if (state.observedAt) node(panel, 'p', 'Host read-back · ' + utcTime(state.observedAt), 'meta');
       }
       if (record.status === 'configured') {
         const proof = node(panel, 'p', '', 'meta');
@@ -3942,14 +3946,18 @@ export function mountTrustSettings(request, downloadTrustRecord) {
     });
   }
 
-  async function render({ openRenewal } = {}) {
+  async function render({ openRenewal, target, openView } = {}) {
     const current = ++generation;
+    if (target) select.value = target;
     const selected = targets.find(target => target.id === select.value);
     root.replaceChildren();
     status.textContent = '';
     menu.replaceChildren();
-    if (!selected) return;
-    const previous = menu.dataset.view || 'topology';
+    if (!selected) {
+      status.textContent = 'No targets available. Ask your administrator to check your target access.';
+      return;
+    }
+    const previous = openView || menu.dataset.view || 'topology';
     const options = [['topology', 'Service and certificate map'], ['graph', 'Directed trust graph'], ['impact', 'Workflow impact'],
       ['issuers', 'Issuer lifecycle'], ['managed-keys', 'Managed keys'], ['dns-providers', 'DNS providers'], ['windows-fleet', 'Windows fleet'],
       ['iis-deployments', 'Windows certificate deployment'],

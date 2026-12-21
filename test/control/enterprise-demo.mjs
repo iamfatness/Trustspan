@@ -15,10 +15,87 @@ for (const item of Object.keys(correct)) {
 assert.ok(process.env.TRUSTSPAN_PLAYWRIGHT, 'Set TRUSTSPAN_PLAYWRIGHT to the installed Playwright index.mjs');
 const { chromium } = await import(pathToFileURL(process.env.TRUSTSPAN_PLAYWRIGHT).href);
 const demo = await createEnterpriseDemo();
+
+async function checkOperatorOverview(browser, url, token) {
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  page.setDefaultTimeout(10_000);
+  const focused = selector => page.locator(selector + ':focus').waitFor();
+  const checkWidth = async width => {
+    await page.setViewportSize({ width, height: 840 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      'Console overflow at ' + width + 'px');
+  };
+  const overview = async () => {
+    const menu = page.locator('#mobile-navigation');
+    if (await menu.isVisible()) await menu.press('Enter');
+    await page.locator('#show-overview').press('Enter');
+    await focused('#overview-title');
+    await page.locator('.workflow-list').waitFor();
+  };
+  try {
+    await page.goto(new URL('/', url).href);
+    await checkWidth(320);
+    assert.equal(await page.locator('#release-view').isVisible(), false);
+    await page.locator('#token').fill(token);
+    await page.locator('#token').press('Enter');
+    await page.getByText(/3 open incidents across 4 workflows/).waitFor();
+    assert.equal(await page.locator('#token').inputValue(), '');
+    assert.equal(await page.locator('.workflow-list li').count(), 4);
+    await checkWidth(390);
+    await page.getByRole('button', { name: /Investigate · Customer checkout/ }).press('Enter');
+    await focused('#incident-detail-title');
+    assert.equal(await page.locator('#incident-detail-title').innerText(), 'Customer checkout');
+    assert.equal(await page.locator('#incident-list').isVisible(), false);
+    await page.keyboard.press('Escape');
+    await focused('.incident-choice');
+    const search = page.locator('#incident-filters input[name=search]');
+    await search.fill('no matching workflow');
+    await search.press('Enter');
+    await page.getByText('No incidents match these filters.').waitFor();
+    await page.locator('#reset-incident').press('Space');
+    await focused('#incident-filters input[name=search]');
+    await page.locator('.incident-choice').first().waitFor();
+    assert.equal(await search.inputValue(), '');
+
+    await checkWidth(768);
+    await overview();
+    await page.getByRole('button', { name: /Review checks · Refund control/ }).press('Enter');
+    await focused('.trust-workflow h3');
+    assert.equal(await page.locator('h3:focus').innerText(), 'Refund control');
+    await page.locator('#workflow-choice').selectOption('enterprise-demo/checkout');
+    assert.equal(await page.locator('h3:focus').innerText(), 'Customer checkout');
+    await overview();
+    await page.getByRole('button', { name: 'Checks and rollouts' }).press('Enter');
+    await focused('.trust-target h2');
+    await checkWidth(1366);
+    for (const [label, value] of [['Workflow impact', 'impact'], ['Issuer lifecycle', 'issuers'],
+      ['Service and certificate map', 'topology']]) {
+      await overview();
+      await page.getByRole('button', { name: label }).press('Enter');
+      await page.locator('#trust-settings-content > *').first().waitFor();
+      assert.equal(await page.locator('#trust-settings-target').inputValue(), 'enterprise-demo');
+      assert.equal(await page.locator('#trust-settings-view').inputValue(), value);
+      await checkWidth(390);
+      await checkWidth(1366);
+    }
+    await page.route('**/api/v1/trust-workflows', route => route.fulfill({
+      json: { targets: [{ target: 'enterprise-demo', discovery: { configured: false }, workflows: [] }] },
+    }), { times: 1 });
+    await page.locator('#show-overview').click();
+    await page.getByText(/No workflows yet/).waitFor();
+    assert.equal(await page.locator('.workflow-list').count(), 0);
+    await page.locator('#refresh-overview').click();
+    await page.getByText(/3 open incidents across 4 workflows/).waitFor();
+  } finally {
+    await page.close();
+  }
+}
+
 let browser;
 try {
   const { url, token, incidents } = await demo.reset();
   browser = await chromium.launch({ channel: 'chrome', headless: true });
+  await checkOperatorOverview(browser, url, token);
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] });
   page.setDefaultTimeout(15_000);
   const started = performance.now();

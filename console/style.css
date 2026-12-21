@@ -276,3 +276,89 @@ fieldset.trust-cbom-assets { margin-inline: 0; border: 1px solid var(--line); bo
 .incident-list .incident-list { border: 0; border-radius: 0; border-top: 1px solid var(--line); }
 .incident-confirmed-group > .incident-list { padding-inline-start: 0; border-inline-start: 0; }
 .incident-confirmed-group h2 { margin: 0; padding: .6rem .9rem; font-size: .9rem; color: var(--muted); }
+
+/* Operator console. The public demo also loads this stylesheet. */
+.operator-console:not(.connected) .masthead {
+  display: block; background: var(--canvas); border: 0;
+  max-width: 32rem; margin: auto; padding: clamp(2rem, 15vh, 9rem) 1.5rem 1rem;
+}
+.operator-console:not(.connected) .session {
+  display: grid; gap: .65rem; margin-top: 2rem; font-size: 1rem;
+}
+.operator-console:not(.connected) .session input { width: 100%; max-width: none; background: var(--sheet); }
+.operator-console:not(.connected) :is(.skip-link, .console-shell) { display: none; }
+.welcome p { color: var(--muted); margin: .65rem 0 1rem; }
+.connected .welcome, #connection-notice:empty { display: none; }
+.operator-console.connected { min-height: 100dvh; display: flex; flex-direction: column; }
+.operator-console.connected .console-shell { width: 100%; flex: 1; min-height: 0; }
+.operator-console .console-views { align-self: stretch; min-height: 0; }
+.connected #connect { background: var(--raised); color: var(--ink); border-color: var(--line); }
+.connected #connect:hover { border-color: var(--field-line); }
+#connection-notice { color: var(--warning); margin: 0; }
+#session-role { display: inline; color: var(--teal); text-transform: capitalize; }
+.operator-console .nav-group button { position: relative; padding-inline: .65rem 1.5rem; }
+.operator-console .nav-group button[aria-pressed="true"]::before { position: absolute; right: .2rem; top: calc(50% - .2rem); }
+.operator-console main { overflow-wrap: anywhere; }
+.operator-console :is(.trust-form, .trust-settings-form, .trust-field, .retirement-field) { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.operator-console :is(input, select, textarea, button) { max-width: 100%; min-width: 0; }
+.operator-console :is(.trust-field, .session) :is(input:not([type="checkbox"]), select) { min-height: 2.5rem; }
+.operator-console :is(.trust-settings-bar, .incident-filters) {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: .75rem;
+}
+.operator-console .trust-settings-bar { max-width: 50rem; }
+.operator-console :is(.trust-settings-bar, .incident-filters) .trust-field { width: 100%; }
+.operator-console :is(.notice, .incident-list):empty { display: none; }
+#workspace, #workflow-jump, #trust-health-targets { margin-top: 1.25rem; }
+.trust-workflow, .incident-detail { scroll-margin-top: .8rem; }
+.trust-status:is([data-health="off"], [data-health="unverified"]) { color: var(--warning); }
+.overview-target { border-top: 1px solid var(--line); padding-block: 1.45rem; }
+.overview-target > .meta { margin: .35rem 0 1.1rem; font-size: .93rem; }
+.overview-target > .meta, #overview-notice { text-wrap: balance; }
+.workflow-list { list-style: none; padding: 0; background: var(--sheet); border: 1px solid var(--line); border-radius: .65rem; }
+.workflow-list li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(9rem, .6fr) 10rem; align-items: center; gap: .65rem; padding: 1rem 1.2rem; }
+.workflow-list li + li { border-top: 1px solid var(--line); }
+.workflow-list h3 { font-size: 1.07rem; margin-bottom: .2rem; }
+.workflow-list .meta { font-size: .92rem; }
+.target-tools, #estate-bulk { display: flex; flex-wrap: wrap; gap: .55rem; justify-content: flex-start; align-items: center; }
+#estate-results li:has(:checked) { background: var(--selected); }
+#estate-results input { accent-color: var(--teal); }
+.operator-console .incident-workbench:has(#incident-detail[hidden]) { grid-template-columns: minmax(0, 1fr); }
+.incident-choice:focus-visible { outline-offset: -3px; }
+.operator-console summary { cursor: pointer; }
+.operator-console .trust-target > .trust-form > button[type="submit"] { background: var(--raised); color: var(--ink); border-color: var(--line); }
+.operator-console .trust-target > .trust-form > button[type="submit"]:hover { border-color: var(--field-line); }
+@media (min-width: 52.01rem) {
+  .incident-workbench:has(#incident-detail[hidden]) .incident-choice {
+    grid-template-columns: 1.2fr 1.35fr 1fr 1.2fr; align-items: center; gap: .75rem; padding-block: 1.1rem;
+  }
+  .incident-workbench:has(#incident-detail[hidden]) time { grid-column: 4; text-align: end; }
+}
+@media (min-width: 70rem) {
+  .operator-console .incident-filters { grid-template-columns: 1.3fr 1fr 1.15fr 1fr auto auto; }
+}
+@media (max-width: 60rem) {
+  .operator-console summary, .operator-console .trust-field:has(input[type="checkbox"]) { min-height: 44px; padding-block: .65rem; }
+  .operator-console .trust-field input[type="checkbox"] { width: 1.25rem; height: 1.25rem; }
+  .operator-console :is(button, .trust-field input:not([type="checkbox"]), .trust-field select, .session input, .retirement-field select) { min-height: 44px; }
+  .operator-console :is(input, select, textarea) { font-size: 16px; }
+  .operator-console .session { width: 100%; }
+  .operator-console .session input { flex: 1; max-width: none; }
+}
+@media (max-width: 52rem) {
+  .incident-workbench:has(#incident-detail:not([hidden])) > div { display: none; }
+  .operator-console .incident-choice { padding: 1rem; gap: .42rem; }
+}
+@media (max-width: 40rem) {
+  .workflow-list li { grid-template-columns: minmax(0, 1fr) auto; padding: 1rem; }
+  .workflow-list button { grid-column: 1 / -1; }
+  .operator-console .trust-settings-bar { grid-template-columns: minmax(0, 1fr); }
+  .operator-console .title-row { flex-wrap: wrap; }
+  .operator-console .inventory-targets dl, .operator-console #summary { grid-template-columns: minmax(0, 1fr); gap: .2rem; }
+  .operator-console dd + dt { margin-top: .5rem; }
+  .target-tools > button, #estate-bulk > button { flex: 1 1 100%; }
+}
+@media (max-width: 23rem) {
+  #session-role { display: none; }
+  .operator-console .incident-filters { gap: .55rem; }
+  .operator-console .incident-filters button { padding-inline: .35rem; }
+}
