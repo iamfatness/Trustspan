@@ -32,7 +32,7 @@ Success: an operator answers "what broke, who owns it, is it safe to change, and
 
 ## Capabilities and Constraints
 
-- 2.0 is a release candidate (latest v2.0.0-rc.26). It has not run in a customer production deployment.
+- 2.0.0 is the current stable release. It has not run in a customer production deployment.
 - Provider connectors, including Dynatrace and ServiceNow, are tested against simulated provider APIs and fixtures. Live tenant qualification has not started.
 - Coordinator signing uses a single Ed25519 key with no rotation or KMS yet.
 - Licensed BSL 1.1 (Licensor John Wallace). One public repository until a sale.

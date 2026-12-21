@@ -5,7 +5,7 @@ The release contains the Linux amd64 coordinator image, Helm chart, CLI archive 
 Download the assets for the intended version from [Trustspan releases](https://github.com/iamfatness/Trustspan/releases) into one directory. Set `release_tag` to the published tag. Use GitHub CLI to resolve that tag, verify the manifest provenance, and check each asset against the manifest.
 
 ```sh
-release_tag=v2.0.0-rc.26
+release_tag=v2.0.0
 expected_commit="$(gh api "repos/iamfatness/Trustspan/commits/$release_tag" --jq .sha)"
 gh attestation verify SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --repo iamfatness/Trustspan --signer-workflow iamfatness/Trustspan/.github/workflows/candidate-package.yml \
@@ -52,9 +52,9 @@ node src/pkcs11-fixture-evidence.mjs verify artifacts/pkcs11-fixture "$SOURCE_CO
 
 Set `SOURCE_COMMIT` to the full source commit from the authenticated release manifest. The independent package job runs the lab, replays the signer fixture, and exercises the reference payment adapter in an isolated network namespace. Look for the `trustspan-installed-interop` artifact. It contains fixture evidence from the exact CLI package. [Lab profiles](profiles.md) · [Software signer replay](pkcs11-signer.md#replay-the-software-fixture) · [Must-have features](must-have-features.md#p1--planned-cryptographic-change)
 
-## Enterprise operator candidate
+## Enterprise operator validation
 
-The 2.0 release candidate includes the branded incident inbox, a resettable local Dynatrace and ServiceNow demo, role-scoped estate search, and the operator guide. After extracting the CLI archive and installing locked dependencies, run these checks.
+Trustspan 2.0.0 includes the workflow overview, the incident inbox, a resettable local Dynatrace and ServiceNow demo, role-scoped estate search, and the operator guide. After extracting the CLI archive and installing locked dependencies, run these checks.
 
 ```sh
 node fixtures/enterprise-operator-demo.mjs --verify
