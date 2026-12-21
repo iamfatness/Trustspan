@@ -4,7 +4,7 @@ Inventory RSA in the server certificate paths your clients rely on. Rehearse rep
 
 ## Run from your network
 
-1. Download and extract [trustspan-rsa-readiness-v2.0.0-rc.26.zip](https://github.com/iamfatness/Trustspan/releases/download/v2.0.0-rc.26/trustspan-rsa-readiness-v2.0.0-rc.26.zip). Use Node.js 24. The assessment needs no package installation.
+1. Download and extract [trustspan-rsa-readiness-v2.0.0.zip](https://github.com/iamfatness/Trustspan/releases/download/v2.0.0/trustspan-rsa-readiness-v2.0.0.zip). Use Node.js 24. The assessment needs no package installation.
 2. Edit `endpoints.json` and replace the example with a DNS hostname and read-only route you operate that supports HEAD. Add a separate entry for each directly reachable origin or gateway. Run from a network that can reach those endpoints. Use the [HTTPS assessment guide](https://github.com/iamfatness/Trustspan/blob/main/docs/https-assessment.md) for custom trust roots and expected HTTP status.
 3. Run the assessment and keep the JSON output with your change record.
 

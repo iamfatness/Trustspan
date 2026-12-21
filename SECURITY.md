@@ -4,7 +4,7 @@
 
 | Version | Security fixes |
 | ------- | -------------- |
-| 2.0 release candidates (latest RC only) | Yes |
+| 2.0.0 | Yes |
 | Anything older | No |
 
 ## Reporting a vulnerability

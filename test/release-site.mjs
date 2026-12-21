@@ -352,7 +352,7 @@ console.log('Public baseline and regression are linked and refer to the same com
 const home = await get('/').text();
 assert.match(home, /href="\/demo\/dashboard\/">Try the demo<\/a>/);
 assert.match(home, /class="button primary" href="\/demo\/dashboard\/">Try the demo<\/a>\s*<a class="button secondary" href="\/evidence\/#release-candidate">Verify the release<\/a>/);
-assert.match(home, /class="status-note"><strong>Status<\/strong> 2\.0 release candidate/);
+assert.match(home, /class="status-note"><strong>Stable release<\/strong>/);
 assert.match(home, /href="\/demo\/dashboard\/#coverage"/);
 assert.match(home, /href="\/demo\/dashboard\/#delegated-agent"/);
 const dashboard = get('/demo/dashboard/');
@@ -714,7 +714,7 @@ assert.match(platform, /tested against simulated provider APIs and fixtures/);
 assert.doesNotMatch(home, /v0\.6\.1|find 1\.1\.0/);
 assert.match(platform, /href="\/demo\/">Work the checkout incident/);
 assert.match(platform, /href="\/demo\/dashboard\/#certificate-lifecycle">Try the certificate rollout/);
-assert.match(platform, /href="[^"]*v2\.0\.0-rc\.26\/docs\/coordinator-install\.md"/);
+assert.match(platform, /href="[^"]*v2\.0\.0\/docs\/coordinator-install\.md"/);
 assert.match(platform, /id="test-feedback"[^>]*>\s*<a href="[^"]*issues\/new\?template=trustspan-evaluation\.yml"/);
 for (const demoPage of [checkoutHtml, dashboardHtml]) assert.match(demoPage, /href="\/platform\/#test-feedback"/);
 assert.match(home, /closes the incident only when signed checks/);
@@ -1168,14 +1168,15 @@ console.log('The v0.6 release, install guide, partner kit and offline evidence a
 assert.match(home, /href="\/evidence\/#release-candidate"/);
 assert.match(html, /href="#release-candidate"/);
 const release = html.match(/<section id="release-candidate"[^>]*>([\s\S]*?)<\/section>/)?.[1];
-assert.ok(release, 'Missing 1.1 release section');
+assert.ok(release, 'Missing release downloads');
 assert.match(release, /\/evidence\/archive\/v1\.1\.0\/trustspan-release-evidence\.zip/);
 assert.match(release, /\/blob\/v1\.1\.0\/docs\/candidate-package\.md/);
-const candidateDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0-rc\.26">Download Trustspan 2\.0 RC 26<\/a>/;
-for (const page of [home, platform, release]) assert.match(page, candidateDownload);
+const stableDownload = /href="https:\/\/github\.com\/iamfatness\/Trustspan\/releases\/tag\/v2\.0\.0">Download Trustspan 2\.0\.0<\/a>/;
+for (const page of [home, platform, release]) assert.match(page, stableDownload);
 for (const page of [home, platform]) assert.ok(page.includes('href="/demo/dashboard/#certificate-lifecycle"'));
 assert.ok(platform.includes('href="/demo/dashboard/#scheduled-renewal"'));
-assert.match(release, /v2\.0\.0-rc\.26\/docs\/candidate-package\.md#enterprise-operator-candidate/);
+assert.match(release, /v2\.0\.0\/docs\/candidate-package\.md#enterprise-operator-validation/);
+assert.ok(release.includes('/releases/download/v2.0.0/trustspan-release-evidence.zip'));
 assert.match(release, /standby serves signed incident history during a guarded restore/);
 assert.match(release, /five-minute synthetic load run accepted 18,252 signed checks/);
 assert.match(release, /refreshes selected inventory at export time and verifies target access/);
@@ -1201,9 +1202,9 @@ for (const feature of ['OIDC and role-based access', 'Windows DNS zones', 'Match
 assert.match(html, /RC 23 prevents slow notification delivery/);
 assert.match(html, /operator trial is an optional usability benchmark/);
 assert.match(html, /served 20,832 authorized assets and 24 open incidents while awaiting reconciliation/);
-assert.ok(html.includes('/blob/v2.0.0-rc.23/docs/trust-operations.md#search-enterprise-inventory">Run the estate restore rehearsal'));
+assert.ok(html.includes('/blob/v2.0.0/docs/trust-operations.md#search-enterprise-inventory">Run the estate restore rehearsal'));
 assert.match(platform, /follow every required check in the recovery checklist/);
-console.log('The 2.0 candidate, stable 1.1 release, signed evidence, and verification guide are linked.');
+console.log('The 2.0.0 release, archived 1.1 histories, signed evidence, and verification guide are linked.');
 
 assert.match(home, /href="\/rsa-readiness\/"/);
 const readiness = get('/rsa-readiness/');
@@ -1211,8 +1212,12 @@ assert.equal(readiness.status, 200);
 assert.match(readiness.headers.get('Content-Type'), /^text\/html/);
 const readinessHTML = await readiness.text();
 assert.match(readinessHTML, /<h1 id="headline">RSA Readiness Kit<\/h1>/);
-assert.match(readinessHTML, /\/releases\/download\/v2\.0\.0-rc\.26\/trustspan-rsa-readiness-v2\.0\.0-rc\.26\.zip/);
-assert.match(readinessHTML, /\/blob\/main\/docs\/rsa-readiness\.md/);
+assert.match(readinessHTML, /\/releases\/download\/v2\.0\.0\/trustspan-rsa-readiness-v2\.0\.0\.zip/);
+assert.match(readinessHTML, /\/blob\/v2\.0\.0\/docs\/rsa-readiness\.md/);
+assert.ok(readinessHTML.includes('/releases/download/v2.0.0/trustspan-rsa-readiness-v2.0.0.zip.sha256'));
+for (const page of [home, platform, release, readinessHTML]) {
+  assert.doesNotMatch(page, /(?:releases\/(?:tag|download)|blob)\/v2\.0\.0-rc\./);
+}
 console.log('The RSA Readiness Kit, download, and quickstart are linked.');
 
 assert.match(home, /rel="canonical" href="https:\/\/trustspan\.app\/"/);

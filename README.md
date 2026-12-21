@@ -1,6 +1,6 @@
 # Trustspan
 
-[Website](https://trustspan.app/) · [Interactive demo](https://trustspan.app/demo/dashboard/) · [Latest release](https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0-rc.26)
+[Website](https://trustspan.app/) · [Interactive demo](https://trustspan.app/demo/dashboard/) · [Latest release](https://github.com/iamfatness/Trustspan/releases/tag/v2.0.0)
 
 Trustspan is a self-hosted trust observability platform. It maps which business workflows depend on certificates, keys and trust stores, shows what breaks when one of them changes, routes the incident to the owning team, and records signed evidence that recovery worked.
 
@@ -25,7 +25,7 @@ Requirements: Node.js 24, Kubernetes and Helm for the coordinator, and OpenSSL 3
 
 ## Status
 
-Trustspan 2.0 is a release candidate. It has been tested against reproducible staging environments and fixtures. It has not yet run in a customer production deployment.
+Trustspan 2.0.0 is the current stable release. It has been tested against reproducible staging environments and fixtures. It has not yet run in a customer production deployment.
 
 ## Interop lab
 
