@@ -8,26 +8,33 @@
   <link rel="stylesheet" href="/console.css">
   <script type="module" src="/console.js"></script>
 </head>
-<body>
+<body class="operator-console">
   <a class="skip-link" href="#console-main">Skip to workspace</a>
   <header class="masthead">
     <div class="wordmark">
       <img src="/console-brand/trustspan-logo-dark.svg" width="165" height="44" alt="Trustspan">
       <span>Trust Observability</span>
+      <span id="session-role" hidden></span>
     </div>
     <button id="mobile-navigation" class="plain" type="button" aria-expanded="false" aria-controls="console-views" hidden>
       <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg> <span>Menu</span>
     </button>
     <div class="session">
+      <div class="welcome">
+        <h1 id="welcome-title">Connect to Trustspan</h1>
+        <p>Use the token your administrator issued for this coordinator. Your role determines which targets and actions you can access.</p>
+      </div>
       <label for="token">Role token</label>
       <input id="token" type="password" spellcheck="false" autocomplete="off">
       <button id="connect" type="button" class="primary">Connect</button>
+      <p id="connection-notice" role="status"></p>
     </div>
   </header>
   <div class="console-shell">
     <nav id="console-views" class="console-views" aria-label="Trustspan workspace" hidden>
       <div class="nav-group" role="group" aria-labelledby="nav-monitor">
         <p id="nav-monitor">Monitor</p>
+        <button id="show-overview" type="button" aria-pressed="false">Overview</button>
         <button id="show-incidents" type="button" aria-pressed="false">Incidents</button>
         <button id="show-trust-health" type="button" aria-pressed="false">Trust health</button>
       </div>
@@ -43,8 +50,15 @@
       </div>
     </nav>
   <main id="console-main" tabindex="-1">
-    <p id="notice" class="notice" role="status">Enter a role token to view your staging releases.</p>
-    <section id="release-view" aria-labelledby="list-title">
+    <section id="overview" aria-labelledby="overview-title" hidden>
+      <div class="title-row">
+        <h1 id="overview-title">Workflow overview</h1>
+        <button id="refresh-overview" class="plain" type="button">Refresh</button>
+      </div>
+      <p id="overview-notice" class="notice" role="status"></p>
+      <div id="overview-content"></div>
+    </section>
+    <section id="release-view" aria-labelledby="list-title" hidden>
       <div class="title-row">
         <div>
           <p class="section-label">Release control</p>
@@ -52,13 +66,14 @@
         </div>
         <button id="refresh" class="plain" type="button" disabled>Refresh</button>
       </div>
+      <p id="notice" class="notice" role="status"></p>
       <div class="workbench" id="workspace" hidden>
         <div class="list" aria-label="Release list">
           <ul id="releases"></ul>
         </div>
         <article class="details" id="details" aria-labelledby="release-title" hidden>
           <div class="title-row detail-title">
-            <div><p class="section-label" id="environment"></p><h2 id="release-title"></h2></div>
+            <div><p class="section-label" id="environment"></p><h2 id="release-title" tabindex="-1"></h2></div>
             <button id="export" type="button" class="plain">Export evidence</button>
           </div>
           <dl id="summary"></dl>
@@ -84,6 +99,7 @@
         <h1 id="inventory-title">Estate inventory</h1>
         <button id="refresh-inventory" type="button" class="plain">Refresh</button>
       </div>
+      <p id="inventory-notice" class="notice" role="status"></p>
       <section aria-label="Asset search">
         <form id="estate-filters" class="incident-filters">
           <label class="trust-field">Find assets<input name="search" type="search" maxlength="253"></label>
@@ -91,6 +107,7 @@
           <div class="trust-field"><label for="estate-kind">Asset type</label><select id="estate-kind" name="kind"><option value="">All types</option><option value="domain">DNS zones</option><option value="certificate">Certificates</option><option value="windows">Windows hosts</option><option value="kubernetes">Kubernetes</option></select></div>
           <label class="trust-field">Coverage<select name="coverage"><option value="">Any coverage</option><option value="current">Current</option><option value="stale">Stale</option><option value="partial">Partial</option><option value="unverified">Unverified</option><option value="enrolled">Enrolled</option></select></label>
           <button type="submit">Search inventory</button>
+          <button type="button" class="plain" id="reset-estate">Reset filters</button>
         </form>
         <p id="estate-notice" class="notice" role="status"></p>
         <div class="trust-heading" id="estate-bulk" hidden>
@@ -151,7 +168,8 @@
         <label class="trust-field">Target <select name="target"><option value="">All targets</option></select></label>
         <label class="trust-field">Support group <input name="owner" type="search" maxlength="120"></label>
         <label class="trust-field">State <select name="state"><option value="open">Open</option><option value="recovered">Recovered</option></select></label>
-        <button type="submit" class="plain">Apply filters</button>
+        <button type="submit">Apply filters</button>
+        <button type="button" class="plain" id="reset-incident">Reset filters</button>
       </form>
       <p id="incident-notice" class="notice" role="status"></p>
       <div class="incident-workbench">
@@ -171,6 +189,7 @@
         <button id="refresh-trust-health" class="plain" type="button">Refresh</button>
       </div>
       <p id="trust-health-notice" class="notice" role="status"></p>
+      <label class="trust-field" id="workflow-jump" hidden>Jump to workflow<select id="workflow-choice"></select></label>
       <div id="trust-health-targets"></div>
       <section id="trust-rollouts" aria-labelledby="trust-rollouts-title" hidden>
         <h2 id="trust-rollouts-title">Rollouts</h2>

@@ -1,4 +1,4 @@
-import { discoveryStatusSummary, mountTrustSettings } from './trust-settings.js';
+import { discoveryStatusSummary, utcTime, validDate, mountTrustSettings } from './trust-settings.js';
 import { mountCbomImport } from './cbom-import.js';
 
 const byId = id => document.getElementById(id);
@@ -9,6 +9,8 @@ let releases = [];
 let role = '';
 let approval = null;
 let view = location.pathname === '/incidents' ? 'incidents' : 'releases';
+let overviewGeneration = 0;
+if (view === 'incidents') byId('welcome-title').textContent = 'Connect to view incidents';
 let retirementGeneration = 0;
 let retirementAnchor = null;
 let targetAccess = new Map();
@@ -34,25 +36,34 @@ function showNavigation(open) {
   menuButton.querySelector('span').textContent = open ? 'Close menu' : 'Menu';
 }
 
-menuButton.addEventListener('click', () => showNavigation(!navigation.hasAttribute('data-open')));
+menuButton.addEventListener('click', () => {
+  const opening = !navigation.hasAttribute('data-open');
+  showNavigation(opening);
+  if (opening) navigation.querySelector('button').focus();
+});
 narrowWorkspace.addEventListener('change', () => {
   const focused = navigation.contains(document.activeElement);
   showNavigation(false);
   if (focused && narrowWorkspace.matches) menuButton.focus();
 });
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !narrowWorkspace.matches || !navigation.hasAttribute('data-open')) return;
-  showNavigation(false);
-  menuButton.focus();
+  if (event.key !== 'Escape' || event.defaultPrevented) return;
+  if (navigation.hasAttribute('data-open')) {
+    showNavigation(false);
+    menuButton.focus();
+  } else if (view === 'incidents' && byId('incident-detail').contains(event.target) &&
+      !event.target.closest('input, select, textarea, [contenteditable]')) {
+    byId('incident-back').click();
+  }
 });
-navigation.addEventListener('click', event => {
-  if (!event.target.closest('button') || !narrowWorkspace.matches || !navigation.hasAttribute('data-open')) return;
-  showNavigation(false);
+
+function focusView() {
   const heading = [...byId('console-main').querySelectorAll('h1')].find(node => node.getClientRects().length);
   if (!heading) return;
   heading.tabIndex = -1;
   heading.focus();
-});
+  window.scrollTo(0, 0);
+}
 
 async function request(path, credential = token, body, route = '/releases', signal) {
   const headers = { authorization: 'Bearer ' + credential };
@@ -77,9 +88,6 @@ function label(value) {
   return value ? value.replaceAll('-', ' ') : '—';
 }
 
-// One time format across the console and the demo: UTC, 24-hour.
-const validDate = value => { const date = new Date(value); return Number.isNaN(date.getTime()) ? null : date; };
-const utcTime = value => validDate(value)?.toISOString().slice(0, 16).replace('T', ' ').concat(' UTC') ?? 'Unknown time';
 const utcDate = value => validDate(value)?.toISOString().slice(0, 10) ?? 'Unknown date';
 
 function put(parent, tag, text, className) {
@@ -100,7 +108,7 @@ function paintList() {
     if (record.releaseId === selected) button.setAttribute('aria-current', 'true');
     put(button, 'strong', record.target);
     put(button, 'span', label(record.status) + ' · ' + record.releaseId.slice(0, 8), 'meta');
-    button.addEventListener('click', () => show(record.releaseId).catch(displayError));
+    button.addEventListener('click', () => show(record.releaseId, true).catch(displayError));
     list.append(row);
   }
 }
@@ -246,7 +254,9 @@ async function exportEstateAssets(selection) {
 byId('estate-export').addEventListener('click', () => void exportEstateAssets(true));
 byId('estate-export-results').addEventListener('click', () => void exportEstateAssets(false));
 
-function showView(next) {
+function showView(next, moveFocus = true) {
+  overviewGeneration++;
+  showNavigation(false);
   if (next !== 'retirement') retirementGeneration++;
   if (next !== 'trust-health') trustGeneration++;
   if (next !== 'incidents') {
@@ -256,23 +266,16 @@ function showView(next) {
   }
   if (next !== 'inventory') estateGeneration++;
   view = next;
-  byId('release-view').hidden = next !== 'releases';
-  byId('inventory').hidden = next !== 'inventory';
-  byId('retirement').hidden = next !== 'retirement';
-  byId('show-releases').setAttribute('aria-pressed', String(next === 'releases'));
-  byId('show-inventory').setAttribute('aria-pressed', String(next === 'inventory'));
-  byId('show-retirement').setAttribute('aria-pressed', String(next === 'retirement'));
-  byId('show-trust-health').setAttribute('aria-pressed', String(next === 'trust-health'));
-  byId('show-trust-settings').setAttribute('aria-pressed', String(next === 'trust-settings'));
-  byId('show-incidents').setAttribute('aria-pressed', String(next === 'incidents'));
-  for (const item of navigation.querySelectorAll('button')) {
-    if (item.getAttribute('aria-pressed') === 'true') item.setAttribute('aria-current', 'page');
-    else item.removeAttribute('aria-current');
+  for (const button of navigation.querySelectorAll('button')) {
+    const name = button.id.slice('show-'.length);
+    const active = name === next;
+    const panel = byId(name === 'releases' ? 'release-view' : name);
+    panel.hidden = !active;
+    button.setAttribute('aria-pressed', String(active));
+    if (active) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
   }
-  byId('incidents').hidden = next !== 'incidents';
-  byId('trust-health').hidden = next !== 'trust-health';
-  byId('trust-settings').hidden = next !== 'trust-settings';
-  byId('notice').hidden = ['retirement', 'trust-health', 'trust-settings', 'incidents'].includes(next);
+  if (moveFocus) focusView();
 }
 
 const retirementLabel = { blocked: 'Uses this CA', 'needs-evidence': 'Needs evidence',
@@ -369,7 +372,7 @@ async function refreshRetirement(fingerprint = retirementAnchor) {
   }
 }
 
-async function show(id) {
+async function show(id, focus = false) {
   const version = ++generation;
   const review = await request('/' + id);
   if (version !== generation) return;
@@ -382,6 +385,7 @@ async function show(id) {
   approval = null;
   byId('environment').textContent = review.environment + ' / ' + label(review.profile);
   byId('release-title').textContent = review.target;
+  if (focus && view === 'releases') byId('release-title').focus();
   const summary = byId('summary');
   summary.replaceChildren();
   for (const [name, value] of [['Status', label(review.status)], ['Decision', label(review.verdict)],
@@ -409,12 +413,23 @@ async function show(id) {
 }
 
 function displayError(error) {
-  byId('notice').textContent = error.message;
+  const id = view === 'inventory' ? 'inventory-notice' : 'notice';
+  byId(token ? id : 'connection-notice').textContent = error.message;
 }
 
 async function refresh(credential) {
   const version = ++generation;
   if (credential !== token) {
+    document.body.classList.remove('connected');
+    byId('session-role').hidden = true;
+    byId('connection-notice').textContent = 'Connecting…';
+    overviewGeneration++;
+    byId('overview').hidden = true;
+    byId('overview-content').replaceChildren();
+    byId('release-view').hidden = true;
+    byId('notice').textContent = '';
+    byId('workflow-choice').replaceChildren();
+    byId('workflow-jump').hidden = true;
     targetAccess = new Map();
     trustSettings.clear();
     byId('trust-settings').hidden = true;
@@ -431,12 +446,15 @@ async function refresh(credential) {
     byId('incident-detail').replaceChildren();
     byId('trust-rollout-list').replaceChildren();
     byId('trust-rollouts').hidden = true;
-    byId('notice').hidden = false;
     retirementGeneration++;
     retirementAnchor = null;
     byId('details').hidden = true;
     byId('workspace').hidden = true;
     byId('inventory').hidden = true;
+    estateGeneration++;
+    byId('estate-filters').reset();
+    byId('estate-results').replaceChildren();
+    byId('estate-bulk').hidden = true;
     byId('inventory-targets').replaceChildren();
     byId('retirement').hidden = true;
     byId('retirement-results').hidden = true;
@@ -452,12 +470,17 @@ async function refresh(credential) {
     token = '';
     releases = [];
   }
-  const selectedView = view;
+  const firstVisit = !role && view !== 'incidents';
   const session = await request('', credential, undefined, '/session');
   if (version !== generation) return;
   const changedCredential = token !== credential;
   token = credential;
   role = session.role;
+  const selectedView = firstVisit && role === 'operator' ? 'overview' : view;
+  document.body.classList.add('connected');
+  byId('connection-notice').textContent = '';
+  byId('session-role').textContent = role;
+  byId('session-role').hidden = false;
   targetAccess = new Map((session.targets ?? []).map(target => [target.id, target]));
   trustSettings.update(session.targets ?? []);
   const targetFilter = byId('incident-filters').elements.namedItem('target');
@@ -471,11 +494,12 @@ async function refresh(credential) {
   if (changedCredential) estateSelected.clear();
   byId('console-views').hidden = false;
   menuButton.hidden = false;
-  showView(selectedView);
+  showView(selectedView, changedCredential);
   await loadConsoleView(selectedView);
 }
 
 async function loadConsoleView(next) {
+  if (next === 'overview') return refreshOverview();
   if (next === 'incidents') return refreshIncidents(incidentOffset);
   if (next === 'retirement') return refreshRetirement();
   if (next === 'trust-health') return refreshTrustHealth();
@@ -483,10 +507,10 @@ async function loadConsoleView(next) {
   const credential = token;
   const version = generation;
   if (next === 'inventory') {
-    byId('notice').textContent = 'Loading certificate inventory…';
+    byId('inventory-notice').textContent = 'Loading certificate inventory…';
     const [inventory] = await Promise.all([request('', credential, undefined, '/inventory'), searchEstatePage()]);
     if (version === generation && view === next) {
-      byId('notice').textContent = '';
+      byId('inventory-notice').textContent = '';
       paintInventory(inventory.targets);
     }
     return;
@@ -504,6 +528,11 @@ async function loadConsoleView(next) {
 byId('connect').addEventListener('click', () => {
   const field = byId('token');
   const credential = field.value.trim();
+  if (!credential) {
+    byId('connection-notice').textContent = 'Enter a role token to connect.';
+    field.focus();
+    return;
+  }
   field.value = '';
   refresh(credential).catch(displayError);
 });
@@ -511,15 +540,20 @@ byId('token').addEventListener('keydown', event => {
   if (event.key === 'Enter') byId('connect').click();
 });
 byId('refresh').addEventListener('click', () => refresh(token).catch(displayError));
-for (const name of ['releases', 'inventory', 'incidents']) byId('show-' + name).addEventListener('click', () => {
-  showView(name);
-  loadConsoleView(name).catch(displayError);
+for (const button of navigation.querySelectorAll('button')) {
+  button.addEventListener('click', () => {
+    const next = button.id.slice('show-'.length);
+    showView(next);
+    loadConsoleView(next).catch(displayError);
+  });
+}
+for (const name of ['incident', 'estate']) byId('reset-' + name).addEventListener('click', () => {
+  const form = byId(name + '-filters');
+  form.reset();
+  form.requestSubmit();
+  form.elements.namedItem('search').focus();
 });
 byId('refresh-inventory').addEventListener('click', () => refresh(token).catch(displayError));
-byId('show-retirement').addEventListener('click', () => {
-  showView('retirement');
-  void refreshRetirement();
-});
 byId('refresh-retirement').addEventListener('click', () => void refreshRetirement());
 byId('retirement-anchor').addEventListener('change', event => {
   const value = event.target.value;
@@ -602,6 +636,98 @@ let trustGeneration = 0;
 
 const healthLabels = { healthy: 'Healthy', broken: 'Broken', 'policy-violation': 'Policy violation', unverified: 'Unverified' };
 const workflowRoute = '/trust-workflows';
+
+function workflowStatus(parent, workflow) {
+  const state = workflow.policy ? workflow.health.state : 'off';
+  const status = put(parent, 'span', state === 'off' ? 'Monitoring off' : healthLabels[state] ?? 'Unknown', 'trust-status');
+  status.dataset.health = state;
+}
+
+function overviewAction(parent, text, action) {
+  const button = put(parent, 'button', text, 'plain');
+  button.type = 'button';
+  button.addEventListener('click', action);
+  return button;
+}
+
+function investigate(target, workflow) {
+  if (readIncidentLink()) history.replaceState(history.state, '', '/incidents');
+  byId('incident-filters').reset();
+  incidentSelection = { target, workflow: workflow.id, id: workflow.incident.id };
+  showView('incidents');
+  void refreshIncidents(0);
+}
+
+function paintOverview(root, targets) {
+  const workflows = targets.flatMap(row => row.workflows);
+  const open = workflows.filter(item => item.incident?.open).length;
+  byId('overview-notice').textContent = !targets.length ?
+    'No targets available. Ask your administrator to check your target access.' :
+    open + (open === 1 ? ' open incident' : ' open incidents') + ' across ' +
+    workflows.length + (workflows.length === 1 ? ' workflow' : ' workflows') +
+    ' · Refreshed ' + utcTime(Date.now());
+  for (const { target, discovery, workflows } of targets) {
+    const section = put(root, 'section', '', 'overview-target');
+    const heading = put(section, 'div', '', 'title-row');
+    put(heading, 'h2', target);
+    overviewAction(heading, 'Checks and rollouts', () => {
+      showView('trust-health');
+      void refreshTrustHealth({ target });
+    });
+    put(section, 'p', discoveryStatusSummary(discovery) || 'Discovery status unknown.', 'meta');
+    if (workflows.length) {
+      const list = put(section, 'ul', '', 'workflow-list');
+      const rank = item => item.incident?.open ? 0 : item.policy && item.health.state === 'healthy' ? 2 : 1;
+      for (const workflow of [...workflows].sort((a, b) => rank(a) - rank(b))) {
+        const row = put(list, 'li', '');
+        const identity = put(row, 'div', '');
+        put(identity, 'h3', workflow.name);
+        put(identity, 'span', workflow.entry.ci.support.name, 'meta');
+        workflowStatus(row, workflow);
+        const open = workflow.incident?.open;
+        const action = open ? 'Investigate' : 'Review checks';
+        const button = overviewAction(row, action, () => {
+          if (open) return investigate(target, workflow);
+          showView('trust-health');
+          void refreshTrustHealth({ workflowKey: target + '/' + workflow.id });
+        });
+        button.setAttribute('aria-label', action + ' · ' + workflow.name + ' · ' + target);
+      }
+    } else {
+      const setup = targetAccess.get(target)?.integrations ? 'Open Integrations to configure discovery.' :
+        'Ask an integration administrator to configure discovery.';
+      put(section, 'p', 'No workflows yet. ' + (discovery.configured ?
+        'Review the service and certificate map, then open Checks and rollouts to review discovered paths.' : setup));
+    }
+    const tools = put(section, 'div', '', 'target-tools');
+    const settings = [['topology', 'Service and certificate map'], ['impact', 'Workflow impact'], ['issuers', 'Issuer lifecycle']];
+    if (targetAccess.get(target)?.integrations) settings.push(['integrations', 'Integrations']);
+    for (const [openView, title] of settings) {
+      overviewAction(tools, title, () => {
+        showView('trust-settings');
+        void trustSettings.render({ target, openView });
+      });
+    }
+  }
+}
+
+async function refreshOverview() {
+  const version = ++overviewGeneration;
+  const root = byId('overview-content');
+  const notice = byId('overview-notice');
+  root.replaceChildren();
+  notice.textContent = 'Loading workflows…';
+  byId('refresh-overview').disabled = true;
+  try {
+    const { targets } = await request('', token, undefined, workflowRoute);
+    if (version === overviewGeneration) paintOverview(root, targets);
+  } catch (error) {
+    if (version === overviewGeneration) notice.textContent = error.message;
+  } finally {
+    if (version === overviewGeneration) byId('refresh-overview').disabled = false;
+  }
+}
+byId('refresh-overview').addEventListener('click', () => void refreshOverview());
 
 function downloadTrustRecord(name, record) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(record, null, 2) + '\n'], { type: 'application/json' }));
@@ -826,6 +952,7 @@ function paintInboxDetail(incident, initialReport) {
   pane.hidden = false;
   const navigation = put(pane, 'div', '', 'trust-heading incident-actions');
   const back = put(navigation, 'button', 'Back to incidents', 'plain');
+  back.id = 'incident-back';
   back.type = 'button';
   back.addEventListener('click', () => {
     pane.hidden = true;
@@ -1156,6 +1283,7 @@ function paintInboxDetail(incident, initialReport) {
     }
   }, initialReport);
   title.focus();
+  if (narrowWorkspace.matches) pane.scrollIntoView({ block: 'start' });
 }
 
 function watchIncidentRollback(incident, notice, review, current, render, setNextAction) {
@@ -2124,10 +2252,11 @@ function paintFederatedCache(parent, target, workflow) {
 
 function paintWorkflow(parent, row, workflow, rotationTargets) {
   const article = put(parent, 'article', '', 'details trust-workflow');
+  article.dataset.workflow = row.target + '/' + workflow.id;
+  byId('workflow-choice').add(new Option(row.target + ' · ' + workflow.name, article.dataset.workflow));
   const heading = put(article, 'div', '', 'title-row trust-heading');
   put(heading, 'h3', workflow.name);
-  const current = put(heading, 'span', workflow.policy ? healthLabels[workflow.health.state] : 'Monitoring off', 'trust-status');
-  current.dataset.health = workflow.health.state;
+  workflowStatus(heading, workflow);
   put(article, 'p', workflow.successCriterion, 'trust-criterion');
   put(article, 'p', 'Owner: ' + workflow.entry.ci.owner.name + ' · Support: ' + workflow.entry.ci.support.name, 'meta');
   if (workflow.unreviewedPaths) put(article, 'p', workflow.unreviewedPaths + ' new paths need review before rollout.', 'meta');
@@ -2321,8 +2450,11 @@ function paintWorkflow(parent, row, workflow, rotationTargets) {
 function paintTrustHealth(targets, rollouts, availableReleases) {
   const list = byId('trust-health-targets');
   list.replaceChildren();
+  byId('workflow-choice').replaceChildren(new Option('Choose a workflow', ''));
+  byId('workflow-jump').hidden = !targets.some(row => row.workflows.length);
   for (const row of targets) {
     const section = put(list, 'section', '', 'trust-target');
+    section.dataset.target = row.target;
     const heading = put(section, 'div', '', 'title-row trust-heading');
     put(heading, 'h2', row.target);
     if (role === 'operator' && row.discovery.configured && !row.discovery.credentialsUnavailable) {
@@ -2472,7 +2604,18 @@ function paintTrustHealth(targets, rollouts, availableReleases) {
   }
 }
 
-async function refreshTrustHealth() {
+function focusWorkflow(key) {
+  const article = [...document.querySelectorAll('.trust-workflow')].find(item => item.dataset.workflow === key);
+  if (!article) return;
+  const heading = article.querySelector('h3');
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+  article.scrollIntoView({ block: 'start' });
+  byId('workflow-choice').value = '';
+}
+byId('workflow-choice').addEventListener('change', event => focusWorkflow(event.target.value));
+
+async function refreshTrustHealth({ workflowKey, target } = {}) {
   const version = ++trustGeneration;
   const notice = byId('trust-health-notice');
   const refresh = byId('refresh-trust-health');
@@ -2486,6 +2629,16 @@ async function refreshTrustHealth() {
     if (version !== trustGeneration) return;
     paintTrustHealth(targets, rollouts, available.releases);
     notice.textContent = '';
+    if (workflowKey) focusWorkflow(workflowKey);
+    if (target) {
+      const section = [...byId('trust-health-targets').children].find(item => item.dataset.target === target);
+      if (section) {
+        const heading = section.querySelector('h2');
+        heading.tabIndex = -1;
+        heading.focus();
+        section.scrollIntoView({ block: 'start' });
+      }
+    }
     return true;
   } catch (error) {
     if (version === trustGeneration) notice.textContent = error.message;
@@ -2494,12 +2647,4 @@ async function refreshTrustHealth() {
   }
 }
 
-byId('show-trust-health').addEventListener('click', () => {
-  showView('trust-health');
-  void refreshTrustHealth();
-});
 byId('refresh-trust-health').addEventListener('click', () => void refreshTrustHealth());
-byId('show-trust-settings').addEventListener('click', () => {
-  showView('trust-settings');
-  void trustSettings.render();
-});

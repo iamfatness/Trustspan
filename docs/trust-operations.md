@@ -4,6 +4,20 @@ Trustspan helps a platform security team understand what a business workflow tru
 
 For the planned live trust graph, cryptographic inventory, impact queries, runtime telemetry, and emergency rotation drills, see the [platform coverage and gaps](trust-observability-gap-analysis.md), [delivery plan](trust-observability-plan.md), and [technical specification](trust-observability-spec.md).
 
+## Start in the operator console
+
+Open the coordinator root and enter your role token. Operators start on **Overview**. Approvers start on **Releases**. Opening an incident link or `/incidents` goes straight to the incident workspace after connection.
+
+- **Set up a target.** On Overview, choose the target's **Integrations** shortcut if your role has access. Otherwise ask your integration administrator to configure discovery. Check the **Service and certificate map** for dependencies and ownership. Use **Checks and rollouts** to review discovered paths and monitoring evidence.
+- **Investigate a failure.** Choose **Investigate** for a workflow with an open incident. Check the business impact, support group, next action and recovery checks. **Back to incidents** returns to the list. **Reset filters** restores the open inbox. For a workflow without an open incident, **Review checks** goes to its evidence in Trust health. Check discovery freshness separately from workflow health. The overview refresh time is when the browser loaded the view, and each observation has its own timestamp.
+- **Plan a change.** Use **Workflow impact** to assess the affected workflows on the selected target. Use **Issuer lifecycle** to review certificate work or **CA retirement** to check a fingerprint against signed observations. **Releases** contains the approval and evidence controls. **Trust health** contains the rollout controls.
+
+On small screens, **Menu** opens the workspace navigation. Press Escape to close it. From an incident heading, Escape returns focus to the selected row when it is on the current page. Use **Jump to workflow** in Trust health to move directly to the evidence for a workflow.
+
+### Validation before a live pilot
+
+The local coordinator fixture exercises simulated workflows and provider responses. Run the [first-time operator trial](#run-the-enterprise-operator-demo) with a new operator to measure unaided triage. In an authorized pilot, confirm real Dynatrace and ServiceNow discovery and ownership, verify delivery and recovery in the intended Slack or Teams destinations, and qualify the relevant Windows, certificate and DNS changes with independent approval and client evidence. Track these separately from the local browser checks in the [release acceptance plan](next-major-release-plan.md#enterprise-operator-release-acceptance).
+
 ## Pilot setup
 
 ### Check Dynatrace access before enrollment
